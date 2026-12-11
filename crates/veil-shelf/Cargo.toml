@@ -1,0 +1,21 @@
+[package]
+name = "veil-shelf"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+veil-core = { path = "../veil-core" }
+rand = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["sync"] }
+tracing = { workspace = true }
+windows = { workspace = true }
+windows-core = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "sync"] }
+tracing-subscriber = { workspace = true }

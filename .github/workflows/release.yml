@@ -1,0 +1,94 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version without leading v (e.g. 0.1.0). Defaults to Cargo.toml version."
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    name: Build Installer & Publish Release
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve release version
+        id: version
+        shell: pwsh
+        run: |
+          $ver = ""
+          if ("${{ github.event_name }}" -eq "push" -and "${{ github.ref_name }}" -like "v*") {
+            $ver = "${{ github.ref_name }}".TrimStart("v")
+          } elseif (-not [string]::IsNullOrWhiteSpace("${{ inputs.version }}")) {
+            $ver = "${{ inputs.version }}".Trim().TrimStart("v")
+          } else {
+            $toml = Get-Content -Raw Cargo.toml
+            if ($toml -match 'version\s*=\s*"([^"]+)"') {
+              $ver = $Matches[1]
+            } else {
+              Write-Error "Unable to resolve version from Cargo.toml"
+              exit 1
+            }
+          }
+          "value=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "tag=v$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          Write-Host "Resolved VeilX version: $ver (tag: v$ver)"
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run workspace unit tests
+        run: cargo test --workspace
+
+      - name: Build release binary (VeilX.exe)
+        run: cargo build --release -p veil-ui
+
+      - name: Build Inno Setup installer
+        shell: pwsh
+        run: |
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            $iscc = (Get-Command iscc -ErrorAction Stop).Source
+          }
+          $ver = "${{ steps.version.outputs.value }}"
+          & $iscc "/DMyAppVersion=$ver" "installer\VeilX.iss"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $setupPath = "Output\VeilX-Setup-$ver.exe"
+          if (-not (Test-Path $setupPath)) {
+            Write-Error "Expected installer not found: $setupPath"
+            exit 1
+          }
+          Get-Item $setupPath | Format-Table Name, Length
+
+      - name: Generate SHA256SUMS.txt
+        shell: pwsh
+        run: |
+          $ver = "${{ steps.version.outputs.value }}"
+          $setupFile = Get-Item "Output\VeilX-Setup-$ver.exe"
+          $hash = (Get-FileHash -Path $setupFile.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $($setupFile.Name)" | Out-File -FilePath "Output\SHA256SUMS.txt" -Encoding ascii -NoNewline
+          Get-Content "Output\SHA256SUMS.txt"
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.version.outputs.tag }}
+          name: VeilX ${{ steps.version.outputs.tag }}
+          generate_release_notes: true
+          files: |
+            Output/*.exe
+            Output/SHA256SUMS.txt

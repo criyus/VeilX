@@ -1,0 +1,3981 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+#![deny(unsafe_code)]
+
+//! Thin Slint UI shell and composition root for Dynamic Island for Windows.
+//!
+//! Wires `veil-core`, `veil-win32`, `veil-smtc`, `veil-shelf`, and `veil-deck`
+//! together with zero raw Win32/COM/WinRT calls in UI code.
+
+#[forbid(unsafe_code)]
+mod clipboard_thumb;
+#[forbid(unsafe_code)]
+mod logging;
+#[forbid(unsafe_code)]
+mod media_image;
+#[forbid(unsafe_code)]
+mod shelf_thumb;
+#[forbid(unsafe_code)]
+mod tray;
+
+#[allow(unsafe_code, clippy::all, clippy::unwrap_used, clippy::expect_used)]
+mod generated_ui {
+    slint::include_modules!();
+}
+
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use chrono::{Local, Timelike};
+use generated_ui::{
+    ClipboardItemData, IslandWindow, LauncherSlotData, MonitorOptionData, PhoneShareWindow,
+    SettingsWindow, ShelfItemData, WeatherLocationData,
+};
+use i_slint_backend_winit::{winit, WinitWindowAccessor};
+use veil_audio::{AudioError, AudioService};
+use veil_clipboard::{copy_text_to_clipboard, ClipboardError, ClipboardService};
+use veil_core::{
+    build_timer_chime_wav, classify_item, classify_shelf_item, extract_link_domain,
+    format_hex_rgb, format_mm_ss, format_relative_age, hsv_to_rgb, middle_truncate_filename,
+    normalize_hex_color, parse_hex_rgb, resolve_target_monitor, rgb_to_hsv, AccentMode, ActiveTab,
+    AppConfig, ClipboardCardKind, ClipboardItem, ClipboardKind, CornerStyle, HardwareStats,
+    HotkeySpec, IdleDisplayMode, IdleFontStyle, InputInjector, IslandCommand, IslandEvent,
+    IslandState, LogicalSize, MediaPlaybackStatus, MediaTimeline, MonitorInfo, MonitorPreference,
+    PillKind, ShelfFileKind, ShelfItem, StateMachine, SurfaceTheme, TimerPhase, TimerState,
+    WeatherKind, WeatherLocationCandidate, WeatherSnapshot, DEFAULT_ACCENT_ALPHA,
+    DEFAULT_CUSTOM_ACCENT_HEX, LAUNCHER_SLOT_COUNT, MAX_ACCENT_ALPHA, MAX_TIMER_SECS,
+    MAX_TOP_MARGIN_PX, MIN_ACCENT_ALPHA, LauncherApp,
+};
+use veil_deck::DeckController;
+use veil_shelf::{
+    register_drop_target_with_flag, start_drag_out_with_flag, DropTargetRegistration,
+    LanShareServer, OleStaGuard, ShelfError,
+};
+use veil_smtc::{SmtcError, SmtcService};
+use veil_stats::{search_locations, StatsError, StatsService, WeatherWatcher};
+use veil_win32::{
+    apply_rounded_window_corners, attach_frameless_drag_subclass,
+    attach_overlay_to_hwnd_with_controller, capture_fullscreen_bgra, center_window_on_monitor,
+    compute_floating_popover_origin, compute_monitor_canvas_rect, configure_floating_popover,
+    dpi::enable_per_monitor_v2, enumerate_monitors, extract_file_icon_rgba, is_autostart_enabled,
+    launch_snipping_tool, launch_target_path, pick_application_dialog, play_timer_alarm_wav,
+    set_autostart, set_clipboard_dib_bgra, set_clipboard_files, set_window_keyboard_focusable,
+    stop_timer_alarm, trigger_screen_recording, AttachedOverlayGuard, ExternalOverlayController, ExternalOverlayOptions, FpsWatcher, FullscreenWatcher,
+    HotkeyWatcher, HoverPollerConfig, HoverWatcher, SingleInstanceGuard, Win32Error,
+    Win32InputInjector, DEFAULT_TOP_MARGIN_LOGICAL, EXTERNAL_CANVAS_LOGICAL_SIZE,
+};
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use slint::{ComponentHandle, ModelRc, SharedString, Timer, TimerMode, VecModel, Weak};
+use thiserror::Error;
+use tokio::sync::{mpsc, watch};
+use tracing::{error, info, warn};
+use tray_icon::menu::MenuEvent;
+
+use crate::clipboard_thumb::ClipboardThumbCache;
+use crate::logging::{init_tracing, AppPaths};
+use crate::media_image::{
+    accent_rgba_to_slint_color, decode_thumbnail_rgba, extract_accent_rgb, format_byte_size,
+    format_elapsed_ms, format_remaining_ms, generate_ambient_backdrop, render_qr_rgba,
+    DEFAULT_ACCENT_RGB,
+};
+use crate::shelf_thumb::ShelfThumbCache;
+use crate::tray::{
+    GameStripMetricKind, SystemTray, TrayError, TrayUiMessage, ID_AUTOSTART, ID_OPEN_CONFIG,
+    ID_OPEN_SETTINGS, ID_QUIT, ID_TOGGLE_DECK, ID_TOGGLE_GAME_STRIP, ID_TOGGLE_MIC,
+    ID_TOGGLE_VISIBILITY,
+};
+
+const EQ_TICK_INTERVAL: Duration = Duration::from_millis(125);
+const TIMELINE_TICK_INTERVAL: Duration = Duration::from_millis(250);
+const MIC_TOAST_DURATION: Duration = Duration::from_secs(2);
+const CLIPBOARD_COPY_FEEDBACK_DURATION: Duration = Duration::from_millis(1100);
+const DECK_COPY_FEEDBACK_DURATION: Duration = Duration::from_millis(1500);
+const MONITOR_OPT_PRIMARY: &str = "";
+const MONITOR_OPT_ACTIVE: &str = "__active__";
+
+static TIMER_CHIME_WAV: OnceLock<Vec<u8>> = OnceLock::new();
+
+fn play_synthesized_timer_alarm() {
+    play_timer_alarm_wav(TIMER_CHIME_WAV.get_or_init(build_timer_chime_wav).as_slice());
+}
+
+const fn corner_style_to_index(style: CornerStyle) -> i32 {
+    match style {
+        CornerStyle::Rounded => 0,
+        CornerStyle::Notch => 1,
+    }
+}
+
+const fn corner_style_from_index(idx: i32) -> CornerStyle {
+    match idx {
+        0 => CornerStyle::Rounded,
+        _ => CornerStyle::Notch,
+    }
+}
+
+const fn surface_theme_to_index(surface: SurfaceTheme) -> i32 {
+    match surface {
+        SurfaceTheme::Black => 0,
+        SurfaceTheme::Graphite => 1,
+        SurfaceTheme::Rose => 2,
+        SurfaceTheme::Lavender => 3,
+        SurfaceTheme::Peach => 4,
+        SurfaceTheme::Sakura => 5,
+    }
+}
+
+const fn surface_theme_from_index(idx: i32) -> SurfaceTheme {
+    match idx {
+        1 => SurfaceTheme::Graphite,
+        2 => SurfaceTheme::Rose,
+        3 => SurfaceTheme::Lavender,
+        4 => SurfaceTheme::Peach,
+        5 => SurfaceTheme::Sakura,
+        _ => SurfaceTheme::Black,
+    }
+}
+
+fn rgba_u8_to_slint_color(rgba: [u8; 4]) -> slint::Color {
+    slint::Color::from_argb_u8(rgba[3], rgba[0], rgba[1], rgba[2])
+}
+
+const fn accent_mode_to_index(mode: &AccentMode) -> i32 {
+    match mode {
+        AccentMode::Monochrome => 0,
+        AccentMode::AlbumArt => 1,
+        AccentMode::Custom { .. } => 2,
+    }
+}
+
+const fn idle_display_to_index(mode: IdleDisplayMode) -> i32 {
+    match mode {
+        IdleDisplayMode::Minimal => 0,
+        IdleDisplayMode::Clock => 1,
+        IdleDisplayMode::Weather => 2,
+        IdleDisplayMode::ClockAndWeather => 3,
+    }
+}
+
+const fn idle_display_from_index(idx: i32) -> IdleDisplayMode {
+    match idx {
+        1 => IdleDisplayMode::Clock,
+        2 => IdleDisplayMode::Weather,
+        3 => IdleDisplayMode::ClockAndWeather,
+        _ => IdleDisplayMode::Minimal,
+    }
+}
+
+const fn idle_font_to_index(style: IdleFontStyle) -> i32 {
+    match style {
+        IdleFontStyle::Modern => 0,
+        IdleFontStyle::Mono => 1,
+        IdleFontStyle::Geometric => 2,
+    }
+}
+
+const fn idle_font_from_index(idx: i32) -> IdleFontStyle {
+    match idx {
+        1 => IdleFontStyle::Mono,
+        2 => IdleFontStyle::Geometric,
+        _ => IdleFontStyle::Modern,
+    }
+}
+
+const fn weather_kind_to_index(kind: WeatherKind) -> i32 {
+    match kind {
+        WeatherKind::Clear => 0,
+        WeatherKind::PartlyCloudy => 1,
+        WeatherKind::Cloudy => 2,
+        WeatherKind::Rain => 3,
+        WeatherKind::Snow => 4,
+        WeatherKind::Storm => 5,
+    }
+}
+
+/// Formats the current local wall-clock time as `HH:MM`.
+fn format_local_hhmm() -> String {
+    Local::now().format("%H:%M").to_string()
+}
+
+/// Computes the exact sleep duration until the next minute boundary (`:00`) plus a small `50ms`
+/// cushion so the idle clock wakes at most once per minute (0% idle CPU).
+fn duration_until_next_minute(second: u32, nanosecond: u32) -> Duration {
+    let clamped_sec = second.min(59);
+    let subsec_ms = (nanosecond / 1_000_000).min(999);
+    let remaining_ms = u64::from(60 - clamped_sec)
+        .saturating_mul(1_000)
+        .saturating_sub(u64::from(subsec_ms))
+        .saturating_add(50);
+    Duration::from_millis(remaining_ms.max(50))
+}
+
+/// Resolves the live `([R, G, B], alpha)` accent color according to `config.appearance.accent_mode`.
+fn resolve_accent_rgba(config: &AppConfig, album_rgb: [u8; 3]) -> ([u8; 3], f32) {
+    match &config.appearance.accent_mode {
+        AccentMode::Monochrome => (config.appearance.surface.palette().accent_rgb, 1.0),
+        AccentMode::AlbumArt => (album_rgb, 1.0),
+        AccentMode::Custom { hex, alpha } => {
+            let rgb = parse_hex_rgb(hex).unwrap_or([255, 255, 255]);
+            let clamped = if alpha.is_finite() {
+                alpha.clamp(MIN_ACCENT_ALPHA, MAX_ACCENT_ALPHA)
+            } else {
+                DEFAULT_ACCENT_ALPHA
+            };
+            (rgb, clamped)
+        }
+    }
+}
+
+/// Formats the active weather location label (`"City, Country"` or `"City"`).
+fn format_weather_location_label(config: &AppConfig) -> String {
+    let city = config.appearance.weather_city.trim();
+    let country = config.appearance.weather_country.trim();
+    if country.is_empty() {
+        city.to_owned()
+    } else {
+        format!("{city}, {country}")
+    }
+}
+
+/// Maps a `MonitorOptionData.id` string back to a [`MonitorPreference`].
+fn monitor_preference_from_option_id(id: &str) -> MonitorPreference {
+    match id {
+        MONITOR_OPT_PRIMARY => MonitorPreference::Primary,
+        MONITOR_OPT_ACTIVE => MonitorPreference::ActiveWindow,
+        device => MonitorPreference::Fixed {
+            device_name: device.to_owned(),
+        },
+    }
+}
+
+/// Builds the list of selectable monitor targets (`Birincil`, `Aktif Pencere`, physical displays)
+/// for the external `SettingsWindow`.
+fn build_monitor_options(
+    pref: &MonitorPreference,
+    monitors: &[MonitorInfo],
+) -> Vec<MonitorOptionData> {
+    let mut options = Vec::with_capacity(monitors.len().saturating_add(3));
+    options.push(MonitorOptionData {
+        id: SharedString::from(MONITOR_OPT_PRIMARY),
+        label: SharedString::from("Birincil"),
+        selected: matches!(pref, MonitorPreference::Primary),
+    });
+    options.push(MonitorOptionData {
+        id: SharedString::from(MONITOR_OPT_ACTIVE),
+        label: SharedString::from("Aktif Pencere"),
+        selected: matches!(pref, MonitorPreference::ActiveWindow),
+    });
+
+    let mut matched_fixed = false;
+    for mon in monitors {
+        let is_selected = matches!(
+            pref,
+            MonitorPreference::Fixed { device_name }
+                if device_name.eq_ignore_ascii_case(&mon.device_name)
+        );
+        if is_selected {
+            matched_fixed = true;
+        }
+        options.push(MonitorOptionData {
+            id: SharedString::from(mon.device_name.as_str()),
+            label: SharedString::from(mon.label.as_str()),
+            selected: is_selected,
+        });
+    }
+
+    if let MonitorPreference::Fixed { device_name } = pref {
+        if !matched_fixed && !device_name.trim().is_empty() {
+            let short = device_name
+                .strip_prefix(r"\\.\")
+                .unwrap_or(device_name.as_str());
+            options.push(MonitorOptionData {
+                id: SharedString::from(device_name.as_str()),
+                label: SharedString::from(format!("{short} (Bağlı değil)")),
+                selected: true,
+            });
+        }
+    }
+
+    options
+}
+
+/// Sanitizes a user-entered game executable name (trims quotes/whitespace and strips directory paths).
+fn normalize_game_process_input(raw: &str) -> Option<String> {
+    let trimmed = raw.trim().trim_matches('"').trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let candidate = Path::new(trimmed)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or(trimmed)
+        .trim();
+    if candidate.is_empty() {
+        None
+    } else {
+        Some(candidate.to_owned())
+    }
+}
+
+fn monitor_canvas_physical_size(target: &MonitorInfo) -> slint::PhysicalSize {
+    let rect = compute_monitor_canvas_rect(
+        target,
+        EXTERNAL_CANVAS_LOGICAL_SIZE,
+        DEFAULT_TOP_MARGIN_LOGICAL,
+    );
+    slint::PhysicalSize::new(
+        u32::try_from(rect.width()).unwrap_or(EXTERNAL_CANVAS_LOGICAL_SIZE.width),
+        u32::try_from(rect.height()).unwrap_or(EXTERNAL_CANVAS_LOGICAL_SIZE.height),
+    )
+}
+
+fn dpi_scale_changed(previous: Option<f32>, next: f32) -> bool {
+    previous.is_some_and(|prev| (prev - next).abs() > 0.001)
+}
+
+fn sync_slint_surface_for_monitor(ui: &IslandWindow, target: &MonitorInfo, dpi_changed: bool) {
+    let expected_phys = monitor_canvas_physical_size(target);
+    if dpi_changed || ui.window().size() != expected_phys {
+        ui.window().set_size(expected_phys);
+        ui.window().request_redraw();
+
+        // Schedule a deferred size/redraw pass so Skia/winit resizes its surface cleanly after
+        // `WM_DPICHANGED` and draining `ScaleFactorChanged`.
+        let weak = ui.as_weak();
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(win) = weak.upgrade() {
+                win.window().set_size(expected_phys);
+                win.window().request_redraw();
+            }
+        });
+    }
+}
+
+#[derive(Debug, Error)]
+enum UiError {
+    #[error("failed to initialize Tokio runtime: {0}")]
+    RuntimeInit(#[source] std::io::Error),
+
+    #[error("Slint platform/UI error: {0}")]
+    Slint(#[from] slint::PlatformError),
+
+    #[error("Slint platform registration failed: {0}")]
+    SetPlatform(#[from] slint::platform::SetPlatformError),
+
+    #[error("failed to spawn Slint UI async task: {0}")]
+    EventLoop(#[from] slint::EventLoopError),
+
+    #[error("unable to obtain Win32 HWND from Slint winit window")]
+    MissingWin32Handle,
+
+    #[error("Win32 overlay setup failed: {0}")]
+    Win32(#[from] Win32Error),
+
+    #[error("SMTC service initialization failed: {0}")]
+    Smtc(#[from] SmtcError),
+
+    #[error("Core Audio service initialization failed: {0}")]
+    Audio(#[from] AudioError),
+
+    #[error("Hardware stats service initialization failed: {0}")]
+    Stats(#[from] StatsError),
+
+    #[error("Clipboard history service initialization failed: {0}")]
+    Clipboard(#[from] ClipboardError),
+
+    #[error("OLE shelf initialization failed: {0}")]
+    Shelf(#[from] ShelfError),
+
+    #[error("system tray initialization failed: {0}")]
+    Tray(#[from] TrayError),
+}
+
+/// Shared snapshot governing zero-idle-CPU Slint animations (Pill equalizer & Media timeline).
+#[derive(Debug, Clone, Default)]
+struct UiAnimState {
+    timeline: MediaTimeline,
+    media_playing: bool,
+    is_pill: bool,
+    is_expanded_media: bool,
+    is_hidden: bool,
+}
+
+impl UiAnimState {
+    fn set_island_state(&mut self, state: &IslandState) {
+        self.is_hidden = state.is_hidden();
+        self.is_pill = matches!(state, IslandState::Pill(PillKind::Media));
+        self.is_expanded_media = matches!(state, IslandState::Expanded(ActiveTab::Media));
+    }
+
+    const fn should_animate_eq(&self) -> bool {
+        self.is_pill && self.media_playing && !self.is_hidden
+    }
+
+    const fn should_tick_timeline(&self) -> bool {
+        self.is_expanded_media
+            && self.media_playing
+            && !self.is_hidden
+            && self.timeline.duration_ms > 0
+    }
+
+    fn effective_position_ms(&self, now_unix_ms: u64) -> u64 {
+        let base = self.timeline.position_ms;
+        let dur = self.timeline.duration_ms;
+        if !self.media_playing || dur == 0 || self.timeline.last_updated_unix_ms == 0 {
+            return base.min(dur);
+        }
+        let elapsed = now_unix_ms.saturating_sub(self.timeline.last_updated_unix_ms);
+        base.saturating_add(elapsed).min(dur)
+    }
+}
+
+fn lock_anim(state: &Mutex<UiAnimState>) -> std::sync::MutexGuard<'_, UiAnimState> {
+    match state.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    }
+}
+
+fn current_unix_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|dur| u64::try_from(dur.as_millis()).ok())
+        .unwrap_or(0)
+}
+
+/// STA-owned controlled timers that run strictly while animating (0% idle CPU otherwise).
+struct UiTimers {
+    eq_timer: Timer,
+    timeline_timer: Timer,
+    eq_step: Rc<RefCell<u32>>,
+}
+
+impl UiTimers {
+    fn new() -> Self {
+        Self {
+            eq_timer: Timer::default(),
+            timeline_timer: Timer::default(),
+            eq_step: Rc::new(RefCell::new(0)),
+        }
+    }
+
+    fn stop_all(&self) {
+        self.eq_timer.stop();
+        self.timeline_timer.stop();
+    }
+
+    fn sync(&self, app_weak: &Weak<IslandWindow>, anim_state: &Arc<Mutex<UiAnimState>>) {
+        let snap = lock_anim(anim_state).clone();
+
+        if snap.should_animate_eq() {
+            if !self.eq_timer.running() {
+                let weak = app_weak.clone();
+                let step_cell = Rc::clone(&self.eq_step);
+                self.eq_timer
+                    .start(TimerMode::Repeated, EQ_TICK_INTERVAL, move || {
+                        let Some(ui) = weak.upgrade() else {
+                            return;
+                        };
+                        let mut step = step_cell.borrow_mut();
+                        *step = step.wrapping_add(1);
+                        let t = f32::from((*step % 64) as u16) * 0.42;
+                        let b0 = 0.28 + 0.64 * (0.5 + 0.5 * (t * 1.15).sin());
+                        let b1 = 0.30 + 0.68 * (0.5 + 0.5 * (t * 1.55 + 1.4).sin());
+                        let b2 = 0.28 + 0.66 * (0.5 + 0.5 * (t * 1.35 + 2.8).sin());
+                        let b3 = 0.24 + 0.60 * (0.5 + 0.5 * (t * 1.75 + 4.1).sin());
+                        ui.set_eq_bar_0(b0);
+                        ui.set_eq_bar_1(b1);
+                        ui.set_eq_bar_2(b2);
+                        ui.set_eq_bar_3(b3);
+                    });
+            }
+        } else if self.eq_timer.running() {
+            self.eq_timer.stop();
+            if let Some(ui) = app_weak.upgrade() {
+                ui.set_eq_bar_0(0.30);
+                ui.set_eq_bar_1(0.45);
+                ui.set_eq_bar_2(0.38);
+                ui.set_eq_bar_3(0.28);
+            }
+        }
+
+        if let Some(ui) = app_weak.upgrade() {
+            apply_timeline_snapshot(&ui, &snap);
+        }
+
+        if snap.should_tick_timeline() {
+            if !self.timeline_timer.running() {
+                let weak = app_weak.clone();
+                let state_ref = Arc::clone(anim_state);
+                self.timeline_timer
+                    .start(TimerMode::Repeated, TIMELINE_TICK_INTERVAL, move || {
+                        let Some(ui) = weak.upgrade() else {
+                            return;
+                        };
+                        let current = lock_anim(&state_ref).clone();
+                        if current.should_tick_timeline() {
+                            apply_timeline_snapshot(&ui, &current);
+                        }
+                    });
+            }
+        } else if self.timeline_timer.running() {
+            self.timeline_timer.stop();
+        }
+    }
+}
+
+fn apply_timeline_snapshot(ui: &IslandWindow, snap: &UiAnimState) {
+    let dur = snap.timeline.duration_ms;
+    let pos = snap.effective_position_ms(current_unix_ms());
+    let progress = if dur > 0 {
+        (pos as f32 / dur as f32).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    ui.set_media_duration_ms(i32::try_from(dur).unwrap_or(i32::MAX));
+    ui.set_media_progress(progress);
+    ui.set_media_elapsed_text(SharedString::from(format_elapsed_ms(pos)));
+    ui.set_media_remaining_text(SharedString::from(format_remaining_ms(pos, dur)));
+}
+
+/// Thread-affine native OS handles owned strictly by the main STA UI thread.
+///
+/// Field teardown order is deliberate: timers stop, system tray detaches first, watchers stop
+/// next, OLE drop target is revoked, Win32 subclass is detached, and finally `OleStaGuard`
+/// uninitializes OLE STA.
+struct NativeWindowGuards {
+    timers: UiTimers,
+    system_tray: Option<SystemTray>,
+    hotkey_watcher: Option<HotkeyWatcher>,
+    hover_watcher: Option<HoverWatcher>,
+    fullscreen_watcher: Option<FullscreenWatcher>,
+    drop_target: Option<DropTargetRegistration>,
+    overlay: Option<AttachedOverlayGuard>,
+    _ole_guard: OleStaGuard,
+}
+
+impl NativeWindowGuards {
+    fn teardown(&mut self) {
+        self.timers.stop_all();
+        self.system_tray.take();
+        if let Some(watcher) = self.hotkey_watcher.take() {
+            watcher.stop();
+        }
+        if let Some(watcher) = self.hover_watcher.take() {
+            watcher.stop();
+        }
+        if let Some(watcher) = self.fullscreen_watcher.take() {
+            watcher.stop();
+        }
+        if let Some(mut drop_target) = self.drop_target.take() {
+            drop_target.revoke();
+        }
+        if let Some(mut overlay) = self.overlay.take() {
+            overlay.detach();
+        }
+    }
+}
+
+struct AttachContext {
+    event_tx: mpsc::Sender<IslandEvent>,
+    state_rx_hover: watch::Receiver<IslandState>,
+    state_rx_attach: watch::Receiver<IslandState>,
+    overlay_controller: ExternalOverlayController,
+    config: AppConfig,
+    initial_monitors: Vec<MonitorInfo>,
+    is_dragging_out: Arc<AtomicBool>,
+    anim_state: Arc<Mutex<UiAnimState>>,
+    hotkey_watcher: HotkeyWatcher,
+    island_hwnd: Arc<AtomicIsize>,
+}
+
+fn main() {
+    let _instance_guard = match SingleInstanceGuard::acquire() {
+        Ok(guard) => guard,
+        Err(Win32Error::AlreadyRunning) => return,
+        Err(err) => {
+            let paths = AppPaths::resolve();
+            let _log_guard = init_tracing(&paths.logs_dir);
+            error!(error = %err, "failed to acquire VeilX single-instance mutex");
+            return;
+        }
+    };
+
+    let paths = AppPaths::resolve();
+    let _log_guard = init_tracing(&paths.logs_dir);
+
+    if let Err(err) = run_app(paths) {
+        error!(error = %err, "VeilX UI exited with error");
+    }
+}
+
+fn run_app(paths: AppPaths) -> Result<(), UiError> {
+    info!(
+        config_path = %paths.config_path.display(),
+        logs_dir = %paths.logs_dir.display(),
+        "starting VeilX Desktop Overlay"
+    );
+
+    let mut config = AppConfig::load_or_default(&paths.config_path);
+    sync_autostart_with_config(config.autostart);
+
+    enable_per_monitor_v2();
+
+    // Configure Slint's winit backend: the main overlay is frameless, transparent, topmost, and
+    // non-activating, whereas the lazily created external `SettingsWindow` is opaque, normal,
+    // and focusable so keyboard inputs (`LineEdit`) work reliably.
+    let creating_overlay_window = Arc::new(AtomicBool::new(true));
+    let overlay_flag_for_hook = Arc::clone(&creating_overlay_window);
+    let backend = i_slint_backend_winit::Backend::builder()
+        .with_window_attributes_hook(move |attrs| {
+            if overlay_flag_for_hook.load(Ordering::Acquire) {
+                attrs
+                    .with_transparent(true)
+                    .with_decorations(false)
+                    .with_resizable(false)
+                    .with_window_level(winit::window::WindowLevel::AlwaysOnTop)
+                    .with_active(false)
+            } else {
+                attrs
+                    .with_transparent(false)
+                    .with_decorations(false)
+                    .with_resizable(false)
+                    .with_window_level(winit::window::WindowLevel::Normal)
+                    .with_active(true)
+            }
+        })
+        .build()?;
+    slint::platform::set_platform(Box::new(backend))?;
+
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .map_err(UiError::RuntimeInit)?;
+
+    // Build central FSM from config and initialize channel topology.
+    let state_machine = StateMachine::with_config(&config);
+    let state_rx_hover = state_machine.subscribe_state();
+    let state_rx_attach = state_machine.subscribe_state();
+    let state_rx_stats = state_machine.subscribe_state();
+    let state_rx_fps = state_machine.subscribe_state();
+    let state_rx_monitor = state_machine.subscribe_state();
+    let game_pid_rx_fps = state_machine.subscribe_game_pid();
+    let mut state_rx_ui = state_machine.subscribe_state();
+    let mut stats_rx_ui = state_machine.subscribe_stats();
+    let mut clipboard_rx_ui = state_machine.subscribe_clipboard();
+    let clipboard_rx_copy = state_machine.subscribe_clipboard();
+    let mut timer_rx_ui = state_machine.subscribe_timer();
+    let mut weather_rx_ui = state_machine.subscribe_weather();
+    let config_rx_weather = state_machine.subscribe_config();
+    let mut config_rx_clock = state_machine.subscribe_config();
+    let mut target_monitor_rx_ui = state_machine.subscribe_target_monitor();
+    let target_monitor_rx_settings = state_machine.subscribe_target_monitor();
+    let mut monitors_rx_ui = state_machine.subscribe_monitors();
+    let monitors_rx_settings = state_machine.subscribe_monitors();
+    let mut event_rx_ui = state_machine.subscribe_events();
+    let mut shelf_rx_ui = state_machine.subscribe_shelf();
+    let shelf_rx_drag = state_machine.subscribe_shelf();
+    let shelf_rx_deck = state_machine.subscribe_shelf();
+    let cmd_rx_smtc = state_machine.subscribe_commands();
+    let cmd_rx_audio = state_machine.subscribe_commands();
+    let cmd_rx_stats = state_machine.subscribe_commands();
+    let cmd_rx_weather = state_machine.subscribe_commands();
+    let cmd_rx_clipboard = state_machine.subscribe_commands();
+    let cmd_rx_deck = state_machine.subscribe_commands();
+    let cmd_tx = state_machine.command_sender();
+    let (event_tx, event_rx_in) = mpsc::channel::<IslandEvent>(128);
+
+    // Enumerate attached displays once at startup and seed the FSM.
+    let initial_monitors = enumerate_monitors();
+    info!(
+        monitor_count = initial_monitors.len(),
+        "enumerated physical display monitors"
+    );
+    if let Err(err) = event_tx.try_send(IslandEvent::MonitorsChanged(initial_monitors.clone())) {
+        warn!(error = %err, "failed to enqueue initial MonitorsChanged event");
+    }
+
+    // Start OS/network services (PC Deck stays closed by default until DeckStart; ETW FPS stays idle until GameStrip+PID;
+    // WeatherWatcher stays completely silent until Weather/ClockAndWeather is enabled).
+    let smtc_handle = SmtcService::start(event_tx.clone(), cmd_rx_smtc)?;
+    let audio_handle = AudioService::start(event_tx.clone(), cmd_rx_audio)?;
+    let (stats_handle, weather_watcher, fps_watcher, clipboard_handle) = {
+        let _rt_guard = runtime.enter();
+        let stats = StatsService::start(state_rx_stats, event_tx.clone(), cmd_rx_stats)?;
+        let weather = WeatherWatcher::start(config_rx_weather, event_tx.clone(), cmd_rx_weather)?;
+        let fps = FpsWatcher::start(state_rx_fps, game_pid_rx_fps, event_tx.clone())?;
+        let clipboard = ClipboardService::start(
+            paths.clipboard_db_path.clone(),
+            event_tx.clone(),
+            cmd_rx_clipboard,
+        )?;
+        (stats, weather, fps, clipboard)
+    };
+    let hotkey_watcher = HotkeyWatcher::start(cmd_tx.clone(), &config.mic_mute_hotkey)?;
+    let initial_mic_hotkey = hotkey_watcher.active_hotkey_label().map(str::to_owned);
+
+    let input_injector: Arc<dyn InputInjector> = Arc::new(Win32InputInjector::new());
+    let deck_task = runtime.spawn(DeckController::run(
+        input_injector,
+        event_tx.clone(),
+        cmd_tx.clone(),
+        cmd_rx_deck,
+        shelf_rx_deck,
+    ));
+    let fsm_task = runtime.spawn(state_machine.run(event_rx_in));
+
+    // Create and schedule display of the fixed-canvas 500x230 Slint window on the STA UI thread.
+    // `SettingsWindow` is NOT created at startup; it is instantiated lazily on demand.
+    let app = IslandWindow::new()?;
+    creating_overlay_window.store(false, Ordering::Release);
+    app.set_active_tab(tab_to_index(config.default_tab));
+    apply_config_to_island(&app, &config, DEFAULT_ACCENT_RGB);
+    update_launcher_slots_model(&app, &config.launcher_slots);
+    if config.appearance.idle_display.shows_clock() {
+        app.set_idle_clock_text(SharedString::from(format_local_hhmm()));
+    }
+    app.show()?;
+
+    let overlay_controller = ExternalOverlayController::new(ExternalOverlayOptions {
+        use_full_monitor_top: config.use_full_monitor_top,
+        top_margin_logical: DEFAULT_TOP_MARGIN_LOGICAL,
+        island_top_margin_px: config.appearance.effective_top_margin_px(),
+        collapsed_wide: config.appearance.idle_display.uses_wide_collapsed(),
+    });
+    let mut last_dpi_scale =
+        resolve_target_monitor(&initial_monitors, &config.monitor_preference, None)
+            .map(|m| m.dpi_scale);
+    let is_dragging_out = Arc::new(AtomicBool::new(false));
+    let island_hwnd = Arc::new(AtomicIsize::new(0));
+    let anim_state = Arc::new(Mutex::new(UiAnimState::default()));
+    let native_guards: Rc<RefCell<Option<NativeWindowGuards>>> = Rc::new(RefCell::new(None));
+    let settings_window: Rc<RefCell<Option<SettingsWindow>>> = Rc::new(RefCell::new(None));
+    let phone_share_state: Rc<RefCell<Option<PhoneShareState>>> = Rc::new(RefCell::new(None));
+
+    // Forward tray menu clicks, Settings actions, & animation sync signals safely into the STA event loop.
+    let (tray_msg_tx, mut tray_msg_rx) = mpsc::unbounded_channel::<TrayUiMessage>();
+    {
+        let menu_tx = tray_msg_tx.clone();
+        MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
+            let _ = menu_tx.send(TrayUiMessage::MenuClicked(event.id().as_ref().to_owned()));
+        }));
+    }
+
+    // Wire UI callbacks to veil-core commands and STA drag-out.
+    wire_ui_callbacks(
+        &app,
+        cmd_tx.clone(),
+        shelf_rx_drag,
+        clipboard_rx_copy,
+        Arc::clone(&is_dragging_out),
+        Arc::clone(&island_hwnd),
+        Arc::clone(&anim_state),
+        tray_msg_tx.clone(),
+        runtime.handle().clone(),
+    );
+
+    // Attach Win32 fixed-canvas overlay, OLE drop target, 60 Hz hover poller, fullscreen watcher,
+    // and system tray icon once the winit window is realized on the STA thread, then drive UI loop.
+    {
+        let app_weak = app.as_weak();
+        let guards_cell = Rc::clone(&native_guards);
+        let settings_cell = Rc::clone(&settings_window);
+        let phone_share_cell = Rc::clone(&phone_share_state);
+        let anim_for_loop = Arc::clone(&anim_state);
+        let controller_for_settings = overlay_controller.clone();
+        let attach_ctx = AttachContext {
+            event_tx: event_tx.clone(),
+            state_rx_hover,
+            state_rx_attach,
+            overlay_controller: overlay_controller.clone(),
+            config: config.clone(),
+            initial_monitors: initial_monitors.clone(),
+            is_dragging_out: Arc::clone(&is_dragging_out),
+            anim_state: Arc::clone(&anim_state),
+            hotkey_watcher,
+            island_hwnd: Arc::clone(&island_hwnd),
+        };
+        let fallback_monitors = initial_monitors;
+        let mut active_mic_hotkey = initial_mic_hotkey;
+        let mut settings_generation: u64 = 0;
+        let mut phone_share_generation: u64 = 0;
+        let mut cached_shelf_items: Vec<ShelfItem> = Vec::new();
+        let mut last_album_accent_rgb = DEFAULT_ACCENT_RGB;
+        let (mut last_custom_accent_hex, mut last_custom_accent_alpha) =
+            match &config.appearance.accent_mode {
+                AccentMode::Custom { hex, alpha } => (hex.clone(), *alpha),
+                _ => ("#38BDF8".to_owned(), DEFAULT_ACCENT_ALPHA),
+            };
+        let mut cached_clipboard_items: Vec<ClipboardItem> = Vec::new();
+        let mut active_clipboard_filter: i32 = 0;
+        let mut cached_weather_results: Vec<WeatherLocationCandidate> = Vec::new();
+        let mut weather_search_generation: u64 = 0;
+        let tray_cmd_tx = cmd_tx.clone();
+        let tray_paths = paths.clone();
+        let loop_msg_tx = tray_msg_tx.clone();
+        let rt_handle_for_loop = runtime.handle().clone();
+
+        slint::spawn_local(async move {
+            let Some(ui) = app_weak.upgrade() else {
+                return;
+            };
+            match attach_native_window(&ui, attach_ctx).await {
+                Ok(guards) => {
+                    guards.timers.sync(&app_weak, &anim_for_loop);
+                    *guards_cell.borrow_mut() = Some(guards);
+                    info!("VeilX fixed-canvas overlay & system tray initialized");
+                }
+                Err(err) => {
+                    error!(error = %err, "failed to attach native Win32/OLE/tray guards");
+                    let _ = slint::quit_event_loop();
+                    return;
+                }
+            }
+
+            let snapshot_monitors = || -> Vec<MonitorInfo> {
+                let live = monitors_rx_settings.borrow().clone();
+                if live.is_empty() {
+                    fallback_monitors.clone()
+                } else {
+                    live
+                }
+            };
+
+            let sync_all_views = |cfg: &AppConfig,
+                                  hotkey: Option<&str>,
+                                  monitors: &[MonitorInfo],
+                                  album_rgb: [u8; 3],
+                                  custom_hex: &str,
+                                  overwrite_hex_input: bool| {
+                if let Some(ui) = app_weak.upgrade() {
+                    apply_config_to_island(&ui, cfg, album_rgb);
+                }
+                if let Some(settings_win) = settings_cell.borrow().as_ref() {
+                    sync_config_to_settings_window(
+                        settings_win,
+                        cfg,
+                        hotkey,
+                        monitors,
+                        album_rgb,
+                        custom_hex,
+                        overwrite_hex_input,
+                    );
+                }
+                if let Some(share_state) = phone_share_cell.borrow().as_ref() {
+                    sync_surface_to_phone_share_window(&share_state.window, cfg);
+                }
+            };
+
+            while let Some(msg) = tray_msg_rx.recv().await {
+                match msg {
+                    TrayUiMessage::DeckRunningChanged(running) => {
+                        if let Some(guards) = guards_cell.borrow_mut().as_mut() {
+                            if let Some(tray) = guards.system_tray.as_mut() {
+                                tray.set_deck_running(running);
+                            }
+                        }
+                    }
+                    TrayUiMessage::SyncAnimations => {
+                        if let Some(guards) = guards_cell.borrow().as_ref() {
+                            guards.timers.sync(&app_weak, &anim_for_loop);
+                        }
+                    }
+                    TrayUiMessage::SyncMonitors => {
+                        let monitors = snapshot_monitors();
+                        sync_all_views(
+                            &config,
+                            active_mic_hotkey.as_deref(),
+                            &monitors,
+                            last_album_accent_rgb,
+                            &last_custom_accent_hex,
+                            false,
+                        );
+                    }
+                    TrayUiMessage::AlbumAccentChanged(rgb) => {
+                        last_album_accent_rgb = rgb;
+                        let monitors = snapshot_monitors();
+                        sync_all_views(
+                            &config,
+                            active_mic_hotkey.as_deref(),
+                            &monitors,
+                            last_album_accent_rgb,
+                            &last_custom_accent_hex,
+                            false,
+                        );
+                    }
+                    TrayUiMessage::OpenSettings => {
+                        let monitors = snapshot_monitors();
+                        let target_monitor = target_monitor_rx_settings
+                            .borrow()
+                            .clone()
+                            .or_else(|| {
+                                resolve_target_monitor(
+                                    &monitors,
+                                    &config.monitor_preference,
+                                    None,
+                                )
+                                .cloned()
+                            });
+                        if settings_cell.borrow().is_none() {
+                            settings_generation = settings_generation.wrapping_add(1);
+                        }
+                        open_or_focus_settings_window(
+                            &settings_cell,
+                            &config,
+                            active_mic_hotkey.as_deref(),
+                            &monitors,
+                            last_album_accent_rgb,
+                            &last_custom_accent_hex,
+                            target_monitor,
+                            loop_msg_tx.clone(),
+                        );
+                    }
+                    TrayUiMessage::CloseSettings => {
+                        close_and_schedule_drop_settings_window(
+                            &settings_cell,
+                            settings_generation,
+                            loop_msg_tx.clone(),
+                        );
+                    }
+                    TrayUiMessage::DropSettings(gen) => {
+                        if gen == settings_generation {
+                            let dropped = settings_cell.borrow_mut().take();
+                            drop(dropped);
+                        }
+                    }
+                    TrayUiMessage::ShelfItemsUpdated(items) => {
+                        if let Some(ui) = app_weak.upgrade() {
+                            update_shelf_model(&ui, &items);
+                        }
+                        cached_shelf_items = items;
+
+                        let is_open = phone_share_cell.borrow().is_some();
+                        if is_open {
+                            if cached_shelf_items.is_empty() {
+                                close_and_schedule_drop_phone_share(
+                                    &phone_share_cell,
+                                    &app_weak,
+                                    phone_share_generation,
+                                    loop_msg_tx.clone(),
+                                );
+                            } else if let Some(state) = phone_share_cell.borrow().as_ref() {
+                                if let Some(server) = state.server.as_ref() {
+                                    let paths = cached_shelf_items
+                                        .iter()
+                                        .map(|item| item.path.clone())
+                                        .collect();
+                                    server.update_files(paths);
+                                }
+                                sync_files_to_phone_share_window(
+                                    &state.window,
+                                    &cached_shelf_items,
+                                );
+                            }
+                        }
+                    }
+                    TrayUiMessage::TogglePhoneShare => {
+                        if phone_share_cell.borrow().is_some() {
+                            close_and_schedule_drop_phone_share(
+                                &phone_share_cell,
+                                &app_weak,
+                                phone_share_generation,
+                                loop_msg_tx.clone(),
+                            );
+                        } else if !cached_shelf_items.is_empty() {
+                            let monitors = snapshot_monitors();
+                            let target_monitor = target_monitor_rx_settings
+                                .borrow()
+                                .clone()
+                                .or_else(|| {
+                                    resolve_target_monitor(
+                                        &monitors,
+                                        &config.monitor_preference,
+                                        None,
+                                    )
+                                    .cloned()
+                                });
+                            phone_share_generation = phone_share_generation.wrapping_add(1);
+                            open_phone_share_window(
+                                &phone_share_cell,
+                                &app_weak,
+                                &config,
+                                &cached_shelf_items,
+                                target_monitor,
+                                phone_share_generation,
+                                loop_msg_tx.clone(),
+                            );
+                        }
+                    }
+                    TrayUiMessage::ClosePhoneShare => {
+                        close_and_schedule_drop_phone_share(
+                            &phone_share_cell,
+                            &app_weak,
+                            phone_share_generation,
+                            loop_msg_tx.clone(),
+                        );
+                    }
+                    TrayUiMessage::DropPhoneShare(gen) => {
+                        let should_drop = phone_share_cell
+                            .borrow()
+                            .as_ref()
+                            .is_some_and(|st| st.generation == gen);
+                        if should_drop {
+                            let dropped = phone_share_cell.borrow_mut().take();
+                            drop(dropped);
+                        }
+                    }
+                    TrayUiMessage::MenuClicked(id) => {
+                        let monitors = snapshot_monitors();
+                        if handle_tray_menu_click(
+                            &id,
+                            &guards_cell,
+                            &app_weak,
+                            &settings_cell,
+                            &tray_cmd_tx,
+                            &loop_msg_tx,
+                            &mut config,
+                            active_mic_hotkey.as_deref(),
+                            &monitors,
+                            last_album_accent_rgb,
+                            &last_custom_accent_hex,
+                            &tray_paths,
+                        ) {
+                            break;
+                        }
+                    }
+                    TrayUiMessage::SettingsToggleAutostart => {
+                        let next_autostart = !config.autostart;
+                        match set_autostart(next_autostart) {
+                            Ok(()) => {
+                                config.autostart = next_autostart;
+                                save_and_broadcast_config(&config, &tray_paths, &tray_cmd_tx);
+                                if let Some(guards) = guards_cell.borrow_mut().as_mut() {
+                                    if let Some(tray) = guards.system_tray.as_mut() {
+                                        tray.set_autostart_checked(next_autostart);
+                                    }
+                                }
+                            }
+                            Err(err) => {
+                                warn!(error = %err, "failed to update Windows autostart registry entry");
+                            }
+                        }
+                        let monitors = snapshot_monitors();
+                        sync_all_views(
+                            &config,
+                            active_mic_hotkey.as_deref(),
+                            &monitors,
+                            last_album_accent_rgb,
+                            &last_custom_accent_hex,
+                            false,
+                        );
+                    }
+                    TrayUiMessage::SettingsToggleHideFullscreen => {
+                        config.hide_in_fullscreen = !config.hide_in_fullscreen;
+                        save_and_broadcast_config(&config, &tray_paths, &tray_cmd_tx);
+                        let monitors = snapshot_monitors();
+                        sync_all_views(
+                            &config,
+                            active_mic_hotkey.as_deref(),
+                            &monitors,
+                            last_album_accent_rgb,
+                            &last_custom_accent_hex,
+                            false,
+                        );
+                    }
+                    TrayUiMessage::SettingsToggleGameStrip => {
+                        config.game_strip_in_fullscreen = !config.game_strip_in_fullscreen;
+                        save_and_broadcast_config(&config, &tray_paths, &tray_cmd_tx);
+                        let monitors = snapshot_monitors();
+                        sync_all_views(
+                            &config,
+                            active_mic_hotkey.as_deref(),
+                            &monitors,
+                            last_album_accent_rgb,
+                            &last_custom_accent_hex,
+                            false,
+                        );
+                    }
+                    TrayUiMessage::SettingsSelectMonitor(option_id) => {
+                        let monitors = snapshot_monitors();
+                        config.monitor_preference = monitor_preference_from_option_id(&option_id);
+                        save_and_broadcast_config(&config, &tray_paths, &tray_cmd_tx);
+                        sync_all_views(
+                            &config,
+                            active_mic_hotkey.as_deref(),
+                            &monitors,
+                            last_album_accent_rgb,
+                            &last_custom_accent_hex,
+                            false,
+                        );
+                    }
+                    TrayUiMessage::SettingsSelectMicHotkey(next_hotkey) => {
+                        let canonical = HotkeySpec::parse(&next_hotkey)
+                            .map(|spec| spec.label())
+                            .unwrap_or(next_hotkey);
+                        if let Some(guards) = guards_cell.borrow_mut().as_mut() {
+                            if let Some(old_watcher) = guards.hotkey_watcher.take() {
+                                old_watcher.stop();
+                            }
+                            match HotkeyWatcher::start(tray_cmd_tx.clone(), &canonical) {
+                                Ok(new_watcher) => {
+                                    active_mic_hotkey =
+                                        new_watcher.active_hotkey_label().map(str::to_owned);
+                                    guards.hotkey_watcher = Some(new_watcher);
+                                }
+                                Err(err) => {
+                                    warn!(error = %err, hotkey = %canonical, "failed to start HotkeyWatcher for selected preset");
+                                    active_mic_hotkey = None;
+                                }
+                            }
+                            if let Some(tray) = guards.system_tray.as_mut() {
+                                tray.set_mic_hotkey_label(active_mic_hotkey.as_deref());
+                            }
+                        }
+                        config.mic_mute_hotkey = canonical;
+                        save_and_broadcast_config(&config, &tray_paths, &tray_cmd_tx);
+                        let monitors = snapshot_monitors();
+                        sync_all_views(
+                            &config,
+                            active_mic_hotkey.as_deref(),
+                            &monitors,
+                            last_album_accent_rgb,
+                            &last_custom_accent_hex,
+                            false,
+                        );
+                    }
+                    TrayUiMessage::ClipboardItemsUpdated(items) => {
+                        cached_clipboard_items = items;
+                        if let Some(ui) = app_weak.upgrade() {
+                            update_clipboard_model(
+                                &ui,
+                                &cached_clipboard_items,
+                                active_clipboard_filter,
+                            );
+                        }
+                    }
+                    TrayUiMessage::ClipboardSetFilter(filter) => {
+                        active_clipboard_filter = filter.clamp(0, 3);
+                        if let Some(ui) = app_weak.upgrade() {
+                            ui.set_clipboard_filter(active_clipboard_filter);
+                            update_clipboard_model(
+                                &ui,
+                                &cached_clipboard_items,
+                                active_clipboard_filter,
+                            );
+                        }
+                    }
+                    TrayUiMessage::SettingsSetTopMarginPx(margin) => {
+                        let clamped = u8::try_from(margin.clamp(0, i32::from(MAX_TOP_MARGIN_PX)))
+                            .unwrap_or(MAX_TOP_MARGIN_PX);
+                        config.appearance.top_margin_px = clamped;
+                        config.sanitize();
+                        controller_for_settings
+                            .set_top_margin_px(config.appearance.effective_top_margin_px());
+                        save_and_broadcast_config(&config, &tray_paths, &tray_cmd_tx);
+                        let monitors = snapshot_monitors();
+                        sync_all_views(
+                            &config,
+                            active_mic_hotkey.as_deref(),
+                            &monitors,
+                            last_album_accent_rgb,
+                            &last_custom_accent_hex,
+                            false,
+                        );
+                    }
+                    TrayUiMessage::SettingsSetCornerStyle(idx) => {
+                        config.appearance.corner_style = corner_style_from_index(idx);
+                        controller_for_settings
+                            .set_top_margin_px(config.appearance.effective_top_margin_px());
+                        save_and_broadcast_config(&config, &tray_paths, &tray_cmd_tx);
+                        let monitors = snapshot_monitors();
+                        sync_all_views(
+                            &config,
+                            active_mic_hotkey.as_deref(),
+                            &monitors,
+                            last_album_accent_rgb,
+                            &last_custom_accent_hex,
+                            false,
+                        );
+                    }
+                    TrayUiMessage::SettingsSetSurface(idx) => {
+                        config.appearance.surface = surface_theme_from_index(idx);
+                        save_and_broadcast_config(&config, &tray_paths, &tray_cmd_tx);
+                        let monitors = snapshot_monitors();
+                        sync_all_views(
+                            &config,
+                            active_mic_hotkey.as_deref(),
+                            &monitors,
+                            last_album_accent_rgb,
+                            &last_custom_accent_hex,
+                            false,
+                        );
+                    }
+                    TrayUiMessage::SettingsSetAccentMode(idx) => {
+                        config.appearance.accent_mode = match idx {
+                            0 => AccentMode::Monochrome,
+                            2 => AccentMode::Custom {
+                                hex: normalize_hex_color(&last_custom_accent_hex)
+                                    .unwrap_or_else(|| DEFAULT_CUSTOM_ACCENT_HEX.to_owned()),
+                                alpha: last_custom_accent_alpha,
+                            },
+                            _ => AccentMode::AlbumArt,
+                        };
+                        config.sanitize();
+                        if let AccentMode::Custom { hex, alpha } = &config.appearance.accent_mode {
+                            last_custom_accent_hex = hex.clone();
+                            last_custom_accent_alpha = *alpha;
+                        }
+                        save_and_broadcast_config(&config, &tray_paths, &tray_cmd_tx);
+                        let monitors = snapshot_monitors();
+                        sync_all_views(
+                            &config,
+                            active_mic_hotkey.as_deref(),
+                            &monitors,
+                            last_album_accent_rgb,
+                            &last_custom_accent_hex,
+                            true,
+                        );
+                    }
+                    TrayUiMessage::SettingsSetCustomAccentHsv { h, s, v, alpha_pct } => {
+                        let rgb = hsv_to_rgb(
+                            h.clamp(0, 360) as f32,
+                            (s.clamp(0, 100) as f32) / 100.0,
+                            (v.clamp(15, 100) as f32) / 100.0,
+                        );
+                        let hex = format_hex_rgb(rgb);
+                        let alpha = (alpha_pct.clamp(35, 100) as f32) / 100.0;
+                        last_custom_accent_hex = hex.clone();
+                        last_custom_accent_alpha = alpha;
+                        config.appearance.accent_mode = AccentMode::Custom { hex, alpha };
+                        config.sanitize();
+                        save_and_broadcast_config(&config, &tray_paths, &tray_cmd_tx);
+                        let monitors = snapshot_monitors();
+                        sync_all_views(
+                            &config,
+                            active_mic_hotkey.as_deref(),
+                            &monitors,
+                            last_album_accent_rgb,
+                            &last_custom_accent_hex,
+                            false,
+                        );
+                    }
+                    TrayUiMessage::SettingsSetIdleDisplay(idx) => {
+                        config.appearance.idle_display = idle_display_from_index(idx);
+                        config.sanitize();
+                        controller_for_settings
+                            .set_collapsed_wide(config.appearance.idle_display.uses_wide_collapsed());
+                        save_and_broadcast_config(&config, &tray_paths, &tray_cmd_tx);
+                        if config.appearance.idle_display.shows_clock() {
+                            if let Some(ui) = app_weak.upgrade() {
+                                ui.set_idle_clock_text(SharedString::from(format_local_hhmm()));
+                            }
+                        }
+                        let monitors = snapshot_monitors();
+                        sync_all_views(
+                            &config,
+                            active_mic_hotkey.as_deref(),
+                            &monitors,
+                            last_album_accent_rgb,
+                            &last_custom_accent_hex,
+                            false,
+                        );
+                    }
+                    TrayUiMessage::SettingsSetIdleFont(idx) => {
+                        config.appearance.idle_font = idle_font_from_index(idx);
+                        save_and_broadcast_config(&config, &tray_paths, &tray_cmd_tx);
+                        let monitors = snapshot_monitors();
+                        sync_all_views(
+                            &config,
+                            active_mic_hotkey.as_deref(),
+                            &monitors,
+                            last_album_accent_rgb,
+                            &last_custom_accent_hex,
+                            false,
+                        );
+                    }
+                    TrayUiMessage::SettingsSearchWeatherLocations(query) => {
+                        let trimmed = query.trim().to_owned();
+                        weather_search_generation = weather_search_generation.wrapping_add(1);
+                        let generation = weather_search_generation;
+                        if trimmed.chars().count() < 2 {
+                            cached_weather_results.clear();
+                            if let Some(settings_win) = settings_cell.borrow().as_ref() {
+                                settings_win.set_weather_searching(false);
+                                settings_win.set_weather_search_empty(false);
+                                settings_win.set_weather_search_results(ModelRc::from(Rc::new(
+                                    VecModel::<WeatherLocationData>::default(),
+                                )));
+                            }
+                        } else {
+                            if let Some(settings_win) = settings_cell.borrow().as_ref() {
+                                settings_win.set_weather_searching(true);
+                                settings_win.set_weather_search_empty(false);
+                            }
+                            let tx = loop_msg_tx.clone();
+                            rt_handle_for_loop.spawn_blocking(move || {
+                                let results = search_locations(&trimmed);
+                                let _ = tx.send(TrayUiMessage::WeatherLocationsFound {
+                                    generation,
+                                    results,
+                                });
+                            });
+                        }
+                    }
+                    TrayUiMessage::WeatherLocationsFound {
+                        generation,
+                        results,
+                    } => {
+                        if generation == weather_search_generation {
+                            cached_weather_results = results;
+                            if let Some(settings_win) = settings_cell.borrow().as_ref() {
+                                let mapped: Vec<WeatherLocationData> = cached_weather_results
+                                    .iter()
+                                    .map(|loc| WeatherLocationData {
+                                        label: SharedString::from(loc.compact_label()),
+                                        name: SharedString::from(loc.name.as_str()),
+                                        country: SharedString::from(loc.country_code.as_str()),
+                                        lat: loc.lat as f32,
+                                        lon: loc.lon as f32,
+                                    })
+                                    .collect();
+                                settings_win.set_weather_searching(false);
+                                settings_win
+                                    .set_weather_search_empty(cached_weather_results.is_empty());
+                                settings_win
+                                    .set_weather_search_results(ModelRc::from(Rc::new(VecModel::from(
+                                        mapped,
+                                    ))));
+                            }
+                        }
+                    }
+                    TrayUiMessage::SettingsSelectWeatherLocation(idx) => {
+                        let maybe_loc = usize::try_from(idx)
+                            .ok()
+                            .and_then(|i| cached_weather_results.get(i).cloned());
+                        if let Some(loc) = maybe_loc {
+                            config.appearance.weather_city = loc.name;
+                            config.appearance.weather_country = if loc.country_code.is_empty() {
+                                loc.country
+                            } else {
+                                loc.country_code
+                            };
+                            config.appearance.weather_lat = Some(loc.lat);
+                            config.appearance.weather_lon = Some(loc.lon);
+                            config.sanitize();
+                            cached_weather_results.clear();
+                            if let Some(settings_win) = settings_cell.borrow().as_ref() {
+                                settings_win.set_weather_searching(false);
+                                settings_win.set_weather_search_empty(false);
+                                settings_win.set_weather_search_query(SharedString::default());
+                                settings_win.set_weather_search_results(ModelRc::from(Rc::new(
+                                    VecModel::<WeatherLocationData>::default(),
+                                )));
+                            }
+                            save_and_broadcast_config(&config, &tray_paths, &tray_cmd_tx);
+                            let monitors = snapshot_monitors();
+                            sync_all_views(
+                                &config,
+                                active_mic_hotkey.as_deref(),
+                                &monitors,
+                                last_album_accent_rgb,
+                                &last_custom_accent_hex,
+                                true,
+                            );
+                        }
+                    }
+                    TrayUiMessage::SettingsToggleMetric(metric) => {
+                        match metric {
+                            GameStripMetricKind::Fps => {
+                                config.game_strip_metrics.show_fps =
+                                    !config.game_strip_metrics.show_fps;
+                            }
+                            GameStripMetricKind::Cpu => {
+                                config.game_strip_metrics.show_cpu =
+                                    !config.game_strip_metrics.show_cpu;
+                            }
+                            GameStripMetricKind::Gpu => {
+                                config.game_strip_metrics.show_gpu =
+                                    !config.game_strip_metrics.show_gpu;
+                            }
+                            GameStripMetricKind::Ram => {
+                                config.game_strip_metrics.show_ram =
+                                    !config.game_strip_metrics.show_ram;
+                            }
+                            GameStripMetricKind::Network => {
+                                config.game_strip_metrics.show_network =
+                                    !config.game_strip_metrics.show_network;
+                            }
+                            GameStripMetricKind::Clock => {
+                                config.game_strip_metrics.show_clock =
+                                    !config.game_strip_metrics.show_clock;
+                            }
+                        }
+                        save_and_broadcast_config(&config, &tray_paths, &tray_cmd_tx);
+                        let monitors = snapshot_monitors();
+                        sync_all_views(
+                            &config,
+                            active_mic_hotkey.as_deref(),
+                            &monitors,
+                            last_album_accent_rgb,
+                            &last_custom_accent_hex,
+                            false,
+                        );
+                    }
+                    TrayUiMessage::SettingsAddGameProcess(raw) => {
+                        if let Some(exe) = normalize_game_process_input(&raw) {
+                            let exists = config
+                                .game_processes
+                                .iter()
+                                .any(|item| item.eq_ignore_ascii_case(&exe));
+                            if !exists {
+                                config.game_processes.push(exe);
+                                if let Some(guards) = guards_cell.borrow().as_ref() {
+                                    if let Some(fs_watcher) = guards.fullscreen_watcher.as_ref() {
+                                        fs_watcher
+                                            .update_game_processes(config.game_processes.clone());
+                                    }
+                                }
+                                save_and_broadcast_config(&config, &tray_paths, &tray_cmd_tx);
+                            }
+                        }
+                        let monitors = snapshot_monitors();
+                        sync_all_views(
+                            &config,
+                            active_mic_hotkey.as_deref(),
+                            &monitors,
+                            last_album_accent_rgb,
+                            &last_custom_accent_hex,
+                            false,
+                        );
+                    }
+                    TrayUiMessage::SettingsRemoveGameProcess(exe) => {
+                        let prev_len = config.game_processes.len();
+                        config
+                            .game_processes
+                            .retain(|entry| !entry.eq_ignore_ascii_case(&exe));
+                        if config.game_processes.len() != prev_len {
+                            if let Some(guards) = guards_cell.borrow().as_ref() {
+                                if let Some(fs_watcher) = guards.fullscreen_watcher.as_ref() {
+                                    fs_watcher.update_game_processes(config.game_processes.clone());
+                                }
+                            }
+                            save_and_broadcast_config(&config, &tray_paths, &tray_cmd_tx);
+                        }
+                        let monitors = snapshot_monitors();
+                        sync_all_views(
+                            &config,
+                            active_mic_hotkey.as_deref(),
+                            &monitors,
+                            last_album_accent_rgb,
+                            &last_custom_accent_hex,
+                            false,
+                        );
+                    }
+                    TrayUiMessage::SettingsOpenConfig => {
+                        if !tray_paths.config_path.exists() {
+                            let _ = config.save(&tray_paths.config_path);
+                        }
+                        if let Err(err) = std::process::Command::new("explorer")
+                            .arg(&tray_paths.config_path)
+                            .spawn()
+                        {
+                            warn!(
+                                error = %err,
+                                path = %tray_paths.config_path.display(),
+                                "failed to open config.toml in default editor"
+                            );
+                        }
+                    }
+                    TrayUiMessage::LauncherScreenshot => {
+                        let _ = tray_cmd_tx.try_send(IslandCommand::Collapse);
+                        rt_handle_for_loop.spawn(async move {
+                            tokio::time::sleep(Duration::from_millis(180)).await;
+                            let _ = tokio::task::spawn_blocking(capture_and_save_screenshot).await;
+                        });
+                    }
+                    TrayUiMessage::LauncherSnip => {
+                        let _ = tray_cmd_tx.try_send(IslandCommand::Collapse);
+                        rt_handle_for_loop.spawn(async move {
+                            tokio::time::sleep(Duration::from_millis(180)).await;
+                            let _ = tokio::task::spawn_blocking(|| {
+                                if let Err(err) = launch_snipping_tool() {
+                                    warn!(error = %err, "failed to launch Windows Snipping Tool");
+                                }
+                            })
+                            .await;
+                        });
+                    }
+                    TrayUiMessage::LauncherRecord => {
+                        let _ = tray_cmd_tx.try_send(IslandCommand::Collapse);
+                        rt_handle_for_loop.spawn(async move {
+                            tokio::time::sleep(Duration::from_millis(180)).await;
+                            let _ = tokio::task::spawn_blocking(|| {
+                                if let Err(err) = trigger_screen_recording() {
+                                    warn!(error = %err, "failed to trigger screen recording shortcut");
+                                }
+                            })
+                            .await;
+                        });
+                    }
+                    TrayUiMessage::LauncherSlotClicked(slot) => {
+                        let assigned = config
+                            .launcher_slots
+                            .get(slot)
+                            .and_then(Option::as_ref)
+                            .map(|app| app.path.clone());
+                        if let Some(target_path) = assigned {
+                            let _ = tray_cmd_tx.try_send(IslandCommand::Collapse);
+                            rt_handle_for_loop.spawn_blocking(move || {
+                                if let Err(err) = launch_target_path(Path::new(&target_path)) {
+                                    warn!(path = %target_path, error = %err, "failed to launch pinned Launcher app");
+                                }
+                            });
+                        } else {
+                            let tx_pick = loop_msg_tx.clone();
+                            rt_handle_for_loop.spawn_blocking(move || {
+                                if let Some(selected) = pick_application_dialog(0) {
+                                    let _ = tx_pick.send(TrayUiMessage::LauncherSlotPicked {
+                                        slot,
+                                        path: selected,
+                                    });
+                                }
+                            });
+                        }
+                    }
+                    TrayUiMessage::LauncherSlotPicked { slot, path } => {
+                        let path_str = path.to_string_lossy().into_owned();
+                        if config.set_launcher_slot(slot, path_str) {
+                            save_and_broadcast_config(&config, &tray_paths, &tray_cmd_tx);
+                            if let Some(ui) = app_weak.upgrade() {
+                                update_launcher_slots_model(&ui, &config.launcher_slots);
+                            }
+                        }
+                    }
+                    TrayUiMessage::LauncherSlotRemove(slot) => {
+                        if config.clear_launcher_slot(slot) {
+                            save_and_broadcast_config(&config, &tray_paths, &tray_cmd_tx);
+                            if let Some(ui) = app_weak.upgrade() {
+                                update_launcher_slots_model(&ui, &config.launcher_slots);
+                            }
+                        }
+                    }
+                }
+            }
+        })?;
+    }
+
+    // Bridge FSM state transitions to Slint view-mode animations and zero-flicker hit-test bounds.
+    let app_weak_state = app.as_weak();
+    let controller_for_state = overlay_controller.clone();
+    let anim_for_state = Arc::clone(&anim_state);
+    let tray_tx_for_state = tray_msg_tx.clone();
+    let hwnd_for_state = Arc::clone(&island_hwnd);
+    let state_bridge = runtime.spawn(async move {
+        while state_rx_ui.changed().await.is_ok() {
+            let next_state = state_rx_ui.borrow_and_update().clone();
+            lock_anim(&anim_for_state).set_island_state(&next_state);
+            let _ = tray_tx_for_state.send(TrayUiMessage::SyncAnimations);
+
+            let weak = app_weak_state.clone();
+            let controller = controller_for_state.clone();
+            let hwnd_ref = Arc::clone(&hwnd_for_state);
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(ui) = weak.upgrade() {
+                    apply_state_to_ui(&ui, &controller, hwnd_ref.as_ref(), &next_state);
+                }
+            });
+        }
+    });
+
+    // Bridge target monitor & display layout changes to Win32 per-monitor repositioning + Settings UI.
+    let controller_for_monitor = overlay_controller;
+    let tray_tx_for_monitor = tray_msg_tx.clone();
+    let app_weak_monitor = app.as_weak();
+    let monitor_bridge = runtime.spawn(async move {
+        loop {
+            tokio::select! {
+                res = target_monitor_rx_ui.changed() => {
+                    if res.is_err() {
+                        break;
+                    }
+                    if let Some(target) = target_monitor_rx_ui.borrow_and_update().clone() {
+                        let dpi_changed = dpi_scale_changed(last_dpi_scale, target.dpi_scale);
+                        last_dpi_scale = Some(target.dpi_scale);
+                        let state_snap = state_rx_monitor.borrow().clone();
+                        let controller = controller_for_monitor.clone();
+                        let weak = app_weak_monitor.clone();
+                        let _ = slint::invoke_from_event_loop(move || {
+                            if let Err(err) = controller.apply_target_monitor(&target, &state_snap) {
+                                warn!(error = %err, monitor = %target.device_name, "failed to reposition overlay onto target monitor");
+                            }
+                            if let Some(ui) = weak.upgrade() {
+                                sync_slint_surface_for_monitor(&ui, &target, dpi_changed);
+                            }
+                        });
+                    }
+                }
+                res = monitors_rx_ui.changed() => {
+                    if res.is_err() {
+                        break;
+                    }
+                    let _ = monitors_rx_ui.borrow_and_update();
+                    let _ = tray_tx_for_monitor.send(TrayUiMessage::SyncMonitors);
+                }
+            }
+        }
+    });
+
+    // Bridge live shelf snapshots through the STA UI loop so both the Shelf UI and any open
+    // PhoneShareWindow / LanShareServer stay synchronized live.
+    let tray_tx_for_shelf = tray_msg_tx.clone();
+    let shelf_bridge = runtime.spawn(async move {
+        while shelf_rx_ui.changed().await.is_ok() {
+            let items = shelf_rx_ui.borrow_and_update().clone();
+            let _ = tray_tx_for_shelf.send(TrayUiMessage::ShelfItemsUpdated(items));
+        }
+    });
+
+    // Bridge merged hardware telemetry + ETW FPS snapshots from FSM watch channel into GameStrip.
+    let app_weak_stats = app.as_weak();
+    let stats_bridge = runtime.spawn(async move {
+        while stats_rx_ui.changed().await.is_ok() {
+            let snapshot = stats_rx_ui.borrow_and_update().clone();
+            let weak = app_weak_stats.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(ui) = weak.upgrade() {
+                    apply_hardware_stats_to_ui(&ui, &snapshot);
+                }
+            });
+        }
+    });
+
+    // Bridge persisted clipboard history snapshots into the STA loop for filtered card rendering.
+    let tray_tx_for_clipboard = tray_msg_tx.clone();
+    let clipboard_bridge = runtime.spawn(async move {
+        let initial_items = clipboard_rx_ui.borrow_and_update().clone();
+        if !initial_items.is_empty() {
+            let _ = tray_tx_for_clipboard.send(TrayUiMessage::ClipboardItemsUpdated(initial_items));
+        }
+        while clipboard_rx_ui.changed().await.is_ok() {
+            let items = clipboard_rx_ui.borrow_and_update().clone();
+            let _ = tray_tx_for_clipboard.send(TrayUiMessage::ClipboardItemsUpdated(items));
+        }
+    });
+
+    // Zero-idle-CPU countdown / Pomodoro ticker + synthesized alarm bridge.
+    let app_weak_timer = app.as_weak();
+    let event_tx_for_timer = event_tx.clone();
+    let hwnd_for_timer = Arc::clone(&island_hwnd);
+    let timer_bridge = runtime.spawn(async move {
+        let mut was_running = false;
+        let mut ticker: Option<tokio::time::Interval> = None;
+
+        let initial_timer = *timer_rx_ui.borrow_and_update();
+        let weak_init = app_weak_timer.clone();
+        let hwnd_init = Arc::clone(&hwnd_for_timer);
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(ui) = weak_init.upgrade() {
+                apply_timer_state_to_ui(&ui, hwnd_init.as_ref(), &initial_timer);
+            }
+        });
+
+        loop {
+            if let Some(interval) = ticker.as_mut() {
+                tokio::select! {
+                    _ = interval.tick() => {
+                        let _ = event_tx_for_timer.send(IslandEvent::TimerTick).await;
+                    }
+                    changed = timer_rx_ui.changed() => {
+                        if changed.is_err() {
+                            break;
+                        }
+                    }
+                }
+            } else if timer_rx_ui.changed().await.is_err() {
+                break;
+            }
+
+            let current = *timer_rx_ui.borrow_and_update();
+            let now_running = current.phase == TimerPhase::Running;
+
+            if now_running && (!was_running || current.remaining_secs == current.total_secs) {
+                let start = tokio::time::Instant::now() + Duration::from_secs(1);
+                let mut iv = tokio::time::interval_at(start, Duration::from_secs(1));
+                iv.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                ticker = Some(iv);
+            } else if !now_running {
+                ticker = None;
+            }
+
+            if was_running && current.phase == TimerPhase::Finished {
+                play_synthesized_timer_alarm();
+            }
+            was_running = now_running;
+
+            let weak = app_weak_timer.clone();
+            let hwnd_ref = Arc::clone(&hwnd_for_timer);
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(ui) = weak.upgrade() {
+                    apply_timer_state_to_ui(&ui, hwnd_ref.as_ref(), &current);
+                }
+            });
+        }
+    });
+
+    // Bridge Open-Meteo weather observations into the Collapsed pill readout.
+    let app_weak_weather = app.as_weak();
+    let weather_bridge = runtime.spawn(async move {
+        let initial_weather = weather_rx_ui.borrow_and_update().clone();
+        let weak_init = app_weak_weather.clone();
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(ui) = weak_init.upgrade() {
+                apply_weather_to_island(&ui, initial_weather.as_ref());
+            }
+        });
+
+        while weather_rx_ui.changed().await.is_ok() {
+            let next_weather = weather_rx_ui.borrow_and_update().clone();
+            let weak = app_weak_weather.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(ui) = weak.upgrade() {
+                    apply_weather_to_island(&ui, next_weather.as_ref());
+                }
+            });
+        }
+    });
+
+    // Zero-CPU minute-aligned idle clock bridge: sleeps passively when idle clock is disabled,
+    // and wakes strictly once per minute at `:00` when `Clock` or `ClockAndWeather` is active.
+    let app_weak_clock = app.as_weak();
+    let clock_bridge = runtime.spawn(async move {
+        loop {
+            while !config_rx_clock
+                .borrow_and_update()
+                .appearance
+                .idle_display
+                .shows_clock()
+            {
+                if config_rx_clock.changed().await.is_err() {
+                    return;
+                }
+            }
+
+            let now = Local::now();
+            let hhmm = now.format("%H:%M").to_string();
+            let weak = app_weak_clock.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(ui) = weak.upgrade() {
+                    ui.set_idle_clock_text(SharedString::from(hhmm));
+                }
+            });
+
+            let sleep_for = duration_until_next_minute(now.second(), now.nanosecond());
+            let sleep = tokio::time::sleep(sleep_for);
+            tokio::pin!(sleep);
+
+            loop {
+                tokio::select! {
+                    changed = config_rx_clock.changed() => {
+                        if changed.is_err() {
+                            return;
+                        }
+                        if !config_rx_clock
+                            .borrow_and_update()
+                            .appearance
+                            .idle_display
+                            .shows_clock()
+                        {
+                            break;
+                        }
+                    }
+                    () = &mut sleep => {
+                        break;
+                    }
+                }
+            }
+        }
+    });
+
+    // Bridge media metadata, album covers (+ dynamic accent), timelines, audio/mic, and Deck events.
+    let app_weak_events = app.as_weak();
+    let tray_tx_for_events = tray_msg_tx;
+    let anim_for_events = Arc::clone(&anim_state);
+    let event_tx_for_toast = event_tx.clone();
+    let event_bridge = runtime.spawn(async move {
+        let mut connected_clients: usize = 0;
+        let mut seen_initial_mic = false;
+        let mut last_mic_muted: Option<bool> = None;
+        let mut mic_toast_task: Option<tokio::task::JoinHandle<()>> = None;
+        while let Ok(event) = event_rx_ui.recv().await {
+            match event {
+                IslandEvent::MediaUpdated(meta) => {
+                    let weak = app_weak_events.clone();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(ui) = weak.upgrade() {
+                            ui.set_has_media(true);
+                            ui.set_media_title(SharedString::from(meta.title));
+                            ui.set_media_artist(SharedString::from(meta.artist));
+                        }
+                    });
+                }
+                IslandEvent::MediaPlaybackChanged(status) => {
+                    {
+                        let mut anim = lock_anim(&anim_for_events);
+                        anim.media_playing = status == MediaPlaybackStatus::Playing;
+                        if status == MediaPlaybackStatus::Closed {
+                            anim.timeline = MediaTimeline::default();
+                        }
+                    }
+                    let _ = tray_tx_for_events.send(TrayUiMessage::SyncAnimations);
+                    if status == MediaPlaybackStatus::Closed {
+                        let _ = tray_tx_for_events
+                            .send(TrayUiMessage::AlbumAccentChanged(DEFAULT_ACCENT_RGB));
+                    }
+
+                    let weak = app_weak_events.clone();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(ui) = weak.upgrade() {
+                            match status {
+                                MediaPlaybackStatus::Playing => {
+                                    ui.set_has_media(true);
+                                    ui.set_media_playing(true);
+                                }
+                                MediaPlaybackStatus::Paused | MediaPlaybackStatus::Stopped => {
+                                    ui.set_media_playing(false);
+                                }
+                                MediaPlaybackStatus::Closed => {
+                                    ui.set_media_playing(false);
+                                    ui.set_has_media(false);
+                                    ui.set_has_media_cover(false);
+                                    ui.set_has_media_ambient_art(false);
+                                    let pure_black = accent_rgba_to_slint_color([0, 0, 0], 1.0);
+                                    ui.set_media_ambient_left_ear(pure_black);
+                                    ui.set_media_ambient_right_ear(pure_black);
+                                    ui.set_media_title(SharedString::default());
+                                    ui.set_media_artist(SharedString::default());
+                                    ui.set_media_progress(0.0);
+                                    ui.set_media_duration_ms(0);
+                                    ui.set_media_elapsed_text(SharedString::from("0:00"));
+                                    ui.set_media_remaining_text(SharedString::from("-0:00"));
+                                }
+                            }
+                        }
+                    });
+                }
+                IslandEvent::MediaThumbnailUpdated(thumb) => {
+                    if let Some(decoded) = decode_thumbnail_rgba(&thumb.bytes) {
+                        let ambient = generate_ambient_backdrop(&thumb.bytes);
+                        let accent =
+                            extract_accent_rgb(&decoded.bytes, decoded.width, decoded.height);
+                        let _ = tray_tx_for_events
+                            .send(TrayUiMessage::AlbumAccentChanged(accent));
+                        let weak = app_weak_events.clone();
+                        let _ = slint::invoke_from_event_loop(move || {
+                            if let Some(ui) = weak.upgrade() {
+                                ui.set_media_cover(decoded.into_slint_image());
+                                ui.set_has_media_cover(true);
+                                if let Some(amb) = ambient {
+                                    ui.set_media_ambient_left_ear(accent_rgba_to_slint_color(
+                                        amb.left_ear_rgb,
+                                        1.0,
+                                    ));
+                                    ui.set_media_ambient_right_ear(accent_rgba_to_slint_color(
+                                        amb.right_ear_rgb,
+                                        1.0,
+                                    ));
+                                    ui.set_media_ambient_art(amb.texture.into_slint_image());
+                                    ui.set_has_media_ambient_art(true);
+                                } else {
+                                    let pure_black = accent_rgba_to_slint_color([0, 0, 0], 1.0);
+                                    ui.set_media_ambient_left_ear(pure_black);
+                                    ui.set_media_ambient_right_ear(pure_black);
+                                    ui.set_has_media_ambient_art(false);
+                                }
+                            }
+                        });
+                    }
+                }
+                IslandEvent::MediaTimelineUpdated(timeline) => {
+                    lock_anim(&anim_for_events).timeline = timeline;
+                    let _ = tray_tx_for_events.send(TrayUiMessage::SyncAnimations);
+                }
+                IslandEvent::AudioStateChanged(audio) => {
+                    let weak = app_weak_events.clone();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(ui) = weak.upgrade() {
+                            ui.set_audio_volume(audio.volume);
+                            ui.set_audio_muted(audio.muted);
+                        }
+                    });
+                }
+                IslandEvent::MicStateChanged(mic) => {
+                    let weak = app_weak_events.clone();
+                    let available = mic.available;
+                    let muted = mic.muted;
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(ui) = weak.upgrade() {
+                            ui.set_mic_available(available);
+                            ui.set_mic_muted(muted);
+                        }
+                    });
+
+                    if !seen_initial_mic {
+                        seen_initial_mic = true;
+                        last_mic_muted = Some(muted);
+                    } else if available && last_mic_muted != Some(muted) {
+                        last_mic_muted = Some(muted);
+                        if let Some(prev_task) = mic_toast_task.take() {
+                            prev_task.abort();
+                        }
+                        let _ = event_tx_for_toast.send(IslandEvent::MicToastRequested).await;
+                        let toast_tx = event_tx_for_toast.clone();
+                        mic_toast_task = Some(tokio::spawn(async move {
+                            tokio::time::sleep(MIC_TOAST_DURATION).await;
+                            let _ = toast_tx.send(IslandEvent::MicToastExpired).await;
+                        }));
+                    } else {
+                        last_mic_muted = Some(muted);
+                    }
+                }
+                IslandEvent::DeckStarted(session) => {
+                    connected_clients = 0;
+                    let _ = tray_tx_for_events.send(TrayUiMessage::DeckRunningChanged(true));
+                    let qr_rgba = render_qr_rgba(&session.url);
+                    let host_addr = extract_host_port(&session.url);
+                    let weak = app_weak_events.clone();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(ui) = weak.upgrade() {
+                            ui.set_deck_running(true);
+                            ui.set_deck_url(SharedString::from(session.url));
+                            ui.set_deck_address(SharedString::from(host_addr));
+                            ui.set_deck_url_copied(false);
+                            ui.set_deck_client_status(SharedString::from("Bağlantı bekleniyor"));
+                            if let Some(qr) = qr_rgba {
+                                ui.set_deck_qr_image(qr.into_slint_image());
+                                ui.set_has_deck_qr(true);
+                            } else {
+                                ui.set_has_deck_qr(false);
+                            }
+                        }
+                    });
+                }
+                IslandEvent::DeckStopped => {
+                    connected_clients = 0;
+                    let _ = tray_tx_for_events.send(TrayUiMessage::DeckRunningChanged(false));
+                    let weak = app_weak_events.clone();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(ui) = weak.upgrade() {
+                            ui.set_deck_running(false);
+                            ui.set_has_deck_qr(false);
+                            ui.set_deck_url(SharedString::default());
+                            ui.set_deck_address(SharedString::default());
+                            ui.set_deck_url_copied(false);
+                            ui.set_deck_client_status(SharedString::from("Kapalı"));
+                        }
+                    });
+                }
+                IslandEvent::DeckClientConnected(_peer) => {
+                    connected_clients = connected_clients.saturating_add(1);
+                    let weak = app_weak_events.clone();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(ui) = weak.upgrade() {
+                            ui.set_deck_client_status(SharedString::from("Bağlı"));
+                        }
+                    });
+                }
+                IslandEvent::DeckClientDisconnected(_) => {
+                    connected_clients = connected_clients.saturating_sub(1);
+                    let status_text = if connected_clients == 0 {
+                        "Bağlantı bekleniyor"
+                    } else {
+                        "Bağlı"
+                    };
+                    let weak = app_weak_events.clone();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(ui) = weak.upgrade() {
+                            ui.set_deck_client_status(SharedString::from(status_text));
+                        }
+                    });
+                }
+                _ => {}
+            }
+        }
+    });
+
+    // Graceful Ctrl+C shutdown when launched from a terminal in debug mode.
+    let signal_task = runtime.spawn(async move {
+        if tokio::signal::ctrl_c().await.is_ok() {
+            info!("Ctrl+C received; quitting Slint event loop");
+            let _ = slint::quit_event_loop();
+        }
+    });
+
+    let loop_result = slint::run_event_loop_until_quit();
+
+    // Ordered teardown: stop alarm & LAN server -> drop popover/settings -> stop bridges -> stop guards -> stop services.
+    stop_timer_alarm();
+    if let Some(mut share) = phone_share_state.borrow_mut().take() {
+        if let Some(mut server) = share.server.take() {
+            server.stop();
+        }
+        drop(share.window);
+    }
+    drop(settings_window.borrow_mut().take());
+    signal_task.abort();
+    state_bridge.abort();
+    monitor_bridge.abort();
+    shelf_bridge.abort();
+    stats_bridge.abort();
+    clipboard_bridge.abort();
+    timer_bridge.abort();
+    weather_bridge.abort();
+    clock_bridge.abort();
+    event_bridge.abort();
+
+    if let Some(mut guards) = native_guards.borrow_mut().take() {
+        guards.teardown();
+    }
+
+    let _ = cmd_tx.try_send(IslandCommand::DeckStop);
+    let _ = cmd_tx.try_send(IslandCommand::Quit);
+    clipboard_handle.shutdown();
+    fps_watcher.stop();
+    audio_handle.shutdown();
+    smtc_handle.shutdown();
+
+    runtime.block_on(async move {
+        let _ = deck_task.await;
+        stats_handle.join().await;
+        weather_watcher.join().await;
+        let _ = fsm_task.await;
+    });
+
+    loop_result?;
+    info!("VeilX exited cleanly");
+    Ok(())
+}
+
+async fn attach_native_window(
+    app: &IslandWindow,
+    ctx: AttachContext,
+) -> Result<NativeWindowGuards, UiError> {
+    let winit_win = app.window().winit_window().await?;
+    let hwnd_raw = match winit_win.window_handle() {
+        Ok(handle) => match handle.as_raw() {
+            RawWindowHandle::Win32(win32) => win32.hwnd.get(),
+            _ => return Err(UiError::MissingWin32Handle),
+        },
+        Err(_) => return Err(UiError::MissingWin32Handle),
+    };
+    ctx.island_hwnd.store(hwnd_raw, Ordering::Release);
+
+    let ole_guard = OleStaGuard::init()?;
+    let overlay_guard = attach_overlay_to_hwnd_with_controller(
+        hwnd_raw,
+        ctx.event_tx.clone(),
+        ctx.overlay_controller.clone(),
+    )?;
+
+    let current_state = ctx.state_rx_attach.borrow().clone();
+    lock_anim(&ctx.anim_state).set_island_state(&current_state);
+    apply_state_to_ui(
+        app,
+        &ctx.overlay_controller,
+        ctx.island_hwnd.as_ref(),
+        &current_state,
+    );
+    if let Some(target) =
+        resolve_target_monitor(&ctx.initial_monitors, &ctx.config.monitor_preference, None)
+    {
+        if let Err(err) = ctx
+            .overlay_controller
+            .apply_target_monitor(target, &current_state)
+        {
+            warn!(error = %err, monitor = %target.device_name, "failed to apply initial target monitor placement");
+        }
+        let initial_dpi_differs = (app.window().scale_factor() - target.dpi_scale).abs() > 0.001;
+        sync_slint_surface_for_monitor(app, target, initial_dpi_differs);
+    }
+
+    // Start in cross-process click-through mode so empty regions of the 460x230 transparent
+    // canvas immediately pass clicks to underlying windows (Chrome, VS Code, Desktop).
+    if !current_state.is_hidden() {
+        if let Err(err) = winit_win.set_cursor_hittest(false) {
+            warn!(error = %err, "failed to initialize winit cursor hittest(false)");
+        }
+    }
+
+    let next_shelf_id = Arc::new(AtomicU64::new(1));
+    let drop_target = register_drop_target_with_flag(
+        hwnd_raw,
+        ctx.event_tx.clone(),
+        next_shelf_id,
+        ctx.is_dragging_out,
+    )?;
+
+    let hover_cfg = HoverPollerConfig {
+        top_margin_logical: DEFAULT_TOP_MARGIN_LOGICAL,
+        use_full_monitor_top: ctx.config.use_full_monitor_top,
+        hover_delay_ms: ctx.config.hover_delay_ms,
+    };
+    let weak_for_hittest = app.as_weak();
+    let controller_for_hittest = overlay_guard.controller();
+    let hover_watcher = HoverWatcher::start_with_hittest(
+        ctx.event_tx.clone(),
+        ctx.state_rx_hover,
+        overlay_guard.controller(),
+        hover_cfg,
+        move |enabled| {
+            let weak = weak_for_hittest.clone();
+            let controller = controller_for_hittest.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                if controller.is_hidden() {
+                    return;
+                }
+                if let Some(ui) = weak.upgrade() {
+                    let _ = ui.window().with_winit_window(|winit_window| {
+                        if let Err(err) = winit_window.set_cursor_hittest(enabled) {
+                            warn!(error = %err, enabled, "winit set_cursor_hittest failed");
+                        }
+                    });
+                }
+            });
+        },
+    )?;
+    let fullscreen_watcher =
+        FullscreenWatcher::start(hwnd_raw, ctx.event_tx, ctx.config.game_processes)?;
+    let system_tray = SystemTray::new(
+        ctx.config.autostart,
+        ctx.hotkey_watcher.active_hotkey_label(),
+    )?;
+
+    Ok(NativeWindowGuards {
+        timers: UiTimers::new(),
+        system_tray: Some(system_tray),
+        hotkey_watcher: Some(ctx.hotkey_watcher),
+        hover_watcher: Some(hover_watcher),
+        fullscreen_watcher: Some(fullscreen_watcher),
+        drop_target: Some(drop_target),
+        overlay: Some(overlay_guard),
+        _ole_guard: ole_guard,
+    })
+}
+
+fn save_and_broadcast_config(
+    config: &AppConfig,
+    paths: &AppPaths,
+    cmd_tx: &mpsc::Sender<IslandCommand>,
+) {
+    if let Err(err) = config.save(&paths.config_path) {
+        warn!(
+            error = %err,
+            path = %paths.config_path.display(),
+            "failed to save updated config.toml"
+        );
+    }
+    let _ = cmd_tx.try_send(IslandCommand::UpdateConfig(config.clone()));
+}
+
+/// Handles a tray context-menu activation on the main STA thread.
+/// Returns `true` when the application should exit.
+#[allow(clippy::too_many_arguments)]
+fn handle_tray_menu_click(
+    id: &str,
+    guards_cell: &Rc<RefCell<Option<NativeWindowGuards>>>,
+    app_weak: &Weak<IslandWindow>,
+    settings_cell: &Rc<RefCell<Option<SettingsWindow>>>,
+    cmd_tx: &mpsc::Sender<IslandCommand>,
+    ui_msg_tx: &mpsc::UnboundedSender<TrayUiMessage>,
+    config: &mut AppConfig,
+    active_mic_hotkey: Option<&str>,
+    monitors: &[MonitorInfo],
+    album_rgb: [u8; 3],
+    custom_hex: &str,
+    paths: &AppPaths,
+) -> bool {
+    match id {
+        ID_TOGGLE_VISIBILITY => {
+            let _ = cmd_tx.try_send(IslandCommand::ToggleVisibility);
+            false
+        }
+        ID_TOGGLE_GAME_STRIP => {
+            let _ = cmd_tx.try_send(IslandCommand::ToggleGameStripPreview);
+            false
+        }
+        ID_TOGGLE_MIC => {
+            let _ = cmd_tx.try_send(IslandCommand::ToggleMicMute);
+            false
+        }
+        ID_TOGGLE_DECK => {
+            let is_running = guards_cell
+                .borrow()
+                .as_ref()
+                .and_then(|g| g.system_tray.as_ref())
+                .is_some_and(SystemTray::is_deck_running);
+            let cmd = if is_running {
+                IslandCommand::DeckStop
+            } else {
+                IslandCommand::DeckStart
+            };
+            let _ = cmd_tx.try_send(cmd);
+            false
+        }
+        ID_OPEN_SETTINGS => {
+            let _ = ui_msg_tx.send(TrayUiMessage::OpenSettings);
+            false
+        }
+        ID_AUTOSTART => {
+            let desired = guards_cell
+                .borrow()
+                .as_ref()
+                .and_then(|g| g.system_tray.as_ref())
+                .map(SystemTray::is_autostart_checked);
+
+            if let Some(enabled) = desired {
+                match set_autostart(enabled) {
+                    Ok(()) => {
+                        config.autostart = enabled;
+                        save_and_broadcast_config(config, paths, cmd_tx);
+                        if let Some(ui) = app_weak.upgrade() {
+                            apply_config_to_island(&ui, config, album_rgb);
+                        }
+                        if let Some(settings_win) = settings_cell.borrow().as_ref() {
+                            sync_config_to_settings_window(
+                                settings_win,
+                                config,
+                                active_mic_hotkey,
+                                monitors,
+                                album_rgb,
+                                custom_hex,
+                                false,
+                            );
+                        }
+                    }
+                    Err(err) => {
+                        warn!(error = %err, "failed to update Windows autostart registry entry; reverting tray checkmark");
+                        if let Some(guards) = guards_cell.borrow_mut().as_mut() {
+                            if let Some(tray) = guards.system_tray.as_mut() {
+                                tray.set_autostart_checked(!enabled);
+                            }
+                        }
+                    }
+                }
+            }
+            false
+        }
+        ID_OPEN_CONFIG => {
+            let _ = std::fs::create_dir_all(&paths.config_dir);
+            if let Err(err) = std::process::Command::new("explorer")
+                .arg(&paths.config_dir)
+                .spawn()
+            {
+                warn!(
+                    error = %err,
+                    dir = %paths.config_dir.display(),
+                    "failed to open config folder in Windows Explorer"
+                );
+            }
+            false
+        }
+        ID_QUIT => {
+            info!("tray Quit selected; exiting VeilX");
+            if let Some(win) = settings_cell.borrow_mut().take() {
+                let _ = win.hide();
+                drop(win);
+            }
+            let _ = cmd_tx.try_send(IslandCommand::DeckStop);
+            let _ = cmd_tx.try_send(IslandCommand::Quit);
+            let _ = slint::quit_event_loop();
+            true
+        }
+        _ => false,
+    }
+}
+
+fn sync_autostart_with_config(desired: bool) {
+    match is_autostart_enabled() {
+        Ok(current) if current == desired => {}
+        Ok(_) => {
+            if let Err(err) = set_autostart(desired) {
+                warn!(error = %err, desired, "failed to synchronize Windows autostart registry key");
+            }
+        }
+        Err(err) => {
+            warn!(error = %err, "failed to query Windows autostart registry key");
+        }
+    }
+}
+
+const fn tab_to_index(tab: ActiveTab) -> i32 {
+    match tab {
+        ActiveTab::Media => 0,
+        ActiveTab::Shelf => 1,
+        ActiveTab::Clipboard => 2,
+        ActiveTab::Deck => 3,
+        ActiveTab::Timer => 4,
+        ActiveTab::Launcher => 5,
+    }
+}
+
+fn apply_config_to_island(app: &IslandWindow, config: &AppConfig, album_rgb: [u8; 3]) {
+    let palette = config.appearance.surface.palette();
+    let (accent_rgb, accent_alpha) = resolve_accent_rgba(config, album_rgb);
+    app.set_bg_opacity(config.appearance.bg_opacity);
+    app.set_top_margin(f32::from(config.appearance.effective_top_margin_px()));
+    app.set_corner_style(corner_style_to_index(config.appearance.corner_style));
+    app.set_surface_bg(accent_rgba_to_slint_color(palette.bg_rgb, 1.0));
+    app.set_surface_card_bg(accent_rgba_to_slint_color(palette.card_rgb, 1.0));
+    app.set_surface_border(rgba_u8_to_slint_color(palette.border_rgba));
+    app.set_accent_mode(accent_mode_to_index(&config.appearance.accent_mode));
+    app.set_accent_color(accent_rgba_to_slint_color(accent_rgb, accent_alpha));
+    app.set_idle_display(idle_display_to_index(config.appearance.idle_display));
+    app.set_idle_font_family(SharedString::from(config.appearance.idle_font.font_family()));
+    app.set_show_fps(config.game_strip_metrics.show_fps);
+    app.set_show_cpu(config.game_strip_metrics.show_cpu);
+    app.set_show_gpu(config.game_strip_metrics.show_gpu);
+    app.set_show_ram(config.game_strip_metrics.show_ram);
+    app.set_show_network(config.game_strip_metrics.show_network);
+    app.set_show_clock(config.game_strip_metrics.show_clock);
+}
+
+fn apply_weather_to_island(app: &IslandWindow, weather: Option<&WeatherSnapshot>) {
+    match weather {
+        Some(snap) => {
+            app.set_weather_available(true);
+            app.set_weather_temp_text(SharedString::from(format!("{}°", snap.temp_c)));
+            app.set_weather_kind(weather_kind_to_index(snap.kind));
+        }
+        None => {
+            app.set_weather_available(false);
+            app.set_weather_temp_text(SharedString::from("--°"));
+            app.set_weather_kind(weather_kind_to_index(WeatherKind::Cloudy));
+        }
+    }
+}
+
+fn sync_config_to_settings_window(
+    win: &SettingsWindow,
+    config: &AppConfig,
+    active_hotkey: Option<&str>,
+    monitors: &[MonitorInfo],
+    _album_rgb: [u8; 3],
+    custom_hex: &str,
+    sync_hsv_sliders: bool,
+) {
+    let palette = config.appearance.surface.palette();
+    win.set_surface_bg(accent_rgba_to_slint_color(palette.bg_rgb, 1.0));
+    win.set_surface_card_bg(accent_rgba_to_slint_color(palette.card_rgb, 1.0));
+    win.set_surface_border(rgba_u8_to_slint_color(palette.border_rgba));
+    win.set_surface_theme(surface_theme_to_index(config.appearance.surface));
+
+    win.set_autostart(config.autostart);
+    win.set_hide_fullscreen(config.hide_in_fullscreen);
+
+    let monitor_opts = build_monitor_options(&config.monitor_preference, monitors);
+    win.set_monitor_options(ModelRc::from(Rc::new(VecModel::from(monitor_opts))));
+
+    let preferred_norm = HotkeySpec::parse(&config.mic_mute_hotkey)
+        .map(|spec| spec.label())
+        .unwrap_or_else(|_| config.mic_mute_hotkey.trim().to_owned());
+    win.set_selected_mic_hotkey(SharedString::from(preferred_norm.as_str()));
+    match active_hotkey {
+        Some(active) if !active.trim().is_empty() => {
+            win.set_active_mic_hotkey_label(SharedString::from(active));
+            win.set_mic_hotkey_warning(!active.eq_ignore_ascii_case(&preferred_norm));
+        }
+        _ => {
+            win.set_active_mic_hotkey_label(SharedString::from("Atanamadı"));
+            win.set_mic_hotkey_warning(true);
+        }
+    }
+
+    win.set_idle_display(idle_display_to_index(config.appearance.idle_display));
+    win.set_idle_font(idle_font_to_index(config.appearance.idle_font));
+    win.set_weather_location_label(SharedString::from(format_weather_location_label(config)));
+
+    win.set_top_margin_px(i32::from(config.appearance.top_margin_px));
+    win.set_corner_style(corner_style_to_index(config.appearance.corner_style));
+    win.set_accent_mode(accent_mode_to_index(&config.appearance.accent_mode));
+
+    let (effective_hex, effective_alpha) = match &config.appearance.accent_mode {
+        AccentMode::Custom { hex, alpha } => (hex.as_str(), *alpha),
+        _ => (custom_hex, DEFAULT_ACCENT_ALPHA),
+    };
+    win.set_custom_accent_hex(SharedString::from(effective_hex));
+    if let Some(rgb) = parse_hex_rgb(effective_hex) {
+        win.set_custom_accent_preview(accent_rgba_to_slint_color(rgb, effective_alpha));
+        if sync_hsv_sliders {
+            let (h, s, v) = rgb_to_hsv(rgb);
+            win.set_custom_hue(h.round().clamp(0.0, 360.0) as i32);
+            win.set_custom_sat((s * 100.0).round().clamp(0.0, 100.0) as i32);
+            win.set_custom_val((v * 100.0).round().clamp(15.0, 100.0) as i32);
+            win.set_custom_alpha_percent((effective_alpha * 100.0).round().clamp(35.0, 100.0) as i32);
+        }
+    }
+
+    win.set_game_strip_enabled(config.game_strip_in_fullscreen);
+    win.set_show_fps(config.game_strip_metrics.show_fps);
+    win.set_show_cpu(config.game_strip_metrics.show_cpu);
+    win.set_show_gpu(config.game_strip_metrics.show_gpu);
+    win.set_show_ram(config.game_strip_metrics.show_ram);
+    win.set_show_network(config.game_strip_metrics.show_network);
+    win.set_show_clock(config.game_strip_metrics.show_clock);
+
+    let games: Vec<SharedString> = config
+        .game_processes
+        .iter()
+        .map(|exe| SharedString::from(exe.as_str()))
+        .collect();
+    win.set_game_processes(ModelRc::from(Rc::new(VecModel::from(games))));
+}
+
+/// Lazily creates or focuses the external frameless `SettingsWindow`.
+#[allow(clippy::too_many_arguments)]
+fn open_or_focus_settings_window(
+    settings_cell: &Rc<RefCell<Option<SettingsWindow>>>,
+    config: &AppConfig,
+    active_hotkey: Option<&str>,
+    monitors: &[MonitorInfo],
+    album_rgb: [u8; 3],
+    custom_hex: &str,
+    target_monitor: Option<MonitorInfo>,
+    ui_msg_tx: mpsc::UnboundedSender<TrayUiMessage>,
+) {
+    if let Some(existing) = settings_cell.borrow().as_ref() {
+        sync_config_to_settings_window(
+            existing,
+            config,
+            active_hotkey,
+            monitors,
+            album_rgb,
+            custom_hex,
+            false,
+        );
+        let _ = existing.show();
+        let _ = existing.window().with_winit_window(|winit_win| {
+            winit_win.focus_window();
+        });
+        return;
+    }
+
+    let win = match SettingsWindow::new() {
+        Ok(w) => w,
+        Err(err) => {
+            warn!(error = %err, "failed to create external SettingsWindow");
+            return;
+        }
+    };
+
+    sync_config_to_settings_window(
+        &win,
+        config,
+        active_hotkey,
+        monitors,
+        album_rgb,
+        custom_hex,
+        true,
+    );
+
+    // Both the titlebar `×` button and OS close (`Alt+F4`) hide and fully drop `SettingsWindow`
+    // without closing the main event loop.
+    {
+        let tx = ui_msg_tx.clone();
+        win.on_close_requested(move || {
+            let _ = tx.send(TrayUiMessage::CloseSettings);
+        });
+    }
+    {
+        let tx = ui_msg_tx.clone();
+        win.window().on_close_requested(move || {
+            let _ = tx.send(TrayUiMessage::CloseSettings);
+            slint::CloseRequestResponse::HideWindow
+        });
+    }
+
+    // Wire Settings controls into the STA message channel.
+    {
+        let tx = ui_msg_tx.clone();
+        win.on_toggle_autostart(move || {
+            let _ = tx.send(TrayUiMessage::SettingsToggleAutostart);
+        });
+    }
+    {
+        let tx = ui_msg_tx.clone();
+        win.on_toggle_hide_fullscreen(move || {
+            let _ = tx.send(TrayUiMessage::SettingsToggleHideFullscreen);
+        });
+    }
+    {
+        let tx = ui_msg_tx.clone();
+        win.on_select_monitor(move |id| {
+            let _ = tx.send(TrayUiMessage::SettingsSelectMonitor(id.to_string()));
+        });
+    }
+    {
+        let tx = ui_msg_tx.clone();
+        win.on_select_mic_hotkey(move |preset| {
+            let _ = tx.send(TrayUiMessage::SettingsSelectMicHotkey(preset.to_string()));
+        });
+    }
+    {
+        let tx = ui_msg_tx.clone();
+        win.on_set_idle_display(move |idx| {
+            let _ = tx.send(TrayUiMessage::SettingsSetIdleDisplay(idx));
+        });
+    }
+    {
+        let tx = ui_msg_tx.clone();
+        win.on_set_idle_font(move |idx| {
+            let _ = tx.send(TrayUiMessage::SettingsSetIdleFont(idx));
+        });
+    }
+    {
+        let tx = ui_msg_tx.clone();
+        win.on_search_weather_locations(move |query| {
+            let _ = tx.send(TrayUiMessage::SettingsSearchWeatherLocations(
+                query.to_string(),
+            ));
+        });
+    }
+    {
+        let tx = ui_msg_tx.clone();
+        win.on_select_weather_location(move |idx| {
+            let _ = tx.send(TrayUiMessage::SettingsSelectWeatherLocation(idx));
+        });
+    }
+    {
+        let tx = ui_msg_tx.clone();
+        win.on_set_top_margin_px(move |px| {
+            let _ = tx.send(TrayUiMessage::SettingsSetTopMarginPx(px));
+        });
+    }
+    {
+        let tx = ui_msg_tx.clone();
+        win.on_set_corner_style(move |idx| {
+            let _ = tx.send(TrayUiMessage::SettingsSetCornerStyle(idx));
+        });
+    }
+    {
+        let tx = ui_msg_tx.clone();
+        win.on_surface_changed(move |idx| {
+            let _ = tx.send(TrayUiMessage::SettingsSetSurface(idx));
+        });
+    }
+    {
+        let tx = ui_msg_tx.clone();
+        win.on_set_accent_mode(move |idx| {
+            let _ = tx.send(TrayUiMessage::SettingsSetAccentMode(idx));
+        });
+    }
+    {
+        let tx = ui_msg_tx.clone();
+        win.on_set_custom_accent_hsv(move |h, s, v, alpha_pct| {
+            let _ = tx.send(TrayUiMessage::SettingsSetCustomAccentHsv {
+                h,
+                s,
+                v,
+                alpha_pct,
+            });
+        });
+    }
+    {
+        let tx = ui_msg_tx.clone();
+        win.on_toggle_game_strip(move || {
+            let _ = tx.send(TrayUiMessage::SettingsToggleGameStrip);
+        });
+    }
+    {
+        let tx = ui_msg_tx.clone();
+        win.on_toggle_metric_fps(move || {
+            let _ = tx.send(TrayUiMessage::SettingsToggleMetric(
+                GameStripMetricKind::Fps,
+            ));
+        });
+    }
+    {
+        let tx = ui_msg_tx.clone();
+        win.on_toggle_metric_cpu(move || {
+            let _ = tx.send(TrayUiMessage::SettingsToggleMetric(
+                GameStripMetricKind::Cpu,
+            ));
+        });
+    }
+    {
+        let tx = ui_msg_tx.clone();
+        win.on_toggle_metric_gpu(move || {
+            let _ = tx.send(TrayUiMessage::SettingsToggleMetric(
+                GameStripMetricKind::Gpu,
+            ));
+        });
+    }
+    {
+        let tx = ui_msg_tx.clone();
+        win.on_toggle_metric_ram(move || {
+            let _ = tx.send(TrayUiMessage::SettingsToggleMetric(
+                GameStripMetricKind::Ram,
+            ));
+        });
+    }
+    {
+        let tx = ui_msg_tx.clone();
+        win.on_toggle_metric_network(move || {
+            let _ = tx.send(TrayUiMessage::SettingsToggleMetric(
+                GameStripMetricKind::Network,
+            ));
+        });
+    }
+    {
+        let tx = ui_msg_tx.clone();
+        win.on_toggle_metric_clock(move || {
+            let _ = tx.send(TrayUiMessage::SettingsToggleMetric(
+                GameStripMetricKind::Clock,
+            ));
+        });
+    }
+    {
+        let tx = ui_msg_tx.clone();
+        win.on_add_game_process(move |exe| {
+            let _ = tx.send(TrayUiMessage::SettingsAddGameProcess(exe.to_string()));
+        });
+    }
+    {
+        let tx = ui_msg_tx.clone();
+        win.on_remove_game_process(move |exe| {
+            let _ = tx.send(TrayUiMessage::SettingsRemoveGameProcess(exe.to_string()));
+        });
+    }
+    {
+        let tx = ui_msg_tx;
+        win.on_open_config(move || {
+            let _ = tx.send(TrayUiMessage::SettingsOpenConfig);
+        });
+    }
+
+    if let Err(err) = win.show() {
+        warn!(error = %err, "failed to show external SettingsWindow");
+        return;
+    }
+
+    let weak_center = win.as_weak();
+    *settings_cell.borrow_mut() = Some(win);
+
+    let _ = slint::spawn_local(async move {
+        let Some(w) = weak_center.upgrade() else {
+            return;
+        };
+        if let Ok(winit_win) = w.window().winit_window().await {
+            if let Ok(handle) = winit_win.window_handle() {
+                if let RawWindowHandle::Win32(win32) = handle.as_raw() {
+                    let hwnd = win32.hwnd.get();
+                    apply_rounded_window_corners(hwnd);
+                    attach_frameless_drag_subclass(hwnd, 38.0, 44.0);
+                    if let Some(monitor) = target_monitor {
+                        center_window_on_monitor(hwnd, &monitor);
+                    }
+                }
+            }
+            winit_win.focus_window();
+        }
+    });
+}
+
+/// Hides the external `SettingsWindow` immediately and schedules dropping `Option<SettingsWindow>`
+/// via `slint::invoke_from_event_loop` so its FemtoVG/OpenGL context is completely freed on the
+/// next event-loop turn without re-entrant borrows.
+fn close_and_schedule_drop_settings_window(
+    settings_cell: &Rc<RefCell<Option<SettingsWindow>>>,
+    generation: u64,
+    ui_msg_tx: mpsc::UnboundedSender<TrayUiMessage>,
+) {
+    if let Some(win) = settings_cell.borrow().as_ref() {
+        let _ = win.hide();
+    }
+    let _ = slint::invoke_from_event_loop(move || {
+        let _ = ui_msg_tx.send(TrayUiMessage::DropSettings(generation));
+    });
+}
+
+/// Active state for the lazily opened floating `PhoneShareWindow` and its LAN HTTP server.
+struct PhoneShareState {
+    window: PhoneShareWindow,
+    server: Option<LanShareServer>,
+    generation: u64,
+}
+
+fn sync_surface_to_phone_share_window(win: &PhoneShareWindow, cfg: &AppConfig) {
+    let palette = cfg.appearance.surface.palette();
+    let [bg_r, bg_g, bg_b] = palette.bg_rgb;
+    let [card_r, card_g, card_b] = palette.card_rgb;
+    win.set_surface_bg(rgba_u8_to_slint_color([bg_r, bg_g, bg_b, 0xFF]));
+    win.set_surface_card_bg(rgba_u8_to_slint_color([card_r, card_g, card_b, 0xFF]));
+    win.set_surface_border(rgba_u8_to_slint_color(palette.border_rgba));
+}
+
+fn format_phone_share_summary(items: &[ShelfItem]) -> Vec<SharedString> {
+    if items.len() <= 3 {
+        items
+            .iter()
+            .map(|item| {
+                SharedString::from(format!("• {}", middle_truncate_filename(&item.file_name, 26)))
+            })
+            .collect()
+    } else {
+        let mut lines: Vec<SharedString> = items
+            .iter()
+            .take(2)
+            .map(|item| {
+                SharedString::from(format!("• {}", middle_truncate_filename(&item.file_name, 26)))
+            })
+            .collect();
+        lines.push(SharedString::from(format!(
+            "+{} dosya daha",
+            items.len() - 2
+        )));
+        lines
+    }
+}
+
+fn sync_files_to_phone_share_window(win: &PhoneShareWindow, items: &[ShelfItem]) {
+    let lines = format_phone_share_summary(items);
+    win.set_file_preview_lines(ModelRc::from(Rc::new(VecModel::from(lines))));
+}
+
+fn open_phone_share_window(
+    share_cell: &Rc<RefCell<Option<PhoneShareState>>>,
+    app_weak: &Weak<IslandWindow>,
+    config: &AppConfig,
+    items: &[ShelfItem],
+    target_monitor: Option<MonitorInfo>,
+    generation: u64,
+    ui_msg_tx: mpsc::UnboundedSender<TrayUiMessage>,
+) {
+    let win = match PhoneShareWindow::new() {
+        Ok(w) => w,
+        Err(err) => {
+            warn!(error = %err, "failed to create external PhoneShareWindow");
+            return;
+        }
+    };
+
+    sync_surface_to_phone_share_window(&win, config);
+    sync_files_to_phone_share_window(&win, items);
+
+    let paths = items.iter().map(|item| item.path.clone()).collect();
+    let server = match LanShareServer::start(paths) {
+        Ok(srv) => {
+            let url = srv.url();
+            let host_port = srv.host_port();
+            win.set_address_label(SharedString::from(host_port.as_str()));
+            if let Some(decoded) = render_qr_rgba(&url) {
+                let buf = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(
+                    &decoded.bytes,
+                    decoded.width,
+                    decoded.height,
+                );
+                win.set_qr_image(slint::Image::from_rgba8(buf));
+                win.set_has_qr(true);
+                win.set_error_message(SharedString::default());
+            } else {
+                win.set_has_qr(false);
+                win.set_error_message(SharedString::from("QR kodu oluşturulamadı."));
+            }
+            Some(srv)
+        }
+        Err(err) => {
+            warn!(error = %err, "failed to start Shelf LAN share server");
+            win.set_has_qr(false);
+            win.set_address_label(SharedString::default());
+            win.set_error_message(SharedString::from(err.to_string()));
+            None
+        }
+    };
+
+    {
+        let tx = ui_msg_tx.clone();
+        win.on_close_requested(move || {
+            let _ = tx.send(TrayUiMessage::ClosePhoneShare);
+        });
+    }
+    {
+        let tx = ui_msg_tx;
+        win.window().on_close_requested(move || {
+            let _ = tx.send(TrayUiMessage::ClosePhoneShare);
+            slint::CloseRequestResponse::HideWindow
+        });
+    }
+
+    if let Err(err) = win.show() {
+        warn!(error = %err, "failed to show external PhoneShareWindow");
+        return;
+    }
+
+    if let Some(ui) = app_weak.upgrade() {
+        ui.set_phone_share_active(true);
+    }
+
+    let weak_popover = win.as_weak();
+    let effective_top_margin = u32::from(config.appearance.effective_top_margin_px());
+    *share_cell.borrow_mut() = Some(PhoneShareState {
+        window: win,
+        server,
+        generation,
+    });
+
+    let _ = slint::spawn_local(async move {
+        let Some(w) = weak_popover.upgrade() else {
+            return;
+        };
+        if let Ok(winit_win) = w.window().winit_window().await {
+            if let Ok(handle) = winit_win.window_handle() {
+                if let RawWindowHandle::Win32(win32) = handle.as_raw() {
+                    let hwnd = win32.hwnd.get();
+                    if let Some(monitor) = target_monitor {
+                        let dpi_scale = if monitor.dpi_scale.is_finite() && monitor.dpi_scale > 0.0
+                        {
+                            monitor.dpi_scale.clamp(0.5, 4.0)
+                        } else {
+                            1.0
+                        };
+                        let outer = winit_win.outer_size();
+                        let pop_w = if outer.width > 0 {
+                            i32::try_from(outer.width).unwrap_or(248)
+                        } else {
+                            (248.0 * dpi_scale).round() as i32
+                        };
+                        let pop_h = if outer.height > 0 {
+                            i32::try_from(outer.height).unwrap_or(356)
+                        } else {
+                            (356.0 * dpi_scale).round() as i32
+                        };
+                        let island_rect = compute_monitor_canvas_rect(
+                            &monitor,
+                            LogicalSize::new(440, 195),
+                            effective_top_margin,
+                        );
+                        let (x, y) =
+                            compute_floating_popover_origin(&monitor, island_rect, pop_w, pop_h, 10);
+                        configure_floating_popover(hwnd, x, y);
+                    } else {
+                        apply_rounded_window_corners(hwnd);
+                    }
+                    attach_frameless_drag_subclass(hwnd, 36.0, 36.0);
+                }
+            }
+        }
+    });
+}
+
+fn close_and_schedule_drop_phone_share(
+    share_cell: &Rc<RefCell<Option<PhoneShareState>>>,
+    app_weak: &Weak<IslandWindow>,
+    generation: u64,
+    ui_msg_tx: mpsc::UnboundedSender<TrayUiMessage>,
+) {
+    if let Some(state) = share_cell.borrow_mut().as_mut() {
+        if let Some(mut server) = state.server.take() {
+            server.stop();
+        }
+        let _ = state.window.hide();
+    }
+    if let Some(ui) = app_weak.upgrade() {
+        ui.set_phone_share_active(false);
+    }
+    let _ = slint::invoke_from_event_loop(move || {
+        let _ = ui_msg_tx.send(TrayUiMessage::DropPhoneShare(generation));
+    });
+}
+
+fn apply_state_to_ui(
+    app: &IslandWindow,
+    overlay_controller: &ExternalOverlayController,
+    island_hwnd: &AtomicIsize,
+    state: &IslandState,
+) {
+    if !matches!(state, IslandState::Expanded(ActiveTab::Timer)) && app.get_timer_editing() {
+        app.set_timer_editing(false);
+        set_window_keyboard_focusable(island_hwnd.load(Ordering::Acquire), false);
+    }
+    match state {
+        IslandState::Hidden => {}
+        IslandState::Collapsed => app.set_view_mode(0),
+        IslandState::Pill(kind) => {
+            let kind_idx = match kind {
+                PillKind::Mic => 1,
+                PillKind::Timer => 2,
+                _ => 0,
+            };
+            app.set_pill_kind(kind_idx);
+            app.set_view_mode(1);
+        }
+        IslandState::DropZone => app.set_view_mode(2),
+        IslandState::Expanded(tab) => {
+            app.set_active_tab(tab_to_index(*tab));
+            app.set_view_mode(3);
+        }
+        IslandState::GameStrip => app.set_view_mode(4),
+    }
+
+    overlay_controller.apply_state(state);
+}
+
+fn extract_host_port(url: &str) -> String {
+    let trimmed = url.trim();
+    let without_scheme = trimmed
+        .strip_prefix("https://")
+        .or_else(|| trimmed.strip_prefix("http://"))
+        .unwrap_or(trimmed);
+    without_scheme
+        .split(['/', '?'])
+        .next()
+        .unwrap_or("")
+        .to_owned()
+}
+
+fn apply_timer_state_to_ui(ui: &IslandWindow, island_hwnd: &AtomicIsize, timer: &TimerState) {
+    let finished = timer.phase == TimerPhase::Finished;
+    let running = timer.phase == TimerPhase::Running;
+    let paused = timer.phase == TimerPhase::Paused;
+    let display_secs = if timer.phase == TimerPhase::Idle {
+        if timer.total_secs > 0 {
+            timer.total_secs
+        } else {
+            u32::try_from(ui.get_timer_selected_secs()).unwrap_or(1500)
+        }
+    } else {
+        timer.remaining_secs
+    };
+    ui.set_timer_display_text(SharedString::from(format_mm_ss(display_secs)));
+    ui.set_timer_progress(timer.progress_ratio());
+    ui.set_timer_running(running);
+    ui.set_timer_paused(paused);
+    ui.set_timer_finished(finished);
+    if (running || paused || finished) && ui.get_timer_editing() {
+        ui.set_timer_editing(false);
+        set_window_keyboard_focusable(island_hwnd.load(Ordering::Acquire), false);
+    }
+    if timer.total_secs > 0 {
+        if let Ok(secs_i32) = i32::try_from(timer.total_secs.min(MAX_TIMER_SECS)) {
+            ui.set_timer_selected_secs(secs_i32);
+        }
+    }
+}
+
+fn apply_hardware_stats_to_ui(app: &IslandWindow, stats: &HardwareStats) {
+    app.set_stats_has_fps(stats.fps.is_some());
+    app.set_stats_fps_text(SharedString::from(
+        stats.fps.map(|fps| fps.to_string()).unwrap_or_default(),
+    ));
+    app.set_stats_cpu_text(SharedString::from(format!("{}%", stats.cpu_percent)));
+    app.set_stats_has_cpu_temp(stats.cpu_temp_c.is_some());
+    app.set_stats_cpu_temp_text(SharedString::from(
+        stats
+            .cpu_temp_c
+            .map(|temp| format!("{temp}°"))
+            .unwrap_or_default(),
+    ));
+    app.set_stats_has_gpu(stats.gpu_percent.is_some() || stats.gpu_temp_c.is_some());
+    app.set_stats_gpu_text(SharedString::from(
+        stats
+            .gpu_percent
+            .map(|pct| format!("{pct}%"))
+            .unwrap_or_default(),
+    ));
+    app.set_stats_gpu_temp_text(SharedString::from(
+        stats
+            .gpu_temp_c
+            .map(|temp| format!("{temp}°"))
+            .unwrap_or_default(),
+    ));
+    app.set_stats_gpu_hot(stats.gpu_temp_c.is_some_and(|temp| temp >= 85));
+    app.set_stats_ram_text(SharedString::from(format!("{}%", stats.ram_percent)));
+    app.set_stats_net_text(SharedString::from(format!("{:.1} Mbps", stats.net_down_mbps)));
+    app.set_stats_clock_text(SharedString::from(stats.clock_hhmm.as_str()));
+}
+
+thread_local! {
+    static SHELF_THUMB_CACHE: RefCell<ShelfThumbCache> = RefCell::new(ShelfThumbCache::new());
+    static LAUNCHER_ICON_CACHE: RefCell<HashMap<String, Option<slint::Image>>> =
+        RefCell::new(HashMap::new());
+}
+
+fn update_launcher_slots_model(app: &IslandWindow, slots: &[Option<LauncherApp>]) {
+    let active_paths: HashSet<&str> = slots
+        .iter()
+        .filter_map(Option::as_ref)
+        .map(|entry| entry.path.as_str())
+        .collect();
+
+    let mapped: Vec<LauncherSlotData> = LAUNCHER_ICON_CACHE.with(|cache_cell| {
+        let mut cache = cache_cell.borrow_mut();
+        cache.retain(|path, _| active_paths.contains(path.as_str()));
+
+        (0..LAUNCHER_SLOT_COUNT)
+            .map(|idx| {
+                let slot_idx = i32::try_from(idx).unwrap_or(0);
+                match slots.get(idx).and_then(Option::as_ref) {
+                    Some(entry) => {
+                        let icon_opt = cache
+                            .entry(entry.path.clone())
+                            .or_insert_with(|| {
+                                extract_file_icon_rgba(Path::new(&entry.path)).map(
+                                    |(w, h, rgba)| {
+                                        let buf = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(&rgba, w, h);
+                                        slint::Image::from_rgba8(buf)
+                                    },
+                                )
+                            })
+                            .clone();
+                        let initial = entry
+                            .name
+                            .chars()
+                            .next()
+                            .map(|ch| ch.to_uppercase().to_string())
+                            .unwrap_or_else(|| "A".to_owned());
+                        let has_icon = icon_opt.is_some();
+                        LauncherSlotData {
+                            index: slot_idx,
+                            has_app: true,
+                            name: SharedString::from(entry.name.as_str()),
+                            initial: SharedString::from(initial),
+                            icon: icon_opt.unwrap_or_default(),
+                            has_icon,
+                        }
+                    }
+                    None => LauncherSlotData {
+                        index: slot_idx,
+                        has_app: false,
+                        name: SharedString::default(),
+                        initial: SharedString::default(),
+                        icon: slint::Image::default(),
+                        has_icon: false,
+                    },
+                }
+            })
+            .collect()
+    });
+
+    app.set_launcher_slots(ModelRc::from(Rc::new(VecModel::from(mapped))));
+}
+
+fn screenshots_output_dir() -> PathBuf {
+    if let Some(user_dirs) = directories::UserDirs::new() {
+        if let Some(pics) = user_dirs.picture_dir() {
+            return pics.join("Screenshots");
+        }
+        return user_dirs.home_dir().join("Pictures").join("Screenshots");
+    }
+    PathBuf::from("Screenshots")
+}
+
+fn capture_and_save_screenshot() {
+    let (width, height, bgra) = match capture_fullscreen_bgra() {
+        Ok(frame) => frame,
+        Err(err) => {
+            warn!(error = %err, "failed to capture primary display screenshot");
+            return;
+        }
+    };
+
+    if let Err(err) = set_clipboard_dib_bgra(width, height, &bgra) {
+        warn!(error = %err, "failed to copy captured screenshot to Windows clipboard");
+    }
+
+    let mut rgba = bgra;
+    for px in rgba.as_chunks_mut::<4>().0 {
+        px.swap(0, 2);
+    }
+
+    let Some(img) = image::RgbaImage::from_raw(width, height, rgba) else {
+        warn!(width, height, "screenshot RGBA buffer dimensions mismatch");
+        return;
+    };
+
+    let dir = screenshots_output_dir();
+    if let Err(err) = std::fs::create_dir_all(&dir) {
+        warn!(path = %dir.display(), error = %err, "failed to create Screenshots directory");
+        return;
+    }
+
+    let file_name = format!("VeilX_{}.png", Local::now().format("%Y%m%d_%H%M%S"));
+    let out_path = dir.join(file_name);
+    if let Err(err) = img.save(&out_path) {
+        warn!(path = %out_path.display(), error = %err, "failed to save screenshot PNG");
+    } else {
+        info!(path = %out_path.display(), width, height, "saved fullscreen screenshot and copied to clipboard");
+    }
+}
+
+const fn shelf_file_kind_index(kind: ShelfFileKind) -> i32 {
+    match kind {
+        ShelfFileKind::Image => 0,
+        ShelfFileKind::Video => 1,
+        ShelfFileKind::Audio => 2,
+        ShelfFileKind::Pdf => 3,
+        ShelfFileKind::Archive => 4,
+        ShelfFileKind::Document => 5,
+        ShelfFileKind::Code => 6,
+        ShelfFileKind::Other => 7,
+        ShelfFileKind::Folder => 8,
+    }
+}
+
+fn update_shelf_model(app: &IslandWindow, items: &[ShelfItem]) {
+    let classified: Vec<(ShelfFileKind, String)> = items
+        .iter()
+        .map(|item| classify_shelf_item(&item.file_name, item.is_dir))
+        .collect();
+
+    let active_image_keys: Vec<String> = items
+        .iter()
+        .zip(classified.iter())
+        .filter(|&(item, (kind, _))| !item.is_dir && *kind == ShelfFileKind::Image)
+        .map(|(item, _)| item.path.to_string_lossy().into_owned())
+        .collect();
+
+    let mapped: Vec<ShelfItemData> = SHELF_THUMB_CACHE.with(|cache_cell| {
+        let mut cache = cache_cell.borrow_mut();
+        let active_refs: HashSet<&str> = active_image_keys.iter().map(String::as_str).collect();
+        cache.retain_paths(&active_refs);
+
+        items
+            .iter()
+            .zip(classified.iter())
+            .map(|(item, (kind, badge))| {
+                // Zero disk I/O for non-image shelf entries.
+                let thumb_opt = if !item.is_dir && *kind == ShelfFileKind::Image {
+                    cache.get_or_load(&item.path)
+                } else {
+                    None
+                };
+                let has_thumb = thumb_opt.is_some();
+                ShelfItemData {
+                    id: i32::try_from(item.id).unwrap_or(i32::MAX),
+                    file_name: SharedString::from(item.file_name.as_str()),
+                    display_name: SharedString::from(middle_truncate_filename(
+                        &item.file_name,
+                        11,
+                    )),
+                    size_label: SharedString::from(format_byte_size(item.size_bytes)),
+                    is_dir: item.is_dir,
+                    file_kind: shelf_file_kind_index(*kind),
+                    ext_badge: SharedString::from(badge.as_str()),
+                    thumb: thumb_opt.unwrap_or_default(),
+                    has_thumb,
+                }
+            })
+            .collect()
+    });
+    let model = Rc::new(VecModel::from(mapped));
+    app.set_shelf_items(ModelRc::from(model));
+}
+
+thread_local! {
+    static CLIPBOARD_THUMB_CACHE: RefCell<ClipboardThumbCache> = RefCell::new(ClipboardThumbCache::new());
+    static CLIPBOARD_FILE_THUMB_CACHE: RefCell<ShelfThumbCache> = RefCell::new(ShelfThumbCache::new());
+}
+
+const MAX_CARD_BODY_CHARS: usize = 160;
+
+const fn clipboard_card_kind_index(kind: ClipboardCardKind) -> i32 {
+    match kind {
+        ClipboardCardKind::Text => 0,
+        ClipboardCardKind::Link => 1,
+        ClipboardCardKind::Image => 2,
+        ClipboardCardKind::Color => 3,
+        ClipboardCardKind::Files => 4,
+    }
+}
+
+fn clipboard_card_matches_filter(kind: ClipboardCardKind, filter: i32) -> bool {
+    match filter {
+        1 => matches!(kind, ClipboardCardKind::Text | ClipboardCardKind::Color),
+        2 => kind == ClipboardCardKind::Link,
+        3 => kind == ClipboardCardKind::Image,
+        4 => kind == ClipboardCardKind::Files,
+        _ => true,
+    }
+}
+
+fn darken_color_header_rgb(rgb: [u8; 3]) -> [u8; 3] {
+    [
+        (rgb[0] / 5).max(16),
+        (rgb[1] / 5).max(16),
+        (rgb[2] / 5).max(18),
+    ]
+}
+
+fn format_card_body_text(content: &str) -> String {
+    let trimmed = content.trim();
+    let mut out = String::with_capacity(trimmed.len().min(MAX_CARD_BODY_CHARS + 3));
+    let mut chars = trimmed.chars();
+    for _ in 0..MAX_CARD_BODY_CHARS {
+        match chars.next() {
+            Some(ch) => out.push(ch),
+            None => return out,
+        }
+    }
+    if chars.next().is_some() {
+        out.push('…');
+    }
+    out
+}
+
+fn update_clipboard_model(app: &IslandWindow, items: &[ClipboardItem], filter: i32) {
+    // Retain thumbnails across ALL persisted items so switching filters never evicts cached PNGs.
+    let active_paths: HashSet<&str> = items
+        .iter()
+        .filter(|item| item.kind == ClipboardKind::Image)
+        .filter_map(|item| item.image_path.as_deref())
+        .collect();
+
+    let active_file_image_keys: Vec<String> = items
+        .iter()
+        .filter(|item| {
+            item.kind == ClipboardKind::Files
+                && !item.primary_is_dir
+                && item.primary_file_kind == Some(ShelfFileKind::Image)
+        })
+        .filter_map(|item| item.files.first())
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect();
+
+    let now_ms = i64::try_from(current_unix_ms()).unwrap_or(i64::MAX);
+    let default_card_color = slint::Color::from_rgb_u8(0x20, 0x20, 0x24);
+
+    let mapped: Vec<ClipboardItemData> = CLIPBOARD_THUMB_CACHE.with(|cell| {
+        let mut cache = cell.borrow_mut();
+        cache.retain_paths(&active_paths);
+
+        CLIPBOARD_FILE_THUMB_CACHE.with(|file_cache_cell| {
+            let mut file_cache = file_cache_cell.borrow_mut();
+            let active_file_refs: HashSet<&str> =
+                active_file_image_keys.iter().map(String::as_str).collect();
+            file_cache.retain_paths(&active_file_refs);
+
+            items
+                .iter()
+                .filter_map(|item| {
+                    let card_kind = classify_item(item);
+                    if !clipboard_card_matches_filter(card_kind, filter) {
+                        return None;
+                    }
+
+                    let file_kind_enum = item.primary_file_kind.unwrap_or(if item.primary_is_dir {
+                        ShelfFileKind::Folder
+                    } else {
+                        ShelfFileKind::Other
+                    });
+                    let ext_badge = item
+                        .primary_ext_badge
+                        .clone()
+                        .unwrap_or_else(|| if item.primary_is_dir { "DIR" } else { "FILE" }.to_owned());
+
+                    let (thumbnail, has_thumbnail) = if card_kind == ClipboardCardKind::Image {
+                        match item
+                            .image_path
+                            .as_deref()
+                            .and_then(|path| cache.get_or_load(path))
+                        {
+                            Some(img) => (img, true),
+                            None => (slint::Image::default(), false),
+                        }
+                    } else if card_kind == ClipboardCardKind::Files
+                        && !item.primary_is_dir
+                        && file_kind_enum == ShelfFileKind::Image
+                    {
+                        match item
+                            .files
+                            .first()
+                            .and_then(|path| file_cache.get_or_load(path))
+                        {
+                            Some(img) => (img, true),
+                            None => (slint::Image::default(), false),
+                        }
+                    } else {
+                        (slint::Image::default(), false)
+                    };
+
+                    let body_text = match card_kind {
+                        ClipboardCardKind::Text | ClipboardCardKind::Link => {
+                            format_card_body_text(&item.content)
+                        }
+                        ClipboardCardKind::Image
+                        | ClipboardCardKind::Color
+                        | ClipboardCardKind::Files => String::new(),
+                    };
+
+                    let (file_name, extra_files_label) = if card_kind == ClipboardCardKind::Files {
+                        let raw_name = item
+                            .primary_file_name
+                            .as_deref()
+                            .unwrap_or("Dosya");
+                        let extra = if item.files.len() > 1 {
+                            format!("+{} dosya daha", item.files.len() - 1)
+                        } else {
+                            String::new()
+                        };
+                        (middle_truncate_filename(raw_name, 22), extra)
+                    } else {
+                        (String::new(), String::new())
+                    };
+
+                    let footer_label = match card_kind {
+                        ClipboardCardKind::Image => match (item.image_width, item.image_height) {
+                            (Some(w), Some(h)) => format!("{w} × {h}"),
+                            _ => item.preview.clone(),
+                        },
+                        ClipboardCardKind::Link => extract_link_domain(&item.content),
+                        ClipboardCardKind::Text | ClipboardCardKind::Color => {
+                            format!("{} kar.", item.content.chars().count())
+                        }
+                        ClipboardCardKind::Files => {
+                            if item.files.len() > 1 {
+                                match item.files_total_bytes {
+                                    Some(bytes) if bytes > 0 => {
+                                        format!("{} öğe · {}", item.files.len(), format_byte_size(bytes))
+                                    }
+                                    _ => format!("{} öğe", item.files.len()),
+                                }
+                            } else if item.primary_is_dir {
+                                "Klasör".to_owned()
+                            } else if let Some(bytes) = item.files_total_bytes {
+                                format_byte_size(bytes)
+                            } else {
+                                "Dosya".to_owned()
+                            }
+                        }
+                    };
+
+                    let (color_swatch, color_header_bg, color_hex_label) =
+                        if card_kind == ClipboardCardKind::Color {
+                            let rgb =
+                                parse_hex_rgb(item.content.trim()).unwrap_or([0x20, 0x20, 0x24]);
+                            let hdr = darken_color_header_rgb(rgb);
+                            let hex_label = normalize_hex_color(item.content.trim())
+                                .unwrap_or_else(|| item.content.trim().to_ascii_uppercase());
+                            (
+                                slint::Color::from_rgb_u8(rgb[0], rgb[1], rgb[2]),
+                                slint::Color::from_rgb_u8(hdr[0], hdr[1], hdr[2]),
+                                hex_label,
+                            )
+                        } else {
+                            (default_card_color, default_card_color, String::new())
+                        };
+
+                    let age_label = format_relative_age(item.created_at_unix_ms, now_ms);
+
+                    Some(ClipboardItemData {
+                        id: i32::try_from(item.id).unwrap_or(i32::MAX),
+                        card_kind: clipboard_card_kind_index(card_kind),
+                        preview: SharedString::from(item.preview.as_str()),
+                        body_text: SharedString::from(body_text),
+                        footer_label: SharedString::from(footer_label),
+                        age_label: SharedString::from(age_label),
+                        pinned: item.pinned,
+                        color_swatch,
+                        color_header_bg,
+                        color_hex_label: SharedString::from(color_hex_label),
+                        thumbnail,
+                        has_thumbnail,
+                        file_kind: shelf_file_kind_index(file_kind_enum),
+                        ext_badge: SharedString::from(ext_badge),
+                        file_name: SharedString::from(file_name),
+                        extra_files_label: SharedString::from(extra_files_label),
+                        is_dir: item.primary_is_dir,
+                    })
+                })
+                .collect()
+        })
+    });
+
+    let model = Rc::new(VecModel::from(mapped));
+    app.set_clipboard_items(ModelRc::from(model));
+}
+
+#[allow(clippy::too_many_arguments)]
+fn wire_ui_callbacks(
+    app: &IslandWindow,
+    cmd_tx: mpsc::Sender<IslandCommand>,
+    shelf_rx: watch::Receiver<Vec<ShelfItem>>,
+    clipboard_rx: watch::Receiver<Vec<ClipboardItem>>,
+    is_dragging_out: Arc<AtomicBool>,
+    island_hwnd: Arc<AtomicIsize>,
+    anim_state: Arc<Mutex<UiAnimState>>,
+    tray_msg_tx: mpsc::UnboundedSender<TrayUiMessage>,
+    rt_handle: tokio::runtime::Handle,
+) {
+    {
+        let tx = cmd_tx.clone();
+        let hwnd_ref = Arc::clone(&island_hwnd);
+        let weak = app.as_weak();
+        app.on_select_tab(move |idx| {
+            let tab = match idx {
+                1 => ActiveTab::Shelf,
+                2 => ActiveTab::Clipboard,
+                3 => ActiveTab::Deck,
+                4 => ActiveTab::Timer,
+                5 => ActiveTab::Launcher,
+                _ => ActiveTab::Media,
+            };
+            if tab != ActiveTab::Timer {
+                if let Some(ui) = weak.upgrade() {
+                    if ui.get_timer_editing() {
+                        ui.set_timer_editing(false);
+                        set_window_keyboard_focusable(hwnd_ref.load(Ordering::Acquire), false);
+                    }
+                }
+            }
+            let _ = tx.try_send(IslandCommand::SelectTab(tab));
+        });
+    }
+    {
+        let tray_tx = tray_msg_tx.clone();
+        app.on_open_settings_requested(move || {
+            let _ = tray_tx.send(TrayUiMessage::OpenSettings);
+        });
+    }
+    {
+        let tx = cmd_tx.clone();
+        app.on_media_play_pause(move || {
+            let _ = tx.try_send(IslandCommand::MediaPlayPause);
+        });
+    }
+    {
+        let tx = cmd_tx.clone();
+        app.on_media_next(move || {
+            let _ = tx.try_send(IslandCommand::MediaNext);
+        });
+    }
+    {
+        let tx = cmd_tx.clone();
+        app.on_media_previous(move || {
+            let _ = tx.try_send(IslandCommand::MediaPrevious);
+        });
+    }
+    {
+        let tx = cmd_tx.clone();
+        let tray_tx = tray_msg_tx.clone();
+        app.on_media_seek(move |pos_ms| {
+            if let Ok(target_ms) = u64::try_from(pos_ms) {
+                {
+                    let mut anim = lock_anim(&anim_state);
+                    anim.timeline.position_ms = target_ms.min(anim.timeline.duration_ms);
+                    anim.timeline.last_updated_unix_ms = current_unix_ms();
+                }
+                let _ = tray_tx.send(TrayUiMessage::SyncAnimations);
+                let _ = tx.try_send(IslandCommand::MediaSeek(target_ms));
+            }
+        });
+    }
+    {
+        let tx = cmd_tx.clone();
+        app.on_audio_set_volume(move |level| {
+            let _ = tx.try_send(IslandCommand::SetMasterVolume(level));
+        });
+    }
+    {
+        let tx = cmd_tx.clone();
+        app.on_audio_toggle_mute(move || {
+            let _ = tx.try_send(IslandCommand::ToggleMasterMute);
+        });
+    }
+    {
+        let tx = cmd_tx.clone();
+        app.on_mic_toggle_mute(move || {
+            let _ = tx.try_send(IslandCommand::ToggleMicMute);
+        });
+    }
+    {
+        let tx = cmd_tx.clone();
+        app.on_shelf_remove_item(move |id| {
+            if let Ok(item_id) = u64::try_from(id) {
+                let _ = tx.try_send(IslandCommand::ShelfRemoveItem(item_id));
+            }
+        });
+    }
+    {
+        let tx = cmd_tx.clone();
+        app.on_shelf_clear(move || {
+            let _ = tx.try_send(IslandCommand::ShelfClear);
+        });
+    }
+    {
+        let tray_tx = tray_msg_tx.clone();
+        app.on_shelf_toggle_phone_share(move || {
+            let _ = tray_tx.send(TrayUiMessage::TogglePhoneShare);
+        });
+    }
+    {
+        let tx = cmd_tx.clone();
+        app.on_shelf_start_drag_out(move |id| {
+            let Ok(item_id) = u64::try_from(id) else {
+                return;
+            };
+            let maybe_path = shelf_rx
+                .borrow()
+                .iter()
+                .find(|item| item.id == item_id)
+                .map(|item| item.path.clone());
+
+            if let Some(path) = maybe_path {
+                let _ = tx.try_send(IslandCommand::ShelfStartDragOut(vec![item_id]));
+                info!(id = item_id, path = %path.display(), "starting OLE drag-out from Shelf UI");
+                match start_drag_out_with_flag(&[path], Arc::clone(&is_dragging_out)) {
+                    Ok(outcome) => info!(?outcome, "Shelf UI drag-out completed"),
+                    Err(err) => warn!(error = %err, "Shelf UI drag-out failed"),
+                }
+            }
+        });
+    }
+    {
+        let tx = cmd_tx.clone();
+        let weak = app.as_weak();
+        let rt = rt_handle.clone();
+        let clip_rx = clipboard_rx;
+        app.on_clipboard_copy_item(move |id| {
+            let item_id = i64::from(id);
+            let files_entry = {
+                let items = clip_rx.borrow();
+                items
+                    .iter()
+                    .find(|item| item.id == item_id && item.kind == ClipboardKind::Files)
+                    .map(|item| item.files.clone())
+            };
+
+            if let Some(paths) = files_entry {
+                match set_clipboard_files(&paths) {
+                    Ok(written) if written > 0 => {
+                        if let Some(ui) = weak.upgrade() {
+                            ui.set_missing_clipboard_id(-1);
+                            ui.set_copied_clipboard_id(id);
+                        }
+                        let weak_clear = weak.clone();
+                        rt.spawn(async move {
+                            tokio::time::sleep(CLIPBOARD_COPY_FEEDBACK_DURATION).await;
+                            let _ = slint::invoke_from_event_loop(move || {
+                                if let Some(ui) = weak_clear.upgrade() {
+                                    if ui.get_copied_clipboard_id() == id {
+                                        ui.set_copied_clipboard_id(-1);
+                                    }
+                                }
+                            });
+                        });
+                    }
+                    Ok(_) => {
+                        if let Some(ui) = weak.upgrade() {
+                            ui.set_copied_clipboard_id(-1);
+                            ui.set_missing_clipboard_id(id);
+                        }
+                        let weak_clear = weak.clone();
+                        rt.spawn(async move {
+                            tokio::time::sleep(CLIPBOARD_COPY_FEEDBACK_DURATION).await;
+                            let _ = slint::invoke_from_event_loop(move || {
+                                if let Some(ui) = weak_clear.upgrade() {
+                                    if ui.get_missing_clipboard_id() == id {
+                                        ui.set_missing_clipboard_id(-1);
+                                    }
+                                }
+                            });
+                        });
+                    }
+                    Err(err) => {
+                        warn!(id = item_id, error = %err, "failed to write CF_HDROP files back to Windows clipboard");
+                        if let Some(ui) = weak.upgrade() {
+                            ui.set_copied_clipboard_id(-1);
+                            ui.set_missing_clipboard_id(id);
+                        }
+                        let weak_clear = weak.clone();
+                        rt.spawn(async move {
+                            tokio::time::sleep(CLIPBOARD_COPY_FEEDBACK_DURATION).await;
+                            let _ = slint::invoke_from_event_loop(move || {
+                                if let Some(ui) = weak_clear.upgrade() {
+                                    if ui.get_missing_clipboard_id() == id {
+                                        ui.set_missing_clipboard_id(-1);
+                                    }
+                                }
+                            });
+                        });
+                    }
+                }
+                return;
+            }
+
+            let _ = tx.try_send(IslandCommand::ClipboardCopyItem(item_id));
+            if let Some(ui) = weak.upgrade() {
+                ui.set_missing_clipboard_id(-1);
+                ui.set_copied_clipboard_id(id);
+            }
+            let weak_clear = weak.clone();
+            rt.spawn(async move {
+                tokio::time::sleep(CLIPBOARD_COPY_FEEDBACK_DURATION).await;
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(ui) = weak_clear.upgrade() {
+                        if ui.get_copied_clipboard_id() == id {
+                            ui.set_copied_clipboard_id(-1);
+                        }
+                    }
+                });
+            });
+        });
+    }
+    {
+        let tx = cmd_tx.clone();
+        app.on_clipboard_toggle_pin(move |id| {
+            let _ = tx.try_send(IslandCommand::ClipboardTogglePin(i64::from(id)));
+        });
+    }
+    {
+        let tx = cmd_tx.clone();
+        app.on_clipboard_delete_item(move |id| {
+            let _ = tx.try_send(IslandCommand::ClipboardDeleteItem(i64::from(id)));
+        });
+    }
+    {
+        let tx = cmd_tx.clone();
+        app.on_clipboard_clear_unpinned(move || {
+            let _ = tx.try_send(IslandCommand::ClipboardClearUnpinned);
+        });
+    }
+    {
+        let tray_tx = tray_msg_tx.clone();
+        app.on_clipboard_set_filter(move |filter| {
+            let _ = tray_tx.send(TrayUiMessage::ClipboardSetFilter(filter));
+        });
+    }
+    {
+        let hwnd_ref = Arc::clone(&island_hwnd);
+        app.on_timer_edit_mode_changed(move |editing| {
+            set_window_keyboard_focusable(hwnd_ref.load(Ordering::Acquire), editing);
+        });
+    }
+    {
+        let tx = cmd_tx.clone();
+        let weak = app.as_weak();
+        app.on_timer_set_custom_secs(move |total_secs| {
+            stop_timer_alarm();
+            let max_i32 = i32::try_from(MAX_TIMER_SECS).unwrap_or(10_800);
+            let clamped = total_secs.clamp(1, max_i32);
+            let clamped_u32 = u32::try_from(clamped).unwrap_or(1);
+            if let Some(ui) = weak.upgrade() {
+                ui.set_timer_selected_secs(clamped);
+                ui.set_timer_display_text(SharedString::from(format_mm_ss(clamped_u32)));
+            }
+            let _ = tx.try_send(IslandCommand::TimerSetDuration {
+                duration_secs: clamped_u32,
+            });
+        });
+    }
+    {
+        let tx = cmd_tx.clone();
+        app.on_timer_start(move |duration_secs| {
+            stop_timer_alarm();
+            if let Ok(secs) = u32::try_from(duration_secs) {
+                if secs > 0 {
+                    let _ = tx.try_send(IslandCommand::TimerStart {
+                        duration_secs: secs.clamp(1, MAX_TIMER_SECS),
+                    });
+                }
+            }
+        });
+    }
+    {
+        let tx = cmd_tx.clone();
+        app.on_timer_toggle_pause(move || {
+            stop_timer_alarm();
+            let _ = tx.try_send(IslandCommand::TimerTogglePause);
+        });
+    }
+    {
+        let tx = cmd_tx.clone();
+        app.on_timer_reset(move || {
+            stop_timer_alarm();
+            let _ = tx.try_send(IslandCommand::TimerReset);
+        });
+    }
+    {
+        let tx = cmd_tx.clone();
+        app.on_timer_dismiss_finished(move || {
+            stop_timer_alarm();
+            let _ = tx.try_send(IslandCommand::TimerDismissFinished);
+        });
+    }
+    {
+        let tray_tx = tray_msg_tx.clone();
+        app.on_launcher_screenshot(move || {
+            let _ = tray_tx.send(TrayUiMessage::LauncherScreenshot);
+        });
+    }
+    {
+        let tray_tx = tray_msg_tx.clone();
+        app.on_launcher_snip(move || {
+            let _ = tray_tx.send(TrayUiMessage::LauncherSnip);
+        });
+    }
+    {
+        let tray_tx = tray_msg_tx.clone();
+        app.on_launcher_record(move || {
+            let _ = tray_tx.send(TrayUiMessage::LauncherRecord);
+        });
+    }
+    {
+        let tray_tx = tray_msg_tx.clone();
+        app.on_launcher_slot_clicked(move |idx| {
+            if let Ok(slot) = usize::try_from(idx) {
+                let _ = tray_tx.send(TrayUiMessage::LauncherSlotClicked(slot));
+            }
+        });
+    }
+    {
+        let tray_tx = tray_msg_tx.clone();
+        app.on_launcher_slot_remove(move |idx| {
+            if let Ok(slot) = usize::try_from(idx) {
+                let _ = tray_tx.send(TrayUiMessage::LauncherSlotRemove(slot));
+            }
+        });
+    }
+    {
+        let tx = cmd_tx.clone();
+        app.on_deck_start(move || {
+            let _ = tx.try_send(IslandCommand::DeckStart);
+        });
+    }
+    {
+        let weak = app.as_weak();
+        let rt = rt_handle.clone();
+        app.on_deck_copy_url(move || {
+            let Some(ui) = weak.upgrade() else {
+                return;
+            };
+            let url = ui.get_deck_url();
+            if url.is_empty() {
+                return;
+            }
+            if let Err(err) = copy_text_to_clipboard(url.as_str()) {
+                warn!(error = %err, "failed to copy PC Deck URL to Windows clipboard");
+                return;
+            }
+            ui.set_deck_url_copied(true);
+            let weak_clear = weak.clone();
+            rt.spawn(async move {
+                tokio::time::sleep(DECK_COPY_FEEDBACK_DURATION).await;
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(ui) = weak_clear.upgrade() {
+                        ui.set_deck_url_copied(false);
+                    }
+                });
+            });
+        });
+    }
+    {
+        app.on_deck_stop(move || {
+            let _ = cmd_tx.try_send(IslandCommand::DeckStop);
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extracts_host_and_port_without_token_from_deck_url() {
+        assert_eq!(
+            extract_host_port("http://192.168.1.42:51234/?token=abcdef0123456789"),
+            "192.168.1.42:51234"
+        );
+        assert_eq!(
+            extract_host_port("https://10.0.0.5:8080/session"),
+            "10.0.0.5:8080"
+        );
+        assert_eq!(extract_host_port(""), "");
+    }
+
+    #[test]
+    fn resolves_accent_rgba_across_monochrome_album_and_custom_modes() {
+        let album = [0x12, 0xAA, 0x66];
+        let mut cfg = AppConfig::default();
+
+        cfg.appearance.accent_mode = AccentMode::AlbumArt;
+        assert_eq!(resolve_accent_rgba(&cfg, album), (album, 1.0));
+
+        cfg.appearance.accent_mode = AccentMode::Monochrome;
+        cfg.appearance.surface = SurfaceTheme::Black;
+        assert_eq!(resolve_accent_rgba(&cfg, album), ([255, 255, 255], 1.0));
+        cfg.appearance.surface = SurfaceTheme::Rose;
+        assert_eq!(
+            resolve_accent_rgba(&cfg, album),
+            (SurfaceTheme::Rose.palette().accent_rgb, 1.0)
+        );
+
+        cfg.appearance.accent_mode = AccentMode::Custom {
+            hex: "#38BDF8".to_owned(),
+            alpha: 0.65,
+        };
+        assert_eq!(resolve_accent_rgba(&cfg, album), ([0x38, 0xBD, 0xF8], 0.65));
+
+        cfg.appearance.accent_mode = AccentMode::Custom {
+            hex: "invalid".to_owned(),
+            alpha: 0.1,
+        };
+        assert_eq!(
+            resolve_accent_rgba(&cfg, album),
+            ([255, 255, 255], MIN_ACCENT_ALPHA)
+        );
+    }
+
+    #[test]
+    fn builds_monitor_options_and_maps_selection_ids() {
+        let monitors = vec![
+            MonitorInfo {
+                device_name: r"\\.\DISPLAY1".to_owned(),
+                label: "DISPLAY1 (1920×1080)".to_owned(),
+                x: 0,
+                y: 0,
+                width: 1920,
+                height: 1080,
+                dpi_scale: 1.0,
+                is_primary: true,
+            },
+            MonitorInfo {
+                device_name: r"\\.\DISPLAY2".to_owned(),
+                label: "DISPLAY2 (2560×1440)".to_owned(),
+                x: 1920,
+                y: 0,
+                width: 2560,
+                height: 1440,
+                dpi_scale: 1.5,
+                is_primary: false,
+            },
+        ];
+
+        let opts = build_monitor_options(&MonitorPreference::ActiveWindow, &monitors);
+        assert_eq!(opts.len(), 4);
+        assert!(!opts[0].selected);
+        assert!(opts[1].selected);
+        assert_eq!(
+            monitor_preference_from_option_id(opts[0].id.as_str()),
+            MonitorPreference::Primary
+        );
+        assert_eq!(
+            monitor_preference_from_option_id(opts[1].id.as_str()),
+            MonitorPreference::ActiveWindow
+        );
+        assert_eq!(
+            monitor_preference_from_option_id(opts[3].id.as_str()),
+            MonitorPreference::Fixed {
+                device_name: r"\\.\DISPLAY2".to_owned()
+            }
+        );
+
+        // Disconnected saved monitor remains visible so the user sees why it fell back.
+        let disconnected = MonitorPreference::Fixed {
+            device_name: r"\\.\DISPLAY3".to_owned(),
+        };
+        let opts_disc = build_monitor_options(&disconnected, &monitors);
+        assert_eq!(opts_disc.len(), 5);
+        assert!(opts_disc[4].selected);
+        assert_eq!(opts_disc[4].label.as_str(), "DISPLAY3 (Bağlı değil)");
+    }
+
+    #[test]
+    fn normalizes_game_process_input_trims_paths_and_quotes() {
+        assert_eq!(
+            normalize_game_process_input("  javaw.exe  "),
+            Some("javaw.exe".to_owned())
+        );
+        assert_eq!(
+            normalize_game_process_input(r#""C:\Games\EldenRing\eldenring.exe""#),
+            Some("eldenring.exe".to_owned())
+        );
+        assert_eq!(normalize_game_process_input("   "), None);
+    }
+
+    #[test]
+    fn computes_minute_aligned_clock_sleep_and_idle_mappings() {
+        assert_eq!(duration_until_next_minute(0, 0), Duration::from_millis(60_050));
+        assert_eq!(
+            duration_until_next_minute(30, 500_000_000),
+            Duration::from_millis(29_550)
+        );
+        assert_eq!(
+            duration_until_next_minute(59, 999_000_000),
+            Duration::from_millis(51)
+        );
+
+        assert_eq!(idle_display_from_index(0), IdleDisplayMode::Minimal);
+        assert_eq!(idle_display_from_index(1), IdleDisplayMode::Clock);
+        assert_eq!(idle_display_from_index(2), IdleDisplayMode::Weather);
+        assert_eq!(idle_display_from_index(3), IdleDisplayMode::ClockAndWeather);
+        assert_eq!(idle_display_to_index(IdleDisplayMode::ClockAndWeather), 3);
+
+        assert_eq!(idle_font_from_index(0), IdleFontStyle::Modern);
+        assert_eq!(idle_font_from_index(1), IdleFontStyle::Mono);
+        assert_eq!(idle_font_from_index(2), IdleFontStyle::Geometric);
+        assert_eq!(idle_font_to_index(IdleFontStyle::Geometric), 2);
+        assert_eq!(weather_kind_to_index(WeatherKind::Storm), 5);
+    }
+
+    #[test]
+    fn monitor_canvas_physical_size_and_dpi_change_handle_mixed_dpi() {
+        let make_mon = |scale: f32| MonitorInfo {
+            device_name: r"\\.\DISPLAY1".to_owned(),
+            label: "DISPLAY1".to_owned(),
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1080,
+            dpi_scale: scale,
+            is_primary: true,
+        };
+
+        assert_eq!(
+            monitor_canvas_physical_size(&make_mon(1.0)),
+            slint::PhysicalSize::new(500, 230)
+        );
+        assert_eq!(
+            monitor_canvas_physical_size(&make_mon(1.25)),
+            slint::PhysicalSize::new(625, 288)
+        );
+        assert_eq!(
+            monitor_canvas_physical_size(&make_mon(1.5)),
+            slint::PhysicalSize::new(750, 345)
+        );
+        assert_eq!(
+            monitor_canvas_physical_size(&make_mon(2.0)),
+            slint::PhysicalSize::new(1000, 460)
+        );
+
+        assert!(dpi_scale_changed(Some(1.5), 1.0));
+        assert!(dpi_scale_changed(Some(1.0), 1.5));
+        assert!(!dpi_scale_changed(Some(1.5), 1.5));
+        assert!(!dpi_scale_changed(None, 1.0));
+    }
+
+    #[test]
+    fn clipboard_card_filters_and_color_header_darkening_work() {
+        assert!(clipboard_card_matches_filter(ClipboardCardKind::Text, 0));
+        assert!(clipboard_card_matches_filter(ClipboardCardKind::Link, 0));
+        assert!(clipboard_card_matches_filter(ClipboardCardKind::Image, 0));
+        assert!(clipboard_card_matches_filter(ClipboardCardKind::Color, 0));
+
+        assert!(clipboard_card_matches_filter(ClipboardCardKind::Text, 1));
+        assert!(clipboard_card_matches_filter(ClipboardCardKind::Color, 1));
+        assert!(!clipboard_card_matches_filter(ClipboardCardKind::Link, 1));
+        assert!(!clipboard_card_matches_filter(ClipboardCardKind::Image, 1));
+
+        assert!(clipboard_card_matches_filter(ClipboardCardKind::Link, 2));
+        assert!(!clipboard_card_matches_filter(ClipboardCardKind::Text, 2));
+
+        assert!(clipboard_card_matches_filter(ClipboardCardKind::Image, 3));
+        assert!(!clipboard_card_matches_filter(ClipboardCardKind::Color, 3));
+
+        assert_eq!(darken_color_header_rgb([0, 0, 0]), [16, 16, 18]);
+        assert_eq!(darken_color_header_rgb([255, 100, 50]), [51, 20, 18]);
+        assert_eq!(format_card_body_text("  hello world  "), "hello world");
+    }
+}

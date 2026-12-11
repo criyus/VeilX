@@ -1,0 +1,226 @@
+import { Theme } from "theme.slint";
+import { CloseIcon } from "icons.slint";
+import { VeilIconButton, VeilPillButton, VeilDivider } from "components.slint";
+
+// VeilX — External Floating Phone Share Popover Window (248x356, frameless, synced SurfaceTheme)
+export component PhoneShareWindow inherits Window {
+    title: "VeilX · Telefona Gönder";
+    no-frame: true;
+    always-on-top: true;
+    width: 248px;
+    height: 356px;
+    background: root.surface-bg;
+    default-font-family: Theme.font-sans;
+
+    // Live synchronized SurfaceTheme colors
+    in property <color> surface-bg: #000000;
+    in property <color> surface-card-bg: #0e0e11;
+    in property <color> surface-border: #ffffff12;
+
+    // QR code & live LAN server state
+    in property <image> qr-image;
+    in property <bool> has-qr: false;
+    in property <string> address-label: "";
+    in property <[string]> file-preview-lines: [];
+    in property <string> error-message: "";
+
+    callback close-requested();
+
+    Rectangle {
+        width: 100%;
+        height: 100%;
+        background: root.surface-bg;
+        border-width: 0px;
+        border-radius: 8px;
+        clip: true;
+        animate background { duration: 180ms; easing: ease-out; }
+
+        // === TOP DRAGGABLE HEADER BAR (36px; WM_NCHITTEST HTCAPTION) ===
+        Rectangle {
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: 36px;
+            background: root.surface-bg;
+            animate background { duration: 180ms; easing: ease-out; }
+
+            Text {
+                x: 14px;
+                y: 0px;
+                height: parent.height;
+                width: parent.width - 52px;
+                text: "Telefona Gönder";
+                color: #f4f4f5;
+                font-size: 12.5px;
+                font-weight: 600;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+
+            // 24x24 circular close button with pixel-centered SVG CloseIcon
+            close-btn := VeilIconButton {
+                x: parent.width - 30px;
+                y: (parent.height - self.height) / 2;
+                width: 24px;
+                height: 24px;
+                hover-bg: #ffffff18;
+                pressed-bg: #ef444440;
+                clicked => { root.close-requested(); }
+
+                CloseIcon {
+                    width: 10px;
+                    height: 10px;
+                    icon-color: close-btn.hovered ? #f4f4f5 : #a1a1aa;
+                }
+            }
+
+            // Subtle bottom divider
+            VeilDivider {
+                x: 0px;
+                y: parent.height - 1px;
+                width: parent.width;
+                divider-color: root.surface-border;
+            }
+        }
+
+        // === BODY (320px) ===
+        VerticalLayout {
+            x: 0px;
+            y: 36px;
+            width: parent.width;
+            height: parent.height - 36px;
+            padding-left: 14px;
+            padding-right: 14px;
+            padding-top: 8px;
+            padding-bottom: 10px;
+            spacing: 0px;
+
+            // QR Card or Error Card (172x172 centered)
+            HorizontalLayout {
+                alignment: center;
+                height: 172px;
+
+                if root.error-message == "" && root.has-qr: Rectangle {
+                    width: 172px;
+                    height: 172px;
+                    border-radius: 12px;
+                    background: #ffffff;
+
+                    Image {
+                        x: 10px;
+                        y: 10px;
+                        width: 152px;
+                        height: 152px;
+                        source: root.qr-image;
+                        image-fit: contain;
+                        image-rendering: pixelated;
+                    }
+                }
+
+                if root.error-message != "" || !root.has-qr: Rectangle {
+                    width: 172px;
+                    height: 172px;
+                    border-radius: 12px;
+                    background: root.surface-card-bg;
+                    border-width: 1px;
+                    border-color: root.surface-border;
+                    animate background, border-color { duration: 180ms; easing: ease-out; }
+
+                    VerticalLayout {
+                        padding: 14px;
+                        alignment: center;
+                        spacing: 6px;
+
+                        Text {
+                            text: root.error-message != ""
+                                ? "Bağlantı Hatası"
+                                : "QR Hazırlanıyor…";
+                            color: root.error-message != "" ? #fca5a5 : #e4e4e7;
+                            font-size: 12px;
+                            font-weight: 600;
+                            horizontal-alignment: center;
+                        }
+
+                        if root.error-message != "": Text {
+                            text: root.error-message;
+                            color: #a1a1aa;
+                            font-size: 10.5px;
+                            horizontal-alignment: center;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+            }
+
+            Rectangle { height: 7px; background: transparent; }
+
+            // Bold prompt heading
+            Text {
+                text: root.error-message == ""
+                    ? "Telefon kamerasıyla kodu okut."
+                    : "Aynı Wi-Fi ağına bağlanın.";
+                color: #f4f4f5;
+                font-size: 12px;
+                font-weight: 600;
+                horizontal-alignment: center;
+                overflow: elide;
+            }
+
+            // Monospace LAN address line
+            Text {
+                height: 14px;
+                text: root.error-message == "" ? root.address-label : "";
+                color: #a1a1aa;
+                font-family: Theme.font-mono;
+                font-size: 10px;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+
+            Rectangle { height: 4px; background: transparent; }
+
+            // Compact live file summary (up to 3 lines)
+            VerticalLayout {
+                spacing: 1px;
+
+                for line in root.file-preview-lines: Text {
+                    height: 12px;
+                    text: line;
+                    color: #d4d4d8;
+                    font-size: 10px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
+
+            Rectangle { height: 3px; background: transparent; }
+
+            // Subtle drag-in tip
+            Text {
+                height: 13px;
+                text: "Yeni dosya eklemek için adaya bırak.";
+                color: #71717a;
+                font-size: 10px;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+
+            Rectangle {
+                vertical-stretch: 1;
+                background: transparent;
+            }
+
+            // Full-width white pill "Tamam" button (34px)
+            VeilPillButton {
+                height: 34px;
+                primary: true;
+                font-sz: 12px;
+                label: "Tamam";
+                clicked => { root.close-requested(); }
+            }
+        }
+    }
+}

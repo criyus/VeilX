@@ -1,0 +1,27 @@
+[package]
+name = "veil-deck"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+axum = { workspace = true }
+hex = { workspace = true }
+veil-core = { path = "../veil-core" }
+local-ip-address = { workspace = true }
+qrcode = { workspace = true }
+rand = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["fs", "net", "rt", "sync", "macros"] }
+tokio-util = { workspace = true }
+tower-http = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "signal", "sync", "fs", "net"] }
+tracing-subscriber = { workspace = true }

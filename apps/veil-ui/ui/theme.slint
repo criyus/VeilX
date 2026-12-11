@@ -1,0 +1,42 @@
+// VeilX — Design System Tokens
+
+export global Theme {
+    // Pure 100% opaque AMOLED black surface prevents any background text bleed-through.
+    out property <color> surface: #000000;
+    out property <color> surface-strip: #000000;
+    out property <color> surface-elevated: #141418;
+    out property <color> surface-subtle: #ffffff0a;
+    out property <color> surface-hover: #ffffff14;
+    out property <color> surface-active: #ffffff1f;
+
+    // Hairline perimeter rim (no harsh gray frames or horizontal divider lines).
+    out property <color> rim: #ffffff1a;
+    out property <color> rim-strip: #ffffff14;
+    out property <color> rim-drop: #ffffff44;
+
+    // Typography & iconography palette.
+    out property <color> text-primary: #f5f5f7;
+    out property <color> text-secondary: #a1a1a6;
+    out property <color> text-muted: #7c7c85;
+    out property <color> icon-active: #ffffff;
+    out property <color> icon-inactive: #8e8e93;
+    out property <color> icon-hover: #d4d4d8;
+    out property <color> track-inactive: #ffffff2e;
+
+    // Default silver-white accent when album artwork is absent or monochromatic.
+    out property <color> default-accent: #d4d4d8;
+    out property <color> status-live: #30d158;
+
+    // Typography families.
+    out property <string> font-sans: "Segoe UI Variable";
+    out property <string> font-mono: "Consolas";
+
+    // Shape radii.
+    out property <length> radius-collapsed: 16px;
+    out property <length> radius-pill: 18px;
+    out property <length> radius-drop: 24px;
+    out property <length> radius-expanded: 26px;
+    out property <length> radius-strip: 10px;
+    out property <length> radius-artwork-lg: 14px;
+    out property <length> radius-artwork-sm: 6px;
+}

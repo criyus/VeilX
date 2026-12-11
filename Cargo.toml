@@ -1,0 +1,104 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/veil-core",
+    "crates/veil-win32",
+    "crates/veil-smtc",
+    "crates/veil-audio",
+    "crates/veil-stats",
+    "crates/veil-clipboard",
+    "crates/veil-shelf",
+    "crates/veil-deck",
+    "apps/veil-ui",
+]
+
+[workspace.package]
+edition = "2021"
+version = "0.1.0"
+license = "MIT"
+
+[workspace.dependencies]
+axum = { version = "0.8.9", features = ["ws"] }
+chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
+directories = "6.0.0"
+hex = "0.4.3"
+i-slint-backend-winit = { version = "1.19.0", default-features = false, features = [
+    "renderer-skia",
+    "renderer-software",
+    "raw-window-handle-06",
+] }
+image = { version = "0.25.10", default-features = false, features = ["png"] }
+local-ip-address = "0.6.13"
+nvml-wrapper = "0.13.0"
+qrcode = { version = "0.15.0", default-features = false, features = ["std", "svg"] }
+rand = "0.10.4"
+raw-window-handle = "0.6.2"
+rusqlite = { version = "0.43.0", features = ["bundled"] }
+serde = { version = "1.0.228", features = ["derive"] }
+serde_json = "1.0.154"
+sha2 = "0.11.1"
+slint = { version = "1.19.0", default-features = false, features = [
+    "std",
+    "backend-winit",
+    "renderer-skia",
+    "renderer-software",
+    "compat-1-2",
+    "raw-window-handle-06",
+    "unstable-winit-030",
+] }
+slint-build = "1.19.0"
+sysinfo = { version = "0.40.4", default-features = false, features = ["system", "network"] }
+thiserror = "2.0.21"
+tokio = { version = "1.54.1", default-features = false }
+tokio-util = { version = "0.7.20", features = ["io"] }
+toml = "1.2.2"
+tower-http = { version = "0.7.1", features = ["trace", "limit"] }
+tracing = "0.1.44"
+tracing-appender = "0.2.5"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter", "fmt"] }
+tray-icon = { version = "0.26.1", default-features = false }
+ureq = { version = "2", default-features = false, features = ["tls", "json"] }
+windows-core = "0.62.2"
+windows = { version = "0.62.2", features = [
+    "Foundation",
+    "Media_Control",
+    "Storage_Streams",
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_Media_Audio",
+    "Win32_Media_Audio_Endpoints",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_DataExchange",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_Diagnostics_Etw",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_Ole",
+    "Win32_System_Registry",
+    "Win32_System_SystemServices",
+    "Win32_System_Threading",
+    "Win32_System_Time",
+    "Win32_System_Variant",
+    "Win32_UI_Accessibility",
+    "Win32_UI_Controls_Dialogs",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_PropertiesSystem",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
+panic = "abort"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"

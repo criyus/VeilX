@@ -1,0 +1,14 @@
+# Rust / Cargo build artifacts (keep Cargo.lock tracked for application builds)
+/target/
+**/*.rs.bk
+*.pdb
+
+# Installer outputs and compiled binaries
+/dist/
+Output/
+*.exe
+
+# Logs and OS metadata
+*.log
+.DS_Store
+Thumbs.db

@@ -1,0 +1,1846 @@
+import { Palette } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { CloseIcon, ExternalLinkIcon } from "icons.slint";
+import { VeilIconButton, VeilPillButton, VeilToggle, VeilSlider, VeilDivider } from "components.slint";
+
+export struct MonitorOptionData {
+    id: string,
+    label: string,
+    selected: bool,
+}
+
+export struct WeatherLocationData {
+    label: string,
+    name: string,
+    country: string,
+    lat: float,
+    lon: float,
+}
+
+component SettingsLineEdit inherits Rectangle {
+    in-out property <string> text <=> ti.text;
+    in property <string> placeholder-text: "";
+    in property <color> card-bg: #0e0e11;
+    in property <color> border-col: #ffffff1a;
+    callback accepted(string);
+
+    height: 28px;
+    border-radius: 7px;
+    background: root.card-bg;
+    border-width: 1px;
+    border-color: ti.has-focus ? #ffffff : root.border-col;
+    clip: true;
+    forward-focus: ti;
+    animate background { duration: 180ms; easing: ease-out; }
+    animate border-color { duration: 120ms; easing: ease-out; }
+
+    if root.text == "" && ti.preedit-text == "": Text {
+        x: 10px;
+        width: max(0px, parent.width - 20px);
+        height: parent.height;
+        text: root.placeholder-text;
+        color: #a1a1aa;
+        font-size: 12px;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+
+    ti := TextInput {
+        x: 10px;
+        y: 0px;
+        width: max(1px, parent.width - 20px);
+        height: parent.height;
+        color: #f4f4f5;
+        font-size: 12px;
+        vertical-alignment: center;
+        single-line: true;
+        selection-background-color: #ffffff;
+        selection-foreground-color: #09090b;
+        accepted => { root.accepted(self.text); }
+    }
+}
+
+component PillGroup2 inherits HorizontalLayout {
+    in property <string> label-0;
+    in property <string> label-1;
+    in property <int> selected: 0;
+    in property <color> card-bg: #0e0e11;
+    in property <color> border-col: #ffffff1a;
+    callback picked(int);
+
+    alignment: start;
+
+    Rectangle {
+        height: 30px;
+        border-radius: 15px;
+        background: root.card-bg;
+        border-width: 1px;
+        border-color: root.border-col;
+        animate background, border-color { duration: 180ms; easing: ease-out; }
+
+        HorizontalLayout {
+            padding: 3px;
+            spacing: 2px;
+
+            for opt in [
+                { idx: 0, title: root.label-0 },
+                { idx: 1, title: root.label-1 },
+            ]: Rectangle {
+                height: 24px;
+                border-radius: 12px;
+                background: root.selected == opt.idx
+                    ? #eaeaea
+                    : (p2-ta.has-hover ? #ffffff14 : transparent);
+                animate background { duration: 110ms; easing: ease-out; }
+
+                HorizontalLayout {
+                    padding-left: 14px;
+                    padding-right: 14px;
+                    alignment: center;
+
+                    Text {
+                        text: opt.title;
+                        color: root.selected == opt.idx ? #09090b : #a1a1aa;
+                        font-size: 11.5px;
+                        font-weight: root.selected == opt.idx ? 600 : 500;
+                        vertical-alignment: center;
+                    }
+                }
+
+                p2-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.picked(opt.idx); }
+                }
+            }
+        }
+    }
+}
+
+component PillGroup3 inherits HorizontalLayout {
+    in property <string> label-0;
+    in property <string> label-1;
+    in property <string> label-2;
+    in property <int> selected: 1;
+    in property <color> card-bg: #0e0e11;
+    in property <color> border-col: #ffffff1a;
+    callback picked(int);
+
+    alignment: start;
+
+    Rectangle {
+        height: 30px;
+        border-radius: 15px;
+        background: root.card-bg;
+        border-width: 1px;
+        border-color: root.border-col;
+        animate background, border-color { duration: 180ms; easing: ease-out; }
+
+        HorizontalLayout {
+            padding: 3px;
+            spacing: 2px;
+
+            for opt in [
+                { idx: 0, title: root.label-0 },
+                { idx: 1, title: root.label-1 },
+                { idx: 2, title: root.label-2 },
+            ]: Rectangle {
+                height: 24px;
+                border-radius: 12px;
+                background: root.selected == opt.idx
+                    ? #eaeaea
+                    : (p3-ta.has-hover ? #ffffff14 : transparent);
+                animate background { duration: 110ms; easing: ease-out; }
+
+                HorizontalLayout {
+                    padding-left: 13px;
+                    padding-right: 13px;
+                    alignment: center;
+
+                    Text {
+                        text: opt.title;
+                        color: root.selected == opt.idx ? #09090b : #a1a1aa;
+                        font-size: 11.5px;
+                        font-weight: root.selected == opt.idx ? 600 : 500;
+                        vertical-alignment: center;
+                    }
+                }
+
+                p3-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.picked(opt.idx); }
+                }
+            }
+        }
+    }
+}
+
+component PillGroup4 inherits HorizontalLayout {
+    in property <string> label-0;
+    in property <string> label-1;
+    in property <string> label-2;
+    in property <string> label-3;
+    in property <int> selected: 0;
+    in property <color> card-bg: #0e0e11;
+    in property <color> border-col: #ffffff1a;
+    callback picked(int);
+
+    alignment: start;
+
+    Rectangle {
+        height: 30px;
+        border-radius: 15px;
+        background: root.card-bg;
+        border-width: 1px;
+        border-color: root.border-col;
+        animate background, border-color { duration: 180ms; easing: ease-out; }
+
+        HorizontalLayout {
+            padding: 3px;
+            spacing: 2px;
+
+            for opt in [
+                { idx: 0, title: root.label-0 },
+                { idx: 1, title: root.label-1 },
+                { idx: 2, title: root.label-2 },
+                { idx: 3, title: root.label-3 },
+            ]: Rectangle {
+                height: 24px;
+                border-radius: 12px;
+                background: root.selected == opt.idx
+                    ? #eaeaea
+                    : (p4-ta.has-hover ? #ffffff14 : transparent);
+                animate background { duration: 110ms; easing: ease-out; }
+
+                HorizontalLayout {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    alignment: center;
+
+                    Text {
+                        text: opt.title;
+                        color: root.selected == opt.idx ? #09090b : #a1a1aa;
+                        font-size: 11.5px;
+                        font-weight: root.selected == opt.idx ? 600 : 500;
+                        vertical-alignment: center;
+                    }
+                }
+
+                p4-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.picked(opt.idx); }
+                }
+            }
+        }
+    }
+}
+
+component PillGroup6 inherits HorizontalLayout {
+    in property <string> label-0;
+    in property <string> label-1;
+    in property <string> label-2;
+    in property <string> label-3;
+    in property <string> label-4;
+    in property <string> label-5;
+    in property <int> selected: 0;
+    in property <color> card-bg: #0e0e11;
+    in property <color> border-col: #ffffff1a;
+    callback picked(int);
+
+    alignment: start;
+
+    Rectangle {
+        height: 30px;
+        border-radius: 15px;
+        background: root.card-bg;
+        border-width: 1px;
+        border-color: root.border-col;
+        animate background, border-color { duration: 180ms; easing: ease-out; }
+
+        HorizontalLayout {
+            padding: 3px;
+            spacing: 2px;
+
+            for opt in [
+                { idx: 0, title: root.label-0 },
+                { idx: 1, title: root.label-1 },
+                { idx: 2, title: root.label-2 },
+                { idx: 3, title: root.label-3 },
+                { idx: 4, title: root.label-4 },
+                { idx: 5, title: root.label-5 },
+            ]: Rectangle {
+                height: 24px;
+                border-radius: 12px;
+                background: root.selected == opt.idx
+                    ? #eaeaea
+                    : (p6-ta.has-hover ? #ffffff14 : transparent);
+                animate background { duration: 110ms; easing: ease-out; }
+
+                HorizontalLayout {
+                    padding-left: 10px;
+                    padding-right: 10px;
+                    alignment: center;
+
+                    Text {
+                        text: opt.title;
+                        color: root.selected == opt.idx ? #09090b : #a1a1aa;
+                        font-size: 11px;
+                        font-weight: root.selected == opt.idx ? 600 : 500;
+                        vertical-alignment: center;
+                    }
+                }
+
+                p6-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.picked(opt.idx); }
+                }
+            }
+        }
+    }
+}
+
+component SidebarSectionHeader inherits Rectangle {
+    in property <string> title;
+    height: 18px;
+    background: transparent;
+
+    Text {
+        x: 10px;
+        width: parent.width - 10px;
+        height: parent.height;
+        text: root.title;
+        color: #a1a1aa;
+        opacity: 0.72;
+        font-size: 10px;
+        font-weight: 600;
+        letter-spacing: 1px;
+        vertical-alignment: center;
+    }
+}
+
+component SidebarItem inherits Rectangle {
+    in property <string> label;
+    in property <bool> active: false;
+    in property <color> card-bg: #0e0e11;
+    callback clicked();
+
+    height: 34px;
+    border-radius: 8px;
+    background: root.active
+        ? root.card-bg
+        : (nav-ta.has-hover ? #ffffff0d : transparent);
+    animate background { duration: 180ms; easing: ease-out; }
+
+    if root.active: Rectangle {
+        x: 4px;
+        y: 8px;
+        width: 2.5px;
+        height: 18px;
+        border-radius: 1.25px;
+        background: #ffffff;
+    }
+
+    Text {
+        x: 15px;
+        width: parent.width - 22px;
+        height: parent.height;
+        text: root.label;
+        color: root.active ? #f4f4f5 : #a1a1aa;
+        font-size: 12.5px;
+        font-weight: root.active ? 600 : 500;
+        vertical-alignment: center;
+    }
+
+    nav-ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+component DarkScrollTrack inherits Rectangle {
+    in property <length> content-height;
+    in property <length> viewport-height;
+    in property <length> content-y;
+
+    width: 6px;
+    background: transparent;
+
+    property <bool> needs-scroll: root.content-height > root.viewport-height + 2px;
+    property <length> track-h: max(1px, root.height - 12px);
+    property <length> thumb-h: root.needs-scroll
+        ? max(24px, ((root.viewport-height / 1px) / max(1.0, root.content-height / 1px)) * track-h)
+        : 0px;
+    property <float> scroll-ratio: root.needs-scroll
+        ? clamp((-root.content-y / 1px) / max(1.0, (root.content-height - root.viewport-height) / 1px), 0.0, 1.0)
+        : 0.0;
+
+    if needs-scroll: Rectangle {
+        x: 1px;
+        y: 6px + scroll-ratio * max(0px, track-h - thumb-h);
+        width: 4px;
+        height: thumb-h;
+        border-radius: 2px;
+        background: #ffffff2e;
+    }
+}
+
+export component SettingsWindow inherits Window {
+    title: "VeilX · Ayarlar";
+    no-frame: true;
+    background: root.surface-bg;
+    default-font-family: Theme.font-sans;
+
+    preferred-width: 680px;
+    min-width: 680px;
+    max-width: 680px;
+    preferred-height: 460px;
+    min-height: 460px;
+    max-height: 460px;
+
+    init => {
+        Palette.color-scheme = ColorScheme.dark;
+    }
+
+    // Dynamic synchronized SurfaceTheme colors (SettingsWindow interactive accents stay fixed #FFFFFF)
+    in property <color> surface-bg: #000000;
+    in property <color> surface-card-bg: #0e0e11;
+    in property <color> surface-border: #ffffff12;
+
+    // 0 = Genel, 1 = Görünüm, 2 = GameStrip
+    in-out property <int> active-category: 0;
+
+    // Genel
+    in property <bool> autostart: false;
+    in property <bool> hide-fullscreen: true;
+    in property <[MonitorOptionData]> monitor-options: [];
+    in property <string> selected-mic-hotkey: "Alt+Shift+M";
+    in property <string> active-mic-hotkey-label: "Alt+Shift+M";
+    in property <bool> mic-hotkey-warning: false;
+
+    // Görünüm
+    in-out property <int> idle-display: 0;
+    in-out property <int> idle-font: 0;
+    in property <string> weather-location-label: "Istanbul";
+    in-out property <string> weather-search-query: "";
+    in property <bool> weather-searching: false;
+    in property <bool> weather-search-empty: false;
+    in property <[WeatherLocationData]> weather-search-results: [];
+    in-out property <int> top-margin-px: 3;
+    // 0 = Ada (Rounded), 1 = Çentik (Notch)
+    in-out property <int> corner-style: 1;
+    // 0 = Siyah, 1 = Grafit, 2 = Rosé, 3 = Lavanta, 4 = Şeftali, 5 = Sakura
+    in-out property <int> surface-theme: 0;
+    // 0 = Monokrom, 1 = Albüm, 2 = Özel
+    in-out property <int> accent-mode: 1;
+    in-out property <int> custom-hue: 199;
+    in-out property <int> custom-sat: 77;
+    in-out property <int> custom-val: 97;
+    in-out property <int> custom-alpha-percent: 100;
+    in property <string> custom-accent-hex: "#38BDF8";
+    in property <color> custom-accent-preview: #38bdf8;
+
+    // GameStrip
+    in property <bool> game-strip-enabled: true;
+    in property <bool> show-fps: true;
+    in property <bool> show-cpu: true;
+    in property <bool> show-gpu: true;
+    in property <bool> show-ram: true;
+    in property <bool> show-network: true;
+    in property <bool> show-clock: true;
+    in property <[string]> game-processes: [];
+    in-out property <string> new-game-input: "";
+
+    // Window chrome callbacks
+    callback close-requested();
+
+    // Genel callbacks
+    callback toggle-autostart();
+    callback toggle-hide-fullscreen();
+    callback select-monitor(string);
+    callback select-mic-hotkey(string);
+
+    // Görünüm callbacks
+    callback set-idle-display(int);
+    callback set-idle-font(int);
+    callback search-weather-locations(string);
+    callback select-weather-location(int);
+    callback set-top-margin-px(int);
+    callback set-corner-style(int);
+    callback surface-changed(int);
+    callback set-accent-mode(int);
+    callback set-custom-accent-hsv(int, int, int, int);
+
+    // GameStrip callbacks
+    callback toggle-game-strip();
+    callback toggle-metric-fps();
+    callback toggle-metric-cpu();
+    callback toggle-metric-gpu();
+    callback toggle-metric-ram();
+    callback toggle-metric-network();
+    callback toggle-metric-clock();
+    callback add-game-process(string);
+    callback remove-game-process(string);
+    callback open-config();
+
+    // Outer dynamic borderless container (Windows 11 DWMWCP_ROUND provides soft native shadow)
+    Rectangle {
+        width: 100%;
+        height: 100%;
+        background: root.surface-bg;
+        border-width: 0px;
+        border-radius: 8px;
+        clip: true;
+        animate background { duration: 180ms; easing: ease-out; }
+
+        // === CUSTOM DRAGGABLE TITLEBAR (38px; native WM_NCHITTEST HTCAPTION) ===
+        Rectangle {
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: 38px;
+            background: root.surface-bg;
+            animate background { duration: 180ms; easing: ease-out; }
+
+            HorizontalLayout {
+                x: 16px;
+                y: 0px;
+                height: parent.height;
+                spacing: 8px;
+                alignment: start;
+
+                Rectangle {
+                    width: 7px;
+                    height: 7px;
+                    y: (parent.height - self.height) / 2;
+                    border-radius: 3.5px;
+                    background: #ffffff;
+                }
+
+                Text {
+                    text: "VeilX · Ayarlar";
+                    color: #f4f4f5;
+                    font-size: 12.5px;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                }
+            }
+
+            // Minimalist close button (28x28 hit box within 44px non-caption region, pixel-centered SVG CloseIcon)
+            close-btn := VeilIconButton {
+                x: parent.width - 36px;
+                y: (parent.height - self.height) / 2;
+                width: 28px;
+                height: 28px;
+                corner-radius: 6px;
+                hover-bg: #ef444424;
+                pressed-bg: #ef444440;
+                clicked => { root.close-requested(); }
+
+                CloseIcon {
+                    width: 12px;
+                    height: 12px;
+                    icon-color: close-btn.hovered ? #fca5a5 : #a1a1aa;
+                }
+            }
+
+            // Hairline titlebar bottom divider
+            VeilDivider {
+                x: 0px;
+                y: parent.height - 1px;
+                width: parent.width;
+                divider-color: root.surface-border;
+            }
+        }
+
+        // === LEFT SIDEBAR (164px, dynamic surface-bg, modular section groups) ===
+        Rectangle {
+            x: 0px;
+            y: 38px;
+            width: 164px;
+            height: parent.height - 38px;
+            background: root.surface-bg;
+            animate background { duration: 180ms; easing: ease-out; }
+
+            VerticalLayout {
+                x: 0px;
+                y: 0px;
+                width: parent.width - 1px;
+                height: parent.height;
+                padding: 0px;
+                spacing: 0px;
+
+                VerticalLayout {
+                    padding: 12px;
+                    spacing: 4px;
+
+                    SidebarSectionHeader {
+                        title: "SİSTEM";
+                    }
+
+                    SidebarItem {
+                        label: "Genel";
+                        active: root.active-category == 0;
+                        card-bg: root.surface-card-bg;
+                        clicked => { root.active-category = 0; }
+                    }
+
+                    Rectangle {
+                        height: 6px;
+                        background: transparent;
+                    }
+
+                    SidebarSectionHeader {
+                        title: "ADA";
+                    }
+
+                    SidebarItem {
+                        label: "Görünüm";
+                        active: root.active-category == 1;
+                        card-bg: root.surface-card-bg;
+                        clicked => { root.active-category = 1; }
+                    }
+
+                    SidebarItem {
+                        label: "GameStrip";
+                        active: root.active-category == 2;
+                        card-bg: root.surface-card-bg;
+                        clicked => { root.active-category = 2; }
+                    }
+                }
+
+                Rectangle {
+                    vertical-stretch: 1;
+                    background: transparent;
+                }
+
+                // Subtle footer top divider
+                VeilDivider { divider-color: root.surface-border; }
+
+                HorizontalLayout {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    padding-top: 10px;
+                    padding-bottom: 10px;
+
+                    Text {
+                        text: "By Criyus";
+                        color: #a1a1aa;
+                        font-size: 11px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        background: transparent;
+                    }
+
+                    Text {
+                        text: "v0.1.0";
+                        color: #a1a1aa;
+                        opacity: 0.65;
+                        font-family: Theme.font-mono;
+                        font-size: 10.5px;
+                        font-weight: 500;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+
+            // Right vertical separator
+            VeilDivider {
+                vertical: true;
+                x: parent.width - 1px;
+                y: 0px;
+                width: 1px;
+                height: parent.height;
+                divider-color: root.surface-border;
+            }
+        }
+
+        // === RIGHT FLAT SCROLLABLE CONTENT AREA ===
+        // --- CATEGORY 0: GENEL ---
+        if root.active-category == 0: Rectangle {
+            x: 164px;
+            y: 38px;
+            width: parent.width - 164px;
+            height: parent.height - 38px;
+            background: root.surface-bg;
+            clip: true;
+            animate background { duration: 180ms; easing: ease-out; }
+
+            genel-flick := Flickable {
+                width: 100%;
+                height: 100%;
+                content-height: genel-col.preferred-height;
+
+                genel-col := VerticalLayout {
+                    width: parent.width;
+                    padding-left: 20px;
+                    padding-right: 22px;
+                    padding-top: 16px;
+                    padding-bottom: 18px;
+                    spacing: 14px;
+
+                    Text {
+                        text: "Genel";
+                        color: #f4f4f5;
+                        font-size: 16px;
+                        font-weight: 700;
+                    }
+
+                    VeilDivider { divider-color: root.surface-border; }
+
+                    // Windows ile Başlat
+                    HorizontalLayout {
+                        alignment: space-between;
+                        spacing: 12px;
+
+                        VerticalLayout {
+                            spacing: 2px;
+
+                            Text {
+                                text: "Windows ile Başlat";
+                                color: #f4f4f5;
+                                font-size: 13.5px;
+                                font-weight: 600;
+                            }
+                            Text {
+                                text: "Oturum açıldığında VeilX otomatik olarak arka planda başlar";
+                                color: #a1a1aa;
+                                font-size: 11.5px;
+                            }
+                        }
+
+                        VeilToggle {
+                            y: (parent.height - self.height) / 2;
+                            checked: root.autostart;
+                            toggled => { root.toggle-autostart(); }
+                        }
+                    }
+
+                    VeilDivider { divider-color: root.surface-border; }
+
+                    // Tam Ekranda Gizle
+                    HorizontalLayout {
+                        alignment: space-between;
+                        spacing: 12px;
+
+                        VerticalLayout {
+                            spacing: 2px;
+
+                            Text {
+                                text: "Tam Ekranda Gizle";
+                                color: #f4f4f5;
+                                font-size: 13.5px;
+                                font-weight: 600;
+                            }
+                            Text {
+                                text: "Tam ekran video veya uygulamalarda adayı otomatik gizler";
+                                color: #a1a1aa;
+                                font-size: 11.5px;
+                            }
+                        }
+
+                        VeilToggle {
+                            y: (parent.height - self.height) / 2;
+                            checked: root.hide-fullscreen;
+                            toggled => { root.toggle-hide-fullscreen(); }
+                        }
+                    }
+
+                    VeilDivider { divider-color: root.surface-border; }
+
+                    // Monitör Seçici
+                    VerticalLayout {
+                        spacing: 8px;
+
+                        VerticalLayout {
+                            spacing: 2px;
+
+                            Text {
+                                text: "Monitör";
+                                color: #f4f4f5;
+                                font-size: 13.5px;
+                                font-weight: 600;
+                            }
+                            Text {
+                                text: "Adanın sabitleneceği ekranı veya aktif pencere takibini seçin";
+                                color: #a1a1aa;
+                                font-size: 11.5px;
+                            }
+                        }
+
+                        VerticalLayout {
+                            spacing: 4px;
+
+                            for opt in root.monitor-options: Rectangle {
+                                height: 30px;
+                                border-radius: 8px;
+                                background: opt.selected
+                                    ? root.surface-card-bg
+                                    : (mon-opt-ta.has-hover ? #ffffff0d : transparent);
+                                border-width: 1px;
+                                border-color: opt.selected ? #ffffff44 : root.surface-border;
+                                animate background, border-color { duration: 180ms; easing: ease-out; }
+
+                                HorizontalLayout {
+                                    padding-left: 12px;
+                                    padding-right: 12px;
+                                    alignment: space-between;
+
+                                    Text {
+                                        text: opt.label;
+                                        color: opt.selected ? #f4f4f5 : #a1a1aa;
+                                        font-family: Theme.font-mono;
+                                        font-size: 11px;
+                                        font-weight: opt.selected ? 600 : 500;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                    }
+
+                                    if opt.selected: Rectangle {
+                                        width: 6px;
+                                        height: 6px;
+                                        y: (parent.height - self.height) / 2;
+                                        border-radius: 3px;
+                                        background: #ffffff;
+                                    }
+                                }
+
+                                mon-opt-ta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.select-monitor(opt.id); }
+                                }
+                            }
+                        }
+                    }
+
+                    VeilDivider { divider-color: root.surface-border; }
+
+                    // Mikrofon Kısayolu Preset Seçici
+                    VerticalLayout {
+                        spacing: 8px;
+
+                        HorizontalLayout {
+                            alignment: space-between;
+
+                            VerticalLayout {
+                                spacing: 2px;
+
+                                Text {
+                                    text: "Mikrofon Kısayolu";
+                                    color: #f4f4f5;
+                                    font-size: 13.5px;
+                                    font-weight: 600;
+                                }
+                                Text {
+                                    text: "Global mikrofon susturma kısayolunu seçin";
+                                    color: #a1a1aa;
+                                    font-size: 11.5px;
+                                }
+                            }
+
+                            Text {
+                                text: root.mic-hotkey-warning
+                                    ? "Aktif: " + root.active-mic-hotkey-label
+                                    : root.active-mic-hotkey-label;
+                                color: root.mic-hotkey-warning ? #fbbf24 : #a1a1aa;
+                                font-family: Theme.font-mono;
+                                font-size: 10.5px;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        HorizontalLayout {
+                            alignment: start;
+
+                            Rectangle {
+                                height: 30px;
+                                border-radius: 15px;
+                                background: root.surface-card-bg;
+                                border-width: 1px;
+                                border-color: root.surface-border;
+                                animate background, border-color { duration: 180ms; easing: ease-out; }
+
+                                HorizontalLayout {
+                                    padding: 3px;
+                                    spacing: 2px;
+
+                                    for preset in ["Alt+Shift+M", "Ctrl+Shift+M", "Ctrl+Alt+M", "Win+Alt+M"]: Rectangle {
+                                        property <bool> is-picked: root.selected-mic-hotkey == preset;
+                                        height: 24px;
+                                        border-radius: 12px;
+                                        background: is-picked
+                                            ? #eaeaea
+                                            : (hk-opt-ta.has-hover ? #ffffff14 : transparent);
+                                        animate background { duration: 110ms; easing: ease-out; }
+
+                                        HorizontalLayout {
+                                            padding-left: 10px;
+                                            padding-right: 10px;
+                                            alignment: center;
+
+                                            Text {
+                                                text: preset;
+                                                color: is-picked ? #09090b : #a1a1aa;
+                                                font-family: Theme.font-mono;
+                                                font-size: 10px;
+                                                font-weight: is-picked ? 600 : 500;
+                                                vertical-alignment: center;
+                                            }
+                                        }
+
+                                        hk-opt-ta := TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => { root.select-mic-hotkey(preset); }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            DarkScrollTrack {
+                x: parent.width - 7px;
+                y: 0px;
+                height: parent.height;
+                content-height: genel-flick.content-height;
+                viewport-height: genel-flick.height;
+                content-y: genel-flick.content-y;
+            }
+        }
+
+        // --- CATEGORY 1: GÖRÜNÜM ---
+        if root.active-category == 1: Rectangle {
+            x: 164px;
+            y: 38px;
+            width: parent.width - 164px;
+            height: parent.height - 38px;
+            background: root.surface-bg;
+            clip: true;
+            animate background { duration: 180ms; easing: ease-out; }
+
+            gorunum-flick := Flickable {
+                width: 100%;
+                height: 100%;
+                content-height: gorunum-col.preferred-height;
+
+                gorunum-col := VerticalLayout {
+                    width: parent.width;
+                    padding-left: 20px;
+                    padding-right: 22px;
+                    padding-top: 16px;
+                    padding-bottom: 18px;
+                    spacing: 14px;
+
+                    Text {
+                        text: "Görünüm";
+                        color: #f4f4f5;
+                        font-size: 16px;
+                        font-weight: 700;
+                    }
+
+                    VeilDivider { divider-color: root.surface-border; }
+
+                    // Şekil (Ada | Çentik) + Koşullu Üst Kenar Boşluğu
+                    VerticalLayout {
+                        spacing: 10px;
+
+                        VerticalLayout {
+                            spacing: 2px;
+
+                            Text {
+                                text: "Şekil";
+                                color: #f4f4f5;
+                                font-size: 13.5px;
+                                font-weight: 600;
+                            }
+                            Text {
+                                text: "Yüzen ada hapı veya ekran üst kenarına oturan çentik görünümü";
+                                color: #a1a1aa;
+                                font-size: 11.5px;
+                            }
+                        }
+
+                        PillGroup2 {
+                            label-0: "Ada";
+                            label-1: "Çentik";
+                            selected: root.corner-style;
+                            card-bg: root.surface-card-bg;
+                            border-col: root.surface-border;
+                            picked(idx) => {
+                                root.corner-style = idx;
+                                root.set-corner-style(idx);
+                            }
+                        }
+
+                        if root.corner-style == 0: VerticalLayout {
+                            spacing: 4px;
+                            padding-top: 2px;
+
+                            HorizontalLayout {
+                                alignment: space-between;
+
+                                Text {
+                                    text: "Üst Kenar Boşluğu";
+                                    color: #f4f4f5;
+                                    font-size: 12px;
+                                    font-weight: 600;
+                                    vertical-alignment: center;
+                                }
+
+                                Text {
+                                    text: root.top-margin-px + " px";
+                                    color: #a1a1aa;
+                                    font-family: Theme.font-mono;
+                                    font-size: 11px;
+                                    font-weight: 600;
+                                    vertical-alignment: center;
+                                }
+                            }
+
+                            VeilSlider {
+                                minimum: 0;
+                                maximum: 16;
+                                value <=> root.top-margin-px;
+                                accent: #ffffff;
+                                changed(val) => { root.set-top-margin-px(val); }
+                            }
+                        }
+                    }
+
+                    VeilDivider { divider-color: root.surface-border; }
+
+                    // Yüzey (Siyah | Grafit | Rosé | Lavanta | Şeftali | Sakura)
+                    VerticalLayout {
+                        spacing: 10px;
+
+                        VerticalLayout {
+                            spacing: 2px;
+
+                            Text {
+                                text: "Yüzey";
+                                color: #f4f4f5;
+                                font-size: 13.5px;
+                                font-weight: 600;
+                            }
+                            Text {
+                                text: "Adanın rengi. Yumuşak temaların her biri kendi vurgusunu ve kenarını getirir.";
+                                color: #a1a1aa;
+                                font-size: 11.5px;
+                            }
+                        }
+
+                        PillGroup6 {
+                            label-0: "Siyah";
+                            label-1: "Grafit";
+                            label-2: "Rosé";
+                            label-3: "Lavanta";
+                            label-4: "Şeftali";
+                            label-5: "Sakura";
+                            selected: root.surface-theme;
+                            card-bg: root.surface-card-bg;
+                            border-col: root.surface-border;
+                            picked(idx) => {
+                                root.surface-theme = idx;
+                                root.surface-changed(idx);
+                            }
+                        }
+                    }
+
+                    VeilDivider { divider-color: root.surface-border; }
+
+                    // Boşta Görünüm + Yazı Tipi + Global Şehir/Ülke Arama
+                    VerticalLayout {
+                        spacing: 10px;
+
+                        VerticalLayout {
+                            spacing: 2px;
+
+                            Text {
+                                text: "Boşta Görünüm";
+                                color: #f4f4f5;
+                                font-size: 13.5px;
+                                font-weight: 600;
+                            }
+                            Text {
+                                text: "Ada kapalıyken görüntülenecek saat ve canlı Open-Meteo hava durumu";
+                                color: #a1a1aa;
+                                font-size: 11.5px;
+                            }
+                        }
+
+                        PillGroup4 {
+                            label-0: "Sade";
+                            label-1: "Saat";
+                            label-2: "Hava";
+                            label-3: "İkisi";
+                            selected: root.idle-display;
+                            card-bg: root.surface-card-bg;
+                            border-col: root.surface-border;
+                            picked(idx) => {
+                                root.idle-display = idx;
+                                root.set-idle-display(idx);
+                            }
+                        }
+
+                        VerticalLayout {
+                            spacing: 6px;
+                            padding-top: 2px;
+
+                            Text {
+                                text: "Yazı Tipi";
+                                color: #f4f4f5;
+                                font-size: 12px;
+                                font-weight: 600;
+                            }
+
+                            PillGroup3 {
+                                label-0: "Modern";
+                                label-1: "Mono";
+                                label-2: "Keskin";
+                                selected: root.idle-font;
+                                card-bg: root.surface-card-bg;
+                                border-col: root.surface-border;
+                                picked(idx) => {
+                                    root.idle-font = idx;
+                                    root.set-idle-font(idx);
+                                }
+                            }
+                        }
+
+                        if root.idle-display == 2 || root.idle-display == 3: VerticalLayout {
+                            spacing: 6px;
+                            padding-top: 2px;
+
+                            HorizontalLayout {
+                                alignment: space-between;
+
+                                Text {
+                                    text: "Konum (Open-Meteo)";
+                                    color: #f4f4f5;
+                                    font-size: 12px;
+                                    font-weight: 600;
+                                    vertical-alignment: center;
+                                }
+
+                                Text {
+                                    text: "Seçili: " + root.weather-location-label;
+                                    color: #a1a1aa;
+                                    font-size: 11px;
+                                    font-weight: 500;
+                                    vertical-alignment: center;
+                                }
+                            }
+
+                            HorizontalLayout {
+                                spacing: 8px;
+
+                                SettingsLineEdit {
+                                    horizontal-stretch: 1;
+                                    card-bg: root.surface-card-bg;
+                                    border-col: root.surface-border;
+                                    placeholder-text: "Şehir veya ülke ara...";
+                                    text <=> root.weather-search-query;
+                                    accepted(val) => { root.search-weather-locations(val); }
+                                }
+
+                                VeilPillButton {
+                                    label: root.weather-searching ? "Aranıyor" : "Ara";
+                                    primary: true;
+                                    card-bg: root.surface-card-bg;
+                                    border-col: root.surface-border;
+                                    clicked => { root.search-weather-locations(root.weather-search-query); }
+                                }
+                            }
+
+                            if root.weather-search-empty: Text {
+                                text: "Eşleşen konum bulunamadı";
+                                color: #a1a1aa;
+                                font-size: 11px;
+                            }
+
+                            if root.weather-search-results.length > 0: VerticalLayout {
+                                spacing: 3px;
+
+                                for loc[idx] in root.weather-search-results: Rectangle {
+                                    height: 26px;
+                                    border-radius: 6px;
+                                    background: root.surface-card-bg;
+                                    border-width: 1px;
+                                    border-color: loc-ta.has-hover ? #ffffff48 : root.surface-border;
+                                    animate background, border-color { duration: 180ms; easing: ease-out; }
+
+                                    HorizontalLayout {
+                                        padding-left: 10px;
+                                        padding-right: 10px;
+                                        alignment: space-between;
+
+                                        Text {
+                                            text: loc.label;
+                                            color: loc-ta.has-hover ? #f4f4f5 : #a1a1aa;
+                                            font-size: 11px;
+                                            font-weight: 500;
+                                            vertical-alignment: center;
+                                            overflow: elide;
+                                        }
+
+                                        Text {
+                                            text: "Seç";
+                                            color: loc-ta.has-hover ? #ffffff : #a1a1aa;
+                                            font-size: 10px;
+                                            font-weight: 600;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+
+                                    loc-ta := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => { root.select-weather-location(idx); }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    VeilDivider { divider-color: root.surface-border; }
+
+                    // Vurgu Rengi + İnteraktif Palet + Opaklık
+                    VerticalLayout {
+                        spacing: 10px;
+
+                        VerticalLayout {
+                            spacing: 2px;
+
+                            Text {
+                                text: "Vurgu Rengi";
+                                color: #f4f4f5;
+                                font-size: 13.5px;
+                                font-weight: 600;
+                            }
+                            Text {
+                                text: "Zaman çubuğu, ekolayzır ve göstergelerde kullanılacak vurgu stili";
+                                color: #a1a1aa;
+                                font-size: 11.5px;
+                            }
+                        }
+
+                        PillGroup3 {
+                            label-0: "Monokrom";
+                            label-1: "Albüm";
+                            label-2: "Özel";
+                            selected: root.accent-mode;
+                            card-bg: root.surface-card-bg;
+                            border-col: root.surface-border;
+                            picked(idx) => {
+                                root.accent-mode = idx;
+                                root.set-accent-mode(idx);
+                            }
+                        }
+
+                        if root.accent-mode == 2: VerticalLayout {
+                            spacing: 8px;
+                            padding-top: 2px;
+
+                            // Quick 8 preset color dots + right-side live swatch pill
+                            HorizontalLayout {
+                                alignment: space-between;
+
+                                HorizontalLayout {
+                                    spacing: 7px;
+                                    alignment: start;
+
+                                    for preset in [
+                                        { col: #ffffff, h: 0, s: 0, v: 100 },
+                                        { col: #38bdf8, h: 199, s: 77, v: 97 },
+                                        { col: #818cf8, h: 234, s: 48, v: 97 },
+                                        { col: #f472b6, h: 329, s: 53, v: 96 },
+                                        { col: #fb7185, h: 351, s: 55, v: 98 },
+                                        { col: #fb923c, h: 27, s: 76, v: 98 },
+                                        { col: #facc15, h: 48, s: 92, v: 98 },
+                                        { col: #4ade80, h: 142, s: 67, v: 87 },
+                                    ]: Rectangle {
+                                        width: 18px;
+                                        height: 18px;
+                                        y: (parent.height - self.height) / 2;
+                                        border-radius: 9px;
+                                        background: preset.col;
+                                        border-width: dot-ta.has-hover ? 2px : 1px;
+                                        border-color: dot-ta.has-hover ? #ffffff : #ffffff30;
+
+                                        dot-ta := TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => {
+                                                root.custom-hue = preset.h;
+                                                root.custom-sat = preset.s;
+                                                root.custom-val = preset.v;
+                                                root.set-custom-accent-hsv(preset.h, preset.s, preset.v, root.custom-alpha-percent);
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // Live preview capsule (#RRGGBB + %opacity)
+                                Rectangle {
+                                    height: 24px;
+                                    border-radius: 12px;
+                                    background: root.surface-card-bg;
+                                    border-width: 1px;
+                                    border-color: root.surface-border;
+                                    animate background, border-color { duration: 180ms; easing: ease-out; }
+
+                                    HorizontalLayout {
+                                        padding-left: 7px;
+                                        padding-right: 9px;
+                                        spacing: 6px;
+
+                                        Rectangle {
+                                            width: 12px;
+                                            height: 12px;
+                                            y: (parent.height - self.height) / 2;
+                                            border-radius: 6px;
+                                            background: root.custom-accent-preview;
+                                            border-width: 1px;
+                                            border-color: #ffffff30;
+                                        }
+
+                                        Text {
+                                            text: root.custom-accent-hex + " · %" + root.custom-alpha-percent;
+                                            color: #f4f4f5;
+                                            font-family: Theme.font-mono;
+                                            font-size: 10.5px;
+                                            font-weight: 600;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Hue rainbow slider (0..360)
+                            HorizontalLayout {
+                                spacing: 10px;
+
+                                Text {
+                                    width: 72px;
+                                    text: "Ton";
+                                    color: #a1a1aa;
+                                    font-size: 11px;
+                                    vertical-alignment: center;
+                                }
+
+                                VeilSlider {
+                                    horizontal-stretch: 1;
+                                    minimum: 0;
+                                    maximum: 360;
+                                    rainbow-rail: true;
+                                    value <=> root.custom-hue;
+                                    changed(h) => {
+                                        root.set-custom-accent-hsv(h, root.custom-sat, root.custom-val, root.custom-alpha-percent);
+                                    }
+                                }
+                            }
+
+                            // Saturation slider (0..100) — fixed white active rail
+                            HorizontalLayout {
+                                spacing: 10px;
+
+                                Text {
+                                    width: 72px;
+                                    text: "Doygunluk";
+                                    color: #a1a1aa;
+                                    font-size: 11px;
+                                    vertical-alignment: center;
+                                }
+
+                                VeilSlider {
+                                    horizontal-stretch: 1;
+                                    minimum: 0;
+                                    maximum: 100;
+                                    accent: #ffffff;
+                                    value <=> root.custom-sat;
+                                    changed(s) => {
+                                        root.set-custom-accent-hsv(root.custom-hue, s, root.custom-val, root.custom-alpha-percent);
+                                    }
+                                }
+                            }
+
+                            // Brightness slider (15..100) — fixed white active rail
+                            HorizontalLayout {
+                                spacing: 10px;
+
+                                Text {
+                                    width: 72px;
+                                    text: "Parlaklık";
+                                    color: #a1a1aa;
+                                    font-size: 11px;
+                                    vertical-alignment: center;
+                                }
+
+                                VeilSlider {
+                                    horizontal-stretch: 1;
+                                    minimum: 15;
+                                    maximum: 100;
+                                    accent: #ffffff;
+                                    value <=> root.custom-val;
+                                    changed(v) => {
+                                        root.set-custom-accent-hsv(root.custom-hue, root.custom-sat, v, root.custom-alpha-percent);
+                                    }
+                                }
+                            }
+
+                            // Opacity slider (35..100%) — fixed white active rail
+                            HorizontalLayout {
+                                spacing: 10px;
+
+                                Text {
+                                    width: 72px;
+                                    text: "Opaklık";
+                                    color: #a1a1aa;
+                                    font-size: 11px;
+                                    vertical-alignment: center;
+                                }
+
+                                VeilSlider {
+                                    horizontal-stretch: 1;
+                                    minimum: 35;
+                                    maximum: 100;
+                                    accent: #ffffff;
+                                    value <=> root.custom-alpha-percent;
+                                    changed(a) => {
+                                        root.set-custom-accent-hsv(root.custom-hue, root.custom-sat, root.custom-val, a);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            DarkScrollTrack {
+                x: parent.width - 7px;
+                y: 0px;
+                height: parent.height;
+                content-height: gorunum-flick.content-height;
+                viewport-height: gorunum-flick.height;
+                content-y: gorunum-flick.content-y;
+            }
+        }
+
+        // --- CATEGORY 2: GAMESTRIP ---
+        if root.active-category == 2: Rectangle {
+            x: 164px;
+            y: 38px;
+            width: parent.width - 164px;
+            height: parent.height - 38px;
+            background: root.surface-bg;
+            clip: true;
+            animate background { duration: 180ms; easing: ease-out; }
+
+            gamestrip-flick := Flickable {
+                width: 100%;
+                height: 100%;
+                content-height: gamestrip-col.preferred-height;
+
+                gamestrip-col := VerticalLayout {
+                    width: parent.width;
+                    padding-left: 20px;
+                    padding-right: 22px;
+                    padding-top: 16px;
+                    padding-bottom: 18px;
+                    spacing: 14px;
+
+                    Text {
+                        text: "GameStrip";
+                        color: #f4f4f5;
+                        font-size: 16px;
+                        font-weight: 700;
+                    }
+
+                    VeilDivider { divider-color: root.surface-border; }
+
+                    // Ana GameStrip Toggle
+                    HorizontalLayout {
+                        alignment: space-between;
+                        spacing: 12px;
+
+                        VerticalLayout {
+                            spacing: 2px;
+
+                            Text {
+                                text: "Oyunlarda GameStrip";
+                                color: #f4f4f5;
+                                font-size: 13.5px;
+                                font-weight: 600;
+                            }
+                            Text {
+                                text: "Borderless Windowed oyunlarda tıklama geçiren telemetri şeridi gösterir";
+                                color: #a1a1aa;
+                                font-size: 11.5px;
+                            }
+                        }
+
+                        VeilToggle {
+                            y: (parent.height - self.height) / 2;
+                            checked: root.game-strip-enabled;
+                            toggled => { root.toggle-game-strip(); }
+                        }
+                    }
+
+                    VeilDivider { divider-color: root.surface-border; }
+
+                    // Metrik Anahtarları (2x3 flat grid)
+                    VerticalLayout {
+                        spacing: 8px;
+
+                        VerticalLayout {
+                            spacing: 2px;
+
+                            Text {
+                                text: "Gösterilen Metrikler";
+                                color: #f4f4f5;
+                                font-size: 13.5px;
+                                font-weight: 600;
+                            }
+                            Text {
+                                text: "Şerit üzerinde görünecek sistem sayaçlarını seçin";
+                                color: #a1a1aa;
+                                font-size: 11.5px;
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 10px;
+
+                            Rectangle {
+                                horizontal-stretch: 1;
+                                height: 32px;
+                                border-radius: 8px;
+                                background: root.surface-card-bg;
+                                border-width: 1px;
+                                border-color: root.surface-border;
+                                animate background, border-color { duration: 180ms; easing: ease-out; }
+
+                                HorizontalLayout {
+                                    padding-left: 10px;
+                                    padding-right: 10px;
+                                    alignment: space-between;
+
+                                    Text {
+                                        text: "FPS";
+                                        color: #f4f4f5;
+                                        font-family: Theme.font-mono;
+                                        font-size: 11.5px;
+                                        font-weight: 600;
+                                        vertical-alignment: center;
+                                    }
+
+                                    VeilToggle {
+                                        y: (parent.height - self.height) / 2;
+                                        checked: root.show-fps;
+                                        toggled => { root.toggle-metric-fps(); }
+                                    }
+                                }
+                            }
+
+                            Rectangle {
+                                horizontal-stretch: 1;
+                                height: 32px;
+                                border-radius: 8px;
+                                background: root.surface-card-bg;
+                                border-width: 1px;
+                                border-color: root.surface-border;
+                                animate background, border-color { duration: 180ms; easing: ease-out; }
+
+                                HorizontalLayout {
+                                    padding-left: 10px;
+                                    padding-right: 10px;
+                                    alignment: space-between;
+
+                                    Text {
+                                        text: "CPU";
+                                        color: #f4f4f5;
+                                        font-family: Theme.font-mono;
+                                        font-size: 11.5px;
+                                        font-weight: 600;
+                                        vertical-alignment: center;
+                                    }
+
+                                    VeilToggle {
+                                        y: (parent.height - self.height) / 2;
+                                        checked: root.show-cpu;
+                                        toggled => { root.toggle-metric-cpu(); }
+                                    }
+                                }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 10px;
+
+                            Rectangle {
+                                horizontal-stretch: 1;
+                                height: 32px;
+                                border-radius: 8px;
+                                background: root.surface-card-bg;
+                                border-width: 1px;
+                                border-color: root.surface-border;
+                                animate background, border-color { duration: 180ms; easing: ease-out; }
+
+                                HorizontalLayout {
+                                    padding-left: 10px;
+                                    padding-right: 10px;
+                                    alignment: space-between;
+
+                                    Text {
+                                        text: "GPU";
+                                        color: #f4f4f5;
+                                        font-family: Theme.font-mono;
+                                        font-size: 11.5px;
+                                        font-weight: 600;
+                                        vertical-alignment: center;
+                                    }
+
+                                    VeilToggle {
+                                        y: (parent.height - self.height) / 2;
+                                        checked: root.show-gpu;
+                                        toggled => { root.toggle-metric-gpu(); }
+                                    }
+                                }
+                            }
+
+                            Rectangle {
+                                horizontal-stretch: 1;
+                                height: 32px;
+                                border-radius: 8px;
+                                background: root.surface-card-bg;
+                                border-width: 1px;
+                                border-color: root.surface-border;
+                                animate background, border-color { duration: 180ms; easing: ease-out; }
+
+                                HorizontalLayout {
+                                    padding-left: 10px;
+                                    padding-right: 10px;
+                                    alignment: space-between;
+
+                                    Text {
+                                        text: "RAM";
+                                        color: #f4f4f5;
+                                        font-family: Theme.font-mono;
+                                        font-size: 11.5px;
+                                        font-weight: 600;
+                                        vertical-alignment: center;
+                                    }
+
+                                    VeilToggle {
+                                        y: (parent.height - self.height) / 2;
+                                        checked: root.show-ram;
+                                        toggled => { root.toggle-metric-ram(); }
+                                    }
+                                }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 10px;
+
+                            Rectangle {
+                                horizontal-stretch: 1;
+                                height: 32px;
+                                border-radius: 8px;
+                                background: root.surface-card-bg;
+                                border-width: 1px;
+                                border-color: root.surface-border;
+                                animate background, border-color { duration: 180ms; easing: ease-out; }
+
+                                HorizontalLayout {
+                                    padding-left: 10px;
+                                    padding-right: 10px;
+                                    alignment: space-between;
+
+                                    Text {
+                                        text: "Ağ";
+                                        color: #f4f4f5;
+                                        font-size: 11.5px;
+                                        font-weight: 600;
+                                        vertical-alignment: center;
+                                    }
+
+                                    VeilToggle {
+                                        y: (parent.height - self.height) / 2;
+                                        checked: root.show-network;
+                                        toggled => { root.toggle-metric-network(); }
+                                    }
+                                }
+                            }
+
+                            Rectangle {
+                                horizontal-stretch: 1;
+                                height: 32px;
+                                border-radius: 8px;
+                                background: root.surface-card-bg;
+                                border-width: 1px;
+                                border-color: root.surface-border;
+                                animate background, border-color { duration: 180ms; easing: ease-out; }
+
+                                HorizontalLayout {
+                                    padding-left: 10px;
+                                    padding-right: 10px;
+                                    alignment: space-between;
+
+                                    Text {
+                                        text: "Saat";
+                                        color: #f4f4f5;
+                                        font-size: 11.5px;
+                                        font-weight: 600;
+                                        vertical-alignment: center;
+                                    }
+
+                                    VeilToggle {
+                                        y: (parent.height - self.height) / 2;
+                                        checked: root.show-clock;
+                                        toggled => { root.toggle-metric-clock(); }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    VeilDivider { divider-color: root.surface-border; }
+
+                    // Özel Oyunlar (game_processes) + config.toml Aç
+                    VerticalLayout {
+                        spacing: 8px;
+
+                        HorizontalLayout {
+                            alignment: space-between;
+
+                            VerticalLayout {
+                                spacing: 2px;
+
+                                Text {
+                                    text: "Özel Oyunlar";
+                                    color: #f4f4f5;
+                                    font-size: 13.5px;
+                                    font-weight: 600;
+                                }
+                                Text {
+                                    text: "Otomatik algılanmayan oyunların çalıştırılabilir dosya adını ekleyin";
+                                    color: #a1a1aa;
+                                    font-size: 11.5px;
+                                }
+                            }
+
+                            VeilPillButton {
+                                height: 24px;
+                                label: "config.toml Aç";
+                                card-bg: root.surface-card-bg;
+                                border-col: root.surface-border;
+                                clicked => { root.open-config(); }
+
+                                ExternalLinkIcon {
+                                    width: 11px;
+                                    height: 11px;
+                                    y: (parent.height - self.height) / 2;
+                                    icon-color: #a1a1aa;
+                                }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 8px;
+
+                            SettingsLineEdit {
+                                horizontal-stretch: 1;
+                                card-bg: root.surface-card-bg;
+                                border-col: root.surface-border;
+                                placeholder-text: "örn. javaw.exe";
+                                text <=> root.new-game-input;
+                                accepted(val) => {
+                                    root.add-game-process(val);
+                                    root.new-game-input = "";
+                                }
+                            }
+
+                            VeilPillButton {
+                                label: "Ekle";
+                                primary: true;
+                                card-bg: root.surface-card-bg;
+                                border-col: root.surface-border;
+                                clicked => {
+                                    root.add-game-process(root.new-game-input);
+                                    root.new-game-input = "";
+                                }
+                            }
+                        }
+
+                        if root.game-processes.length == 0: Text {
+                            text: "Henüz özel oyun eklenmedi";
+                            color: #a1a1aa;
+                            font-size: 11px;
+                        }
+
+                        if root.game-processes.length > 0: Flickable {
+                            height: 28px;
+                            content-width: game-chips.preferred-width;
+
+                            game-chips := HorizontalLayout {
+                                height: 28px;
+                                spacing: 6px;
+
+                                for exe in root.game-processes: Rectangle {
+                                    height: 24px;
+                                    y: 2px;
+                                    border-radius: 12px;
+                                    background: chip-ta.has-hover ? #ef444428 : root.surface-card-bg;
+                                    border-width: 1px;
+                                    border-color: chip-ta.has-hover ? #ef444466 : root.surface-border;
+                                    animate background, border-color { duration: 150ms; easing: ease-out; }
+
+                                    HorizontalLayout {
+                                        padding-left: 10px;
+                                        padding-right: 8px;
+                                        spacing: 6px;
+                                        alignment: center;
+
+                                        Text {
+                                            text: exe;
+                                            color: #f4f4f5;
+                                            font-family: Theme.font-mono;
+                                            font-size: 10.5px;
+                                            vertical-alignment: center;
+                                        }
+
+                                        Text {
+                                            text: "×";
+                                            color: chip-ta.has-hover ? #fca5a5 : #a1a1aa;
+                                            font-size: 12px;
+                                            font-weight: 600;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+
+                                    chip-ta := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => { root.remove-game-process(exe); }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            DarkScrollTrack {
+                x: parent.width - 7px;
+                y: 0px;
+                height: parent.height;
+                content-height: gamestrip-flick.content-height;
+                viewport-height: gamestrip-flick.height;
+                content-y: gamestrip-flick.content-y;
+            }
+        }
+    }
+}

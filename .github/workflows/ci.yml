@@ -1,0 +1,45 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check-lint-test:
+    name: Build, Clippy & Test (Windows)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Check workspace
+        run: cargo check --workspace
+
+      - name: Clippy lints (deny warnings)
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Run workspace unit tests
+        run: cargo test --workspace
+
+      - name: Verify veil-core has zero Windows dependencies
+        shell: pwsh
+        run: |
+          $tree = cargo tree -p veil-core | Out-String
+          Write-Host $tree
+          if ($tree -match '\bwindows\b|windows-sys|windows-core|windows-targets') {
+            Write-Error "Architecture violation: veil-core must have zero Windows dependencies."
+            exit 1
+          }

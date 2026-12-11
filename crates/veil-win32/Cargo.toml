@@ -1,0 +1,20 @@
+[package]
+name = "veil-win32"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+veil-core = { path = "../veil-core" }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["rt", "sync", "time"] }
+tracing = { workspace = true }
+windows = { workspace = true }
+
+[dev-dependencies]
+veil-deck = { path = "../veil-deck" }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "signal", "sync"] }
+tracing-subscriber = { workspace = true }

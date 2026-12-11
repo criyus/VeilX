@@ -1,0 +1,315 @@
+use std::path::PathBuf;
+
+use veil_core::{ClipboardItem, ShelfItem, WeatherLocationCandidate};
+use thiserror::Error;
+use tray_icon::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
+use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
+
+pub const ID_TOGGLE_VISIBILITY: &str = "tray.toggle_visibility";
+pub const ID_TOGGLE_GAME_STRIP: &str = "tray.toggle_game_strip";
+pub const ID_TOGGLE_MIC: &str = "tray.toggle_mic";
+pub const ID_TOGGLE_DECK: &str = "tray.toggle_deck";
+pub const ID_OPEN_SETTINGS: &str = "tray.open_settings";
+pub const ID_AUTOSTART: &str = "tray.autostart";
+pub const ID_OPEN_CONFIG: &str = "tray.open_config";
+pub const ID_QUIT: &str = "tray.quit";
+
+const ICON_SIZE: u32 = 32;
+const VEILX_ICO_BYTES: &[u8] = include_bytes!("../assets/veilx.ico");
+
+/// Individual telemetry fields toggleable live in `GameStrip`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GameStripMetricKind {
+    Fps,
+    Cpu,
+    Gpu,
+    Ram,
+    Network,
+    Clock,
+}
+
+/// Messages sent from menu callbacks, external Settings window, or background FSM events to the STA UI handler.
+#[derive(Debug, Clone)]
+pub enum TrayUiMessage {
+    MenuClicked(String),
+    DeckRunningChanged(bool),
+    SyncAnimations,
+    SyncMonitors,
+    AlbumAccentChanged([u8; 3]),
+    OpenSettings,
+    CloseSettings,
+    DropSettings(u64),
+    SettingsToggleAutostart,
+    SettingsToggleHideFullscreen,
+    SettingsToggleGameStrip,
+    SettingsSelectMonitor(String),
+    SettingsSelectMicHotkey(String),
+    SettingsSetTopMarginPx(i32),
+    SettingsSetCornerStyle(i32),
+    SettingsSetSurface(i32),
+    SettingsSetAccentMode(i32),
+    SettingsSetCustomAccentHsv {
+        h: i32,
+        s: i32,
+        v: i32,
+        alpha_pct: i32,
+    },
+    SettingsSetIdleDisplay(i32),
+    SettingsSetIdleFont(i32),
+    SettingsSearchWeatherLocations(String),
+    WeatherLocationsFound {
+        generation: u64,
+        results: Vec<WeatherLocationCandidate>,
+    },
+    SettingsSelectWeatherLocation(i32),
+    SettingsToggleMetric(GameStripMetricKind),
+    SettingsAddGameProcess(String),
+    SettingsRemoveGameProcess(String),
+    SettingsOpenConfig,
+    ClipboardItemsUpdated(Vec<ClipboardItem>),
+    ClipboardSetFilter(i32),
+    ShelfItemsUpdated(Vec<ShelfItem>),
+    TogglePhoneShare,
+    ClosePhoneShare,
+    DropPhoneShare(u64),
+    LauncherSlotClicked(usize),
+    LauncherSlotPicked {
+        slot: usize,
+        path: PathBuf,
+    },
+    LauncherSlotRemove(usize),
+    LauncherScreenshot,
+    LauncherSnip,
+    LauncherRecord,
+}
+
+/// Errors emitted while constructing the embedded system tray icon and menu.
+#[derive(Debug, Error)]
+pub enum TrayError {
+    #[error("failed to create RGBA tray icon: {0}")]
+    Icon(#[from] tray_icon::BadIcon),
+
+    #[error("failed to build tray context menu: {0}")]
+    Menu(#[from] tray_icon::menu::Error),
+
+    #[error("failed to register system tray icon: {0}")]
+    Build(#[from] tray_icon::Error),
+}
+
+/// Windows system tray icon and right-click context menu owned strictly by the STA UI thread.
+pub struct SystemTray {
+    _tray_icon: TrayIcon,
+    mic_item: MenuItem,
+    deck_item: MenuItem,
+    autostart_item: CheckMenuItem,
+    deck_running: bool,
+}
+
+/// Formats the dynamic system tray label for toggling microphone mute.
+pub fn format_mic_menu_label(active_hotkey: Option<&str>) -> String {
+    match active_hotkey {
+        Some(label) if !label.trim().is_empty() => {
+            format!("Mikrofonu Sustur / Aç ({label})")
+        }
+        _ => "Mikrofonu Sustur / Aç".to_owned(),
+    }
+}
+
+impl SystemTray {
+    /// Builds the VeilX tray icon from the embedded `veilx.ico` asset (falling back to the
+    /// procedural 32x32 RGBA pill icon if decoding fails) and attaches the right-click menu.
+    pub fn new(autostart_checked: bool, active_mic_hotkey: Option<&str>) -> Result<Self, TrayError> {
+        let icon = Icon::from_rgba(load_tray_icon_rgba(), ICON_SIZE, ICON_SIZE)?;
+
+        let toggle_item =
+            MenuItem::with_id(ID_TOGGLE_VISIBILITY, "Göster / Gizle", true, None);
+        let game_strip_item =
+            MenuItem::with_id(ID_TOGGLE_GAME_STRIP, "Game Strip Önizleme", true, None);
+        let mic_label = format_mic_menu_label(active_mic_hotkey);
+        let mic_item = MenuItem::with_id(ID_TOGGLE_MIC, mic_label, true, None);
+        let deck_item = MenuItem::with_id(ID_TOGGLE_DECK, "PC Deck Başlat", true, None);
+        let sep_top = PredefinedMenuItem::separator();
+        let settings_item = MenuItem::with_id(ID_OPEN_SETTINGS, "Ayarlar...", true, None);
+        let autostart_item = CheckMenuItem::with_id(
+            ID_AUTOSTART,
+            "Windows ile Başlat",
+            true,
+            autostart_checked,
+            None,
+        );
+        let open_config_item =
+            MenuItem::with_id(ID_OPEN_CONFIG, "Ayar Klasörünü Aç", true, None);
+        let sep_bottom = PredefinedMenuItem::separator();
+        let quit_item = MenuItem::with_id(ID_QUIT, "Çıkış", true, None);
+
+        let menu = Menu::new();
+        menu.append(&toggle_item)?;
+        menu.append(&game_strip_item)?;
+        menu.append(&mic_item)?;
+        menu.append(&deck_item)?;
+        menu.append(&sep_top)?;
+        menu.append(&settings_item)?;
+        menu.append(&autostart_item)?;
+        menu.append(&open_config_item)?;
+        menu.append(&sep_bottom)?;
+        menu.append(&quit_item)?;
+
+        let tray_icon = TrayIconBuilder::new()
+            .with_tooltip("VeilX")
+            .with_icon(icon)
+            .with_menu(Box::new(menu))
+            .with_menu_on_left_click(false)
+            .build()?;
+
+        Ok(Self {
+            _tray_icon: tray_icon,
+            mic_item,
+            deck_item,
+            autostart_item,
+            deck_running: false,
+        })
+    }
+
+    /// Updates the dynamic microphone hotkey label shown in the tray context menu.
+    pub fn set_mic_hotkey_label(&mut self, active_hotkey: Option<&str>) {
+        self.mic_item.set_text(format_mic_menu_label(active_hotkey));
+    }
+
+    /// Updates the cached PC Deck state and synchronizes the tray menu item label.
+    pub fn set_deck_running(&mut self, running: bool) {
+        self.deck_running = running;
+        self.deck_item.set_text(if running {
+            "PC Deck Durdur"
+        } else {
+            "PC Deck Başlat"
+        });
+    }
+
+    /// Returns whether PC Deck is currently known to be running.
+    pub const fn is_deck_running(&self) -> bool {
+        self.deck_running
+    }
+
+    /// Reads the current checked state of the "Windows ile Başlat" menu item.
+    pub fn is_autostart_checked(&self) -> bool {
+        self.autostart_item.is_checked()
+    }
+
+    /// Sets the checked state of the "Windows ile Başlat" menu item.
+    pub fn set_autostart_checked(&self, checked: bool) {
+        self.autostart_item.set_checked(checked);
+    }
+}
+
+/// Decodes the embedded `assets/veilx.ico` into a crisp 32x32 RGBA buffer for the system tray,
+/// falling back cleanly to [`build_tray_icon_rgba`] if decoding fails.
+pub fn load_tray_icon_rgba() -> Vec<u8> {
+    if let Ok(decoded) = image::load_from_memory_with_format(VEILX_ICO_BYTES, image::ImageFormat::Ico)
+    {
+        let resized = if decoded.width() == ICON_SIZE && decoded.height() == ICON_SIZE {
+            decoded.into_rgba8()
+        } else {
+            decoded
+                .resize_exact(ICON_SIZE, ICON_SIZE, image::imageops::FilterType::Lanczos3)
+                .into_rgba8()
+        };
+        let raw = resized.into_raw();
+        if raw.len() == (ICON_SIZE as usize) * (ICON_SIZE as usize) * 4 {
+            return raw;
+        }
+    }
+    build_tray_icon_rgba()
+}
+
+/// Generates an embedded 32x32 RGBA pixel buffer representing a minimalist obsidian
+/// fallback tray icon if `veilx.ico` decoding is unavailable.
+pub fn build_tray_icon_rgba() -> Vec<u8> {
+    let size = ICON_SIZE as usize;
+    let mut buf = vec![0u8; size * size * 4];
+
+    // Centered pill bounds: x in [2..30), y in [9..23) -> 28x14 pill with radius 7.
+    let min_x = 2.0_f32;
+    let max_x = 30.0_f32;
+    let min_y = 9.0_f32;
+    let max_y = 23.0_f32;
+    let radius = 7.0_f32;
+
+    for y in 0..size {
+        for x in 0..size {
+            let px = x as f32 + 0.5;
+            let py = y as f32 + 0.5;
+
+            let inner_l = min_x + radius;
+            let inner_r = max_x - radius;
+            let inner_t = min_y + radius;
+            let inner_b = max_y - radius;
+
+            let clamped_x = px.clamp(inner_l, inner_r);
+            let clamped_y = py.clamp(inner_t, inner_b);
+            let dist = ((px - clamped_x).powi(2) + (py - clamped_y).powi(2)).sqrt() - radius;
+
+            let idx = (y * size + x) * 4;
+            if dist <= 0.6 {
+                // Smooth anti-aliased edge
+                let coverage = (0.6 - dist).clamp(0.0, 1.0);
+                // Crisp #FFFFFFB8 rim within outer ~1.5px of pill border
+                if dist > -1.3 {
+                    let alpha = (coverage * 210.0).round() as u8;
+                    buf[idx] = 240;
+                    buf[idx + 1] = 240;
+                    buf[idx + 2] = 245;
+                    buf[idx + 3] = alpha;
+                } else {
+                    // Subtle green accent dot on the right half of the pill
+                    let dot_dx = px - 22.5;
+                    let dot_dy = py - 16.0;
+                    let dot_dist = (dot_dx * dot_dx + dot_dy * dot_dy).sqrt();
+                    if dot_dist <= 2.3 {
+                        buf[idx] = 48;
+                        buf[idx + 1] = 209;
+                        buf[idx + 2] = 88;
+                        buf[idx + 3] = 255;
+                    } else {
+                        buf[idx] = 10;
+                        buf[idx + 1] = 10;
+                        buf[idx + 2] = 14;
+                        buf[idx + 3] = 245;
+                    }
+                }
+            }
+        }
+    }
+
+    buf
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn embedded_tray_icon_rgba_builds_valid_32x32_icon() {
+        let rgba = build_tray_icon_rgba();
+        assert_eq!(rgba.len(), 32 * 32 * 4);
+        // Top-left corner pixel must remain fully transparent.
+        assert_eq!(rgba[3], 0);
+        // Center pixel inside pill interior must be opaque dark obsidian.
+        let center_idx = (16 * 32 + 12) * 4;
+        assert!(rgba[center_idx + 3] > 200);
+        assert!(Icon::from_rgba(rgba, ICON_SIZE, ICON_SIZE).is_ok());
+
+        let ico_rgba = load_tray_icon_rgba();
+        assert_eq!(ico_rgba.len(), 32 * 32 * 4);
+        assert!(Icon::from_rgba(ico_rgba, ICON_SIZE, ICON_SIZE).is_ok());
+    }
+
+    #[test]
+    fn formats_mic_menu_label_with_and_without_hotkey() {
+        assert_eq!(
+            format_mic_menu_label(Some("Alt+Shift+M")),
+            "Mikrofonu Sustur / Aç (Alt+Shift+M)"
+        );
+        assert_eq!(format_mic_menu_label(None), "Mikrofonu Sustur / Aç");
+        assert_eq!(format_mic_menu_label(Some("   ")), "Mikrofonu Sustur / Aç");
+    }
+}

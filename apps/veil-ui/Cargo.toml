@@ -1,0 +1,46 @@
+[package]
+name = "veil-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "VeilX"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+chrono = { workspace = true }
+directories = { workspace = true }
+i-slint-backend-winit = { workspace = true }
+image = { workspace = true, features = ["ico", "jpeg", "webp", "bmp", "gif"] }
+veil-audio = { path = "../../crates/veil-audio" }
+veil-clipboard = { path = "../../crates/veil-clipboard" }
+veil-core = { path = "../../crates/veil-core" }
+veil-deck = { path = "../../crates/veil-deck" }
+veil-shelf = { path = "../../crates/veil-shelf" }
+veil-smtc = { path = "../../crates/veil-smtc" }
+veil-stats = { path = "../../crates/veil-stats" }
+veil-win32 = { path = "../../crates/veil-win32" }
+qrcode = { workspace = true }
+raw-window-handle = { workspace = true }
+slint = { workspace = true, default-features = false, features = [
+    "std",
+    "backend-winit",
+    "renderer-skia",
+    "compat-1-2",
+    "raw-window-handle-06",
+    "unstable-winit-030",
+] }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "signal", "sync", "time"] }
+tracing = { workspace = true }
+tracing-appender = { workspace = true }
+tracing-subscriber = { workspace = true }
+tray-icon = { workspace = true }
+
+[build-dependencies]
+slint-build = { workspace = true }
+winresource = "0.1"

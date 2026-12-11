@@ -1,0 +1,132 @@
+// VeilX — Shelf & Clipboard File Icons (scales cleanly at 68x68px and 46x46px)
+// Uses multi-tone SVG assets (without colorize) for Folder, Audio, and Video,
+// real thumbnails for Image, and crisp geometric cards for Pdf/Archive/Document/Code/Other.
+
+export component ShelfFileIcon inherits Rectangle {
+    // 0 = Image, 1 = Video, 2 = Audio, 3 = Pdf, 4 = Archive, 5 = Document, 6 = Code, 7 = Other, 8 = Folder
+    in property <int> file-kind: 7;
+    in property <string> ext-badge: "FILE";
+    in property <image> thumb;
+    in property <bool> has-thumb: false;
+
+    property <float> scale: root.width / 68px;
+
+    width: 68px;
+    height: 68px;
+    background: transparent;
+
+    // 1. IMAGE WITH REAL THUMBNAIL (Clean rounded transparent container with cover crop)
+    if root.file-kind == 0 && root.has-thumb: Rectangle {
+        x: 4px * root.scale;
+        y: 4px * root.scale;
+        width: 60px * root.scale;
+        height: 60px * root.scale;
+        border-radius: 9px * root.scale;
+        background: transparent;
+        clip: true;
+
+        Image {
+            width: 100%;
+            height: 100%;
+            source: root.thumb;
+            image-fit: cover;
+        }
+    }
+
+    // 2. VIDEO (Custom multi-tone SVG, no colorize)
+    if root.file-kind == 1: Image {
+        x: 2px * root.scale;
+        y: 6px * root.scale;
+        width: 64px * root.scale;
+        height: 56px * root.scale;
+        source: @image-url("../assets/icons/video.svg");
+        image-fit: contain;
+    }
+
+    // 3. AUDIO (Custom multi-tone vinyl SVG, no colorize)
+    if root.file-kind == 2: Image {
+        x: 4px * root.scale;
+        y: 4px * root.scale;
+        width: 60px * root.scale;
+        height: 60px * root.scale;
+        source: @image-url("../assets/icons/plak.svg");
+        image-fit: contain;
+    }
+
+    // 4. FOLDER (Custom multi-tone amber folder SVG, no colorize)
+    if root.file-kind == 8: Image {
+        x: 3px * root.scale;
+        y: 3px * root.scale;
+        width: 62px * root.scale;
+        height: 62px * root.scale;
+        source: @image-url("../assets/icons/folder.svg");
+        image-fit: contain;
+    }
+
+    // 5. DOCUMENT / PDF / ARCHIVE / CODE / OTHER (and Image fallback when unreadable/oversized)
+    if (root.file-kind >= 3 && root.file-kind <= 7) || (root.file-kind == 0 && !root.has-thumb): Rectangle {
+        x: 8px * root.scale;
+        y: 3px * root.scale;
+        width: 52px * root.scale;
+        height: 62px * root.scale;
+        border-radius: 7px * root.scale;
+        background: root.file-kind == 3 ? #fad4d4
+                  : root.file-kind == 4 ? #f5e6c8
+                  : root.file-kind == 5 ? #dbeafe
+                  : root.file-kind == 6 ? #e9d5ff
+                  : root.file-kind == 0 ? #d1fae5
+                  : #e4e4e7;
+
+        // 3 subtle horizontal text lines
+        Rectangle {
+            x: 9px * root.scale;
+            y: 11px * root.scale;
+            width: 28px * root.scale;
+            height: 3px * root.scale;
+            border-radius: 1.5px * root.scale;
+            background: #00000024;
+        }
+        Rectangle {
+            x: 9px * root.scale;
+            y: 18px * root.scale;
+            width: 34px * root.scale;
+            height: 3px * root.scale;
+            border-radius: 1.5px * root.scale;
+            background: #00000024;
+        }
+        Rectangle {
+            x: 9px * root.scale;
+            y: 25px * root.scale;
+            width: 22px * root.scale;
+            height: 3px * root.scale;
+            border-radius: 1.5px * root.scale;
+            background: #00000024;
+        }
+
+        // Bold extension badge pill
+        Rectangle {
+            x: 5px * root.scale;
+            y: 37px * root.scale;
+            width: 42px * root.scale;
+            height: 18px * root.scale;
+            border-radius: 4px * root.scale;
+            background: root.file-kind == 3 ? #dc2626
+                      : root.file-kind == 4 ? #d97706
+                      : root.file-kind == 5 ? #2563eb
+                      : root.file-kind == 6 ? #7c3aed
+                      : root.file-kind == 0 ? #059669
+                      : #52525b;
+
+            Text {
+                width: 100%;
+                height: 100%;
+                text: root.ext-badge;
+                color: #ffffff;
+                font-size: max(7.5px, 10px * root.scale);
+                font-weight: 700;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+    }
+}

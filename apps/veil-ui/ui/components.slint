@@ -1,0 +1,233 @@
+// VeilX — Central Skia-Crisp UI Component Library
+import { ChevronLeftIcon, ChevronRightIcon } from "icons.slint";
+
+export component VeilIconButton inherits Rectangle {
+    in property <length> corner-radius: self.width / 2;
+    in property <color> bg: transparent;
+    in property <color> hover-bg: #ffffff18;
+    in property <color> pressed-bg: #ffffff28;
+    in property <color> border-col: transparent;
+    in property <length> border-w: 0px;
+    in property <bool> frameless-fade: false;
+    out property <bool> hovered: ta.has-hover;
+    out property <bool> pressed: ta.pressed;
+    callback clicked();
+
+    border-radius: root.corner-radius;
+    border-width: root.border-w;
+    border-color: root.border-col;
+    background: root.frameless-fade
+        ? transparent
+        : (ta.pressed ? root.pressed-bg : (ta.has-hover ? root.hover-bg : root.bg));
+    opacity: root.frameless-fade
+        ? (ta.pressed ? 0.55 : (ta.has-hover ? 1.0 : 0.86))
+        : 1.0;
+
+    animate background { duration: 140ms; easing: ease-out; }
+    animate opacity { duration: 140ms; easing: ease-out; }
+
+    HorizontalLayout {
+        width: 100%;
+        height: 100%;
+        alignment: center;
+
+        VerticalLayout {
+            alignment: center;
+            @children
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component VeilPillButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> primary: false;
+    in property <color> card-bg: #0e0e11;
+    in property <color> border-col: #ffffff12;
+    in property <length> font-sz: 11.5px;
+    in property <length> pad-h: 12px;
+    in property <length> content-spacing: 6px;
+    out property <bool> hovered: btn-ta.has-hover;
+    out property <bool> pressed: btn-ta.pressed;
+    callback clicked();
+
+    height: 28px;
+    border-radius: self.height / 2;
+    background: root.primary
+        ? (btn-ta.pressed ? #d4d4d8 : (btn-ta.has-hover ? #ffffff : #eaeaea))
+        : (btn-ta.pressed ? #ffffff22 : (btn-ta.has-hover ? #ffffff14 : root.card-bg));
+    border-width: 1px;
+    border-color: root.primary ? #eaeaea : root.border-col;
+    animate background, border-color { duration: 140ms; easing: ease-out; }
+
+    HorizontalLayout {
+        padding-left: root.pad-h;
+        padding-right: root.pad-h;
+        spacing: root.content-spacing;
+        alignment: center;
+
+        @children
+
+        Text {
+            text: root.label;
+            color: root.primary ? #09090b : #f4f4f5;
+            font-size: root.font-sz;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+    }
+
+    btn-ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component VeilToggle inherits Rectangle {
+    in property <bool> checked: false;
+    in property <color> active-bg: #ffffff;
+    in property <color> active-knob: #09090b;
+    callback toggled();
+
+    width: 36px;
+    height: 20px;
+    border-radius: 10px;
+    background: root.checked ? root.active-bg : #ffffff24;
+    animate background { duration: 160ms; easing: ease-out; }
+
+    Rectangle {
+        width: 14px;
+        height: 14px;
+        border-radius: 7px;
+        x: root.checked ? 19px : 3px;
+        y: 3px;
+        background: root.checked ? root.active-knob : #f4f4f5;
+        animate x { duration: 160ms; easing: ease-out; }
+    }
+
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.toggled(); }
+    }
+}
+
+export component VeilSlider inherits Rectangle {
+    in property <int> minimum: 0;
+    in property <int> maximum: 100;
+    in-out property <int> value: 0;
+    in property <color> accent: #ffffff;
+    in property <brush> rail-brush: #ffffff24;
+    in property <bool> rainbow-rail: false;
+    callback changed(int);
+
+    height: 22px;
+    background: transparent;
+
+    property <float> ratio: root.maximum > root.minimum
+        ? clamp((root.value - root.minimum) / (root.maximum - root.minimum), 0.0, 1.0)
+        : 0.0;
+
+    pure function calc-value(mx: length) -> int {
+        root.width > 14px && root.maximum > root.minimum
+            ? clamp(
+                root.minimum + round(
+                    clamp((mx - 7px) / (root.width - 14px), 0.0, 1.0) * (root.maximum - root.minimum)
+                ),
+                root.minimum,
+                root.maximum
+            )
+            : root.minimum
+    }
+
+    // Track rail
+    Rectangle {
+        x: 7px;
+        y: (parent.height - self.height) / 2;
+        width: max(0px, parent.width - 14px);
+        height: 5px;
+        border-radius: 2.5px;
+        background: root.rainbow-rail
+            ? @linear-gradient(90deg, #ff0000 0%, #ffff00 17%, #00ff00 33%, #00ffff 50%, #0000ff 67%, #ff00ff 83%, #ff0000 100%)
+            : root.rail-brush;
+
+        if !root.rainbow-rail: Rectangle {
+            x: 0px;
+            y: 0px;
+            width: parent.width * root.ratio;
+            height: parent.height;
+            border-radius: 2.5px;
+            background: root.accent;
+        }
+    }
+
+    // Thumb knob
+    Rectangle {
+        x: 7px + max(0px, parent.width - 14px) * root.ratio - 6.5px;
+        y: (parent.height - self.height) / 2;
+        width: 13px;
+        height: 13px;
+        border-radius: 6.5px;
+        background: #ffffff;
+        border-width: 1.5px;
+        border-color: #09090b;
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+
+        pointer-event(ev) => {
+            if ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left {
+                if root.calc-value(self.mouse-x) != root.value {
+                    root.value = root.calc-value(self.mouse-x);
+                    root.changed(root.value);
+                }
+            }
+        }
+        moved => {
+            if self.pressed {
+                if root.calc-value(self.mouse-x) != root.value {
+                    root.value = root.calc-value(self.mouse-x);
+                    root.changed(root.value);
+                }
+            }
+        }
+    }
+}
+
+export component VeilScrollArrow inherits VeilIconButton {
+    in property <bool> is-left: false;
+
+    width: 24px;
+    height: 24px;
+    corner-radius: 12px;
+    bg: #18181cee;
+    hover-bg: #222228;
+    pressed-bg: #2a2a30;
+    border-w: 1px;
+    border-col: #ffffff2c;
+
+    if root.is-left: ChevronLeftIcon {
+        width: 13px;
+        height: 13px;
+        icon-color: #ffffff;
+    }
+
+    if !root.is-left: ChevronRightIcon {
+        width: 13px;
+        height: 13px;
+        icon-color: #ffffff;
+    }
+}
+
+export component VeilDivider inherits Rectangle {
+    in property <color> divider-color: #ffffff12;
+    in property <bool> vertical: false;
+
+    height: root.vertical ? 14px : 1px;
+    background: root.divider-color;
+    animate background { duration: 180ms; easing: ease-out; }
+}
