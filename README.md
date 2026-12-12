@@ -14,7 +14,7 @@
 </p>
 
 <p>
-  <a href="https://github.com/criyus/VeilX/releases/tag/v0.2.0">
+  <a href="https://github.com/criyus/VeilX/releases/tag/v0.2.1">
     <img src="https://img.shields.io/github/v/release/criyus/VeilX?style=for-the-badge&color=111216&labelColor=18181B&label=Release" alt="GitHub Release" />
   </a>
   <a href="https://github.com/criyus/VeilX/actions/workflows/ci.yml">
@@ -55,13 +55,13 @@
 
 ## Kurulum
 
-1. [GitHub Releases](https://github.com/criyus/VeilX/releases/tag/v0.2.0) sayfasından **`VeilX-Setup-0.2.0.exe`** (ve isteğe bağlı **`SHA256SUMS.txt`**) dosyasını indirin.
+1. [GitHub Releases](https://github.com/criyus/VeilX/releases/tag/v0.2.1) sayfasından **`VeilX-Setup-0.2.1.exe`** (ve isteğe bağlı **`SHA256SUMS.txt`**) dosyasını indirin.
 2. Kurulum yönetici izni (UAC) gerektirmez ve kullanıcı dizinine (`%LOCALAPPDATA%\Programs\VeilX`) kurulur.
 
 İndirilen kurulum dosyasının bütünlüğünü PowerShell ile doğrulamak için:
 
 ```powershell
-Get-FileHash .\VeilX-Setup-0.2.0.exe -Algorithm SHA256
+Get-FileHash .\VeilX-Setup-0.2.1.exe -Algorithm SHA256
 ```
 
 Çıktıdaki SHA-256 özeti `SHA256SUMS.txt` içeriğiyle birebir eşleşmelidir.
@@ -108,6 +108,6 @@ cargo tree -p veil-core
 # Optimize edilmiş tekil ikili (target\release\VeilX.exe)
 cargo build --release -p veil-ui
 
-# İsteğe bağlı: Inno Setup kurulum paketi (Output\VeilX-Setup-0.2.0.exe)
-& "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" /DMyAppVersion=0.2.0 installer\VeilX.iss
+# İsteğe bağlı: Inno Setup kurulum paketi (Output\VeilX-Setup-0.2.1.exe)
+& "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" /DMyAppVersion=0.2.1 installer\VeilX.iss
 ```

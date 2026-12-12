@@ -1,29 +1,27 @@
-# VeilX v0.2.0
+# VeilX v0.2.1
 
-Windows 10/11 (x64) için Rust, Slint (`renderer-skia`) ve yerel Win32/Direct3D 11 API'leri ile geliştirilmiş modüler masaüstü overlay aracı.
+Windows 10/11 (x64) için Rust, Slint (`renderer-skia`) ve yerel Win32/Direct3D 11 API'leri ile geliştirilmiş modüler masaüstü overlay aracı — **v0.2.1 yama sürümü**.
 
 ---
 
-## Öne Çıkanlar (`v0.2.0`)
+## Bu Sürümdeki Düzeltmeler (`v0.2.1`)
 
-- **GPU Liquid Glass & Canlı Cam Saydamlığı:** Direct3D 11 + DXGI Desktop Duplication + 3 geçişli HLSL optik kırılma shader'ı (13-tap ayrılabilir Gaussian bulanıklık + dış kenar mercek kırılması), `Ada` ve `Çentik` SDF geometrisi uyumu, Ayarlar → Görünüm altında canlı `%0–%100` saydamlık kaydırıcısı ve `Liquid` seçiliyken otomatik **Monokrom** vurgu kilidi.
-- **Sıfır Boşta Yük Optimizasyonu:** DXGI Dirty-Rect / Move-Rect kesişim filtresi ve DWM öz-besleme bastırması sayesinde `Liquid` açıkken dahi masaüstü sabit olduğunda boşta `%0` CPU / `%0` GPU tüketimi; tam ekran oyunlarda (`GameStrip`) otomatik GPU yakalama duraklatma; başka bir yüzeye geçildiğinde D3D11 cihazı, swapchain ve dokuların tam VRAM/RAM iadesi.
-- **Hibrit GPU & Kurulum İyileştirmeleri:** Kurulum sırasında dahili iGPU (Güç Tasarrufu — `GpuPreference=1`) varsayılan tercihi, aktif monitörü süren fiziksel DXGI adaptörünün otomatik seçimi ve `DXGI_ERROR_DEVICE_REMOVED` / sürücü sıfırlaması durumlarında üstel geri çekilmeli otomatik toparlanma.
-- **Görsel Yenileme:** Yumuşak kavisli yeni VeilX ikonu/logosu, `Cargo.toml` üzerinden dinamik sürümleme ve yenilenmiş `README.md`.
+- **Hibrit GPU & Harici Monitör `Liquid` Düzeltmesi:** Hibrit laptoplarda (iGPU + dGPU'ya bağlı harici monitör) harici ekranda DXGI `DuplicateOutput` (`Liquid Glass`) yakalamasını engelleyen kurulum zamanı `GpuPreference=1` (iGPU zorlama) kayıt defteri kaydı kaldırıldı. VeilX artık her monitörde o ekranı fiziksel olarak süren DXGI adaptörünü Windows engeli olmadan doğrudan seçer.
+- **Bağımlılık Güvenlik Yamaları (`cargo-audit`):** Dolaylı bağımlılıklarda tespit edilen 3 güvenlik açığı (`serde_json` `1.0.154` → `1.0.157`; `RUSTSEC-2026-0649`, `RUSTSEC-2026-0650`, `RUSTSEC-2026-0659`) kapatıldı.
 
 ---
 
 ## Kurulum & Doğrulama
 
-1. Aşağıdaki **Assets** bölümünden `VeilX-Setup-0.2.0.exe` kurulum paketini (ve isteğe bağlı olarak `SHA256SUMS.txt` dosyasını) indirin.
+1. Aşağıdaki **Assets** bölümünden `VeilX-Setup-0.2.1.exe` kurulum paketini (ve isteğe bağlı olarak `SHA256SUMS.txt` dosyasını) indirin.
 2. Kurulum dosyasının bütünlüğünü PowerShell üzerinden doğrulayın:
 
 ```powershell
-Get-FileHash .\VeilX-Setup-0.2.0.exe -Algorithm SHA256
+Get-FileHash .\VeilX-Setup-0.2.1.exe -Algorithm SHA256
 Get-Content .\SHA256SUMS.txt
 ```
 
-3. `VeilX-Setup-0.2.0.exe` dosyasını çalıştırarak yönetici izni gerektirmeden kullanıcı dizinine (`%LOCALAPPDATA%\Programs\VeilX`) kurun.
+3. `VeilX-Setup-0.2.1.exe` dosyasını çalıştırarak yönetici izni gerektirmeden kullanıcı dizinine (`%LOCALAPPDATA%\Programs\VeilX`) kurun.
 
 ---
 
