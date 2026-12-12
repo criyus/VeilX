@@ -28,9 +28,9 @@ pub use config::{
     BorderStyle, CornerStyle, GameStripMetricsConfig, HotkeyModifiers, HotkeySpec, IdleDisplayMode,
     IdleFontStyle, LauncherApp, SurfacePalette, SurfaceTheme, WeatherKind,
     WeatherLocationCandidate, WeatherSnapshot, DEFAULT_ACCENT_ALPHA, DEFAULT_BG_OPACITY,
-    DEFAULT_CUSTOM_ACCENT_HEX, DEFAULT_MIC_MUTE_HOTKEY, DEFAULT_TOP_MARGIN_PX,
-    DEFAULT_WEATHER_CITY, LAUNCHER_SLOT_COUNT, MAX_ACCENT_ALPHA, MAX_BG_OPACITY,
-    MAX_TOP_MARGIN_PX, MIN_ACCENT_ALPHA, MIN_BG_OPACITY,
+    DEFAULT_CUSTOM_ACCENT_HEX, DEFAULT_LIQUID_TRANSPARENCY, DEFAULT_MIC_MUTE_HOTKEY,
+    DEFAULT_TOP_MARGIN_PX, DEFAULT_WEATHER_CITY, LAUNCHER_SLOT_COUNT, MAX_ACCENT_ALPHA,
+    MAX_BG_OPACITY, MAX_LIQUID_TRANSPARENCY, MAX_TOP_MARGIN_PX, MIN_ACCENT_ALPHA, MIN_BG_OPACITY,
 };
 pub use deck::{DeckInputEvent, DeckSessionInfo, InputInjector, MediaKeyKind, MouseButton};
 pub use error::CoreError;

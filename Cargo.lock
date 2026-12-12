@@ -1888,7 +1888,6 @@ version = "1.19.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0c37b8172486f2c8afc5c98305b66a8b4ac3612bcec2343db556497ae3652727"
 dependencies = [
- "bytemuck",
  "calloop 0.14.5",
  "cfg_aliases",
  "drm",
@@ -1898,7 +1897,6 @@ dependencies = [
  "i-slint-common",
  "i-slint-core",
  "i-slint-renderer-skia",
- "i-slint-renderer-software",
  "input",
  "libseat",
  "libudev-sys",
@@ -1935,7 +1933,6 @@ dependencies = [
  "i-slint-common",
  "i-slint-core",
  "i-slint-renderer-skia",
- "i-slint-renderer-software",
  "vtable",
 ]
 
@@ -1947,7 +1944,6 @@ checksum = "ecb1104c0220c068772ff60912a3dac80b95e1d491d801836256c870245a2162"
 dependencies = [
  "arboard",
  "block2 0.6.2",
- "bytemuck",
  "cfg_aliases",
  "futures",
  "glutin",
@@ -1956,8 +1952,6 @@ dependencies = [
  "i-slint-core",
  "i-slint-core-macros",
  "i-slint-renderer-skia",
- "i-slint-renderer-software",
- "imgref",
  "itertools",
  "lyon_path",
  "muda",
@@ -1968,7 +1962,6 @@ dependencies = [
  "objc2-ui-kit 0.3.2",
  "pin-weak",
  "raw-window-handle",
- "rgb",
  "scoped-tls-hkt",
  "scopeguard",
  "smithay-clipboard",
@@ -2416,12 +2409,6 @@ name = "imagesize"
 version = "0.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "65b27460c2c92b037f3f94c538ed9a3342f3fdf923606781629ccb35f82d042a"
-
-[[package]]
-name = "imgref"
-version = "1.12.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6e44b0a4eaa4c82f441d50a963f2d5f05a787240aeee097597033e72accfd22f"
 
 [[package]]
 name = "indexmap"
@@ -5487,7 +5474,7 @@ checksum = "accd4ea62f7bb7a82fe23066fb0957d48ef677f6eeb8215f372f52e48bb32426"
 
 [[package]]
 name = "veil-audio"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "thiserror 2.0.21",
  "tokio",
@@ -5499,7 +5486,7 @@ dependencies = [
 
 [[package]]
 name = "veil-clipboard"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "hex",
  "image",
@@ -5514,7 +5501,7 @@ dependencies = [
 
 [[package]]
 name = "veil-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
  "thiserror 2.0.21",
@@ -5525,7 +5512,7 @@ dependencies = [
 
 [[package]]
 name = "veil-deck"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "axum",
  "hex",
@@ -5545,7 +5532,7 @@ dependencies = [
 
 [[package]]
 name = "veil-shelf"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "rand 0.10.4",
  "thiserror 2.0.21",
@@ -5559,7 +5546,7 @@ dependencies = [
 
 [[package]]
 name = "veil-smtc"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "sha2",
  "thiserror 2.0.21",
@@ -5572,7 +5559,7 @@ dependencies = [
 
 [[package]]
 name = "veil-stats"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "nvml-wrapper",
@@ -5588,7 +5575,7 @@ dependencies = [
 
 [[package]]
 name = "veil-ui"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "directories",
@@ -5617,7 +5604,7 @@ dependencies = [
 
 [[package]]
 name = "veil-win32"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "thiserror 2.0.21",
  "tokio",
@@ -5626,6 +5613,7 @@ dependencies = [
  "veil-core",
  "veil-deck",
  "windows",
+ "windows-core",
 ]
 
 [[package]]

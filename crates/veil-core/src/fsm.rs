@@ -963,7 +963,7 @@ impl StateMachine {
         let next_clone = next_state.clone();
         self.state_tx.send_if_modified(|current| {
             if *current != next_clone {
-                info!(from = ?current, to = ?next_clone, "island state transition");
+                debug!(from = ?current, to = ?next_clone, "island state transition");
                 *current = next_clone;
                 true
             } else {

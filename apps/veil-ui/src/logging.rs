@@ -56,8 +56,13 @@ impl AppPaths {
 pub fn init_tracing(logs_dir: &Path) -> Option<WorkerGuard> {
     let _ = std::fs::create_dir_all(logs_dir);
 
+    #[cfg(debug_assertions)]
+    let default_level = "info";
+    #[cfg(not(debug_assertions))]
+    let default_level = "warn";
+
     let env_filter =
-        EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+        EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(default_level));
 
     let file_appender = RollingFileAppender::builder()
         .rotation(Rotation::DAILY)

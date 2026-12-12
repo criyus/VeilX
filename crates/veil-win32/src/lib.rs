@@ -17,10 +17,10 @@ pub mod hotkey;
 pub mod hover;
 pub mod input;
 pub mod launcher;
+pub mod liquid_backdrop;
 pub mod monitor;
 pub mod notify;
 pub mod single_instance;
-pub mod window;
 pub mod window_drag;
 
 pub use autostart::{is_autostart_enabled, set_autostart};
@@ -47,10 +47,10 @@ pub use launcher::{
     capture_fullscreen_bgra, extract_file_icon_rgba, launch_snipping_tool, launch_target_path,
     pick_application_dialog, trigger_screen_recording,
 };
+pub use liquid_backdrop::{LiquidBackdropWindow, LiquidShellGeometry};
 pub use monitor::{enumerate_monitors, format_monitor_label, monitor_device_for_window};
 pub use notify::{play_timer_alarm_wav, stop_timer_alarm};
 pub use single_instance::SingleInstanceGuard;
-pub use window::{OverlayConfig, OverlayHandle, OverlayWindow};
 pub use window_drag::{
     apply_rounded_window_corners, attach_frameless_drag_subclass, center_window_on_monitor,
     compute_floating_popover_origin, configure_floating_popover, set_window_keyboard_focusable,

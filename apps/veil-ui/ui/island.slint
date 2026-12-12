@@ -196,11 +196,13 @@ export component IslandWindow inherits Window {
     in property <color> surface-bg: #000000;
     in property <color> surface-card-bg: #0e0e11;
     in property <color> surface-border: #ffffff12;
+    // Dedicated DirectComposition Liquid Glass mode
+    in property <bool> is-liquid: false;
 
     property <bool> is-notch: root.corner-style == 1;
-    property <color> resolved-surface: root.surface-bg;
-    property <color> resolved-surface-strip: root.surface-bg;
-    property <color> active-surface: root.surface-bg;
+    property <color> resolved-surface: root.is-liquid ? #00000000 : root.surface-bg;
+    property <color> resolved-surface-strip: root.is-liquid ? #00000000 : root.surface-bg;
+    property <color> active-surface: root.is-liquid ? #00000000 : root.surface-bg;
     property <length> resolved-radius: root.view-mode == 0
         ? (root.is-notch ? 18px : 16px)
         : root.view-mode == 1
@@ -246,12 +248,12 @@ export component IslandWindow inherits Window {
         && root.active-tab == 0
         && root.accent-mode == 1
         && root.has-media-ambient-art;
-    property <color> resolved-left-ear: root.show-media-ambient
-        ? root.media-ambient-left-ear
-        : root.active-surface;
-    property <color> resolved-right-ear: root.show-media-ambient
-        ? root.media-ambient-right-ear
-        : root.active-surface;
+    property <color> resolved-left-ear: root.is-liquid
+        ? (root.view-mode == 4 ? #0d0f14e6 : #00000000)
+        : (root.show-media-ambient ? root.media-ambient-left-ear : root.active-surface);
+    property <color> resolved-right-ear: root.is-liquid
+        ? (root.view-mode == 4 ? #0d0f14e6 : #00000000)
+        : (root.show-media-ambient ? root.media-ambient-right-ear : root.active-surface);
 
     // Real SMTC timeline state (interpolated only when Expanded+Media+Playing)
     in property <float> media-progress: 0.0;
@@ -393,11 +395,15 @@ export component IslandWindow inherits Window {
         border-top-right-radius: root.resolved-top-radius;
         border-bottom-left-radius: root.resolved-bottom-radius;
         border-bottom-right-radius: root.resolved-bottom-radius;
-        background: root.active-surface;
+        // In Liquid mode, GameStrip falls back to a clean smoked dark bar (#0D0F14E6) while
+        // DXGI Desktop Duplication pauses completely to avoid game micro-stutter / MPO demotion.
+        background: root.is-liquid
+            ? (root.view-mode == 4 ? #0d0f14e6 : #00000000)
+            : root.active-surface;
         border-width: 0px;
-        drop-shadow-blur: root.is-notch ? 10px : 16px;
-        drop-shadow-offset-y: root.is-notch ? 2px : 4px;
-        drop-shadow-color: root.is-notch ? #00000066 : #00000088;
+        drop-shadow-blur: root.is-liquid ? 0px : (root.is-notch ? 10px : 16px);
+        drop-shadow-offset-y: root.is-liquid ? 0px : (root.is-notch ? 2px : 4px);
+        drop-shadow-color: root.is-liquid ? transparent : (root.is-notch ? #00000066 : #00000088);
 
         animate width, height, border-top-left-radius, border-top-right-radius, border-bottom-left-radius, border-bottom-right-radius {
             duration: 180ms;
@@ -797,6 +803,7 @@ export component IslandWindow inherits Window {
                 source: root.media-ambient-art;
                 image-fit: fill;
                 image-rendering: smooth;
+                opacity: root.is-liquid ? 0.35 : 1.0;
             }
 
             // Top icon-only navigation bar (5 tabs + hairline divider + Mic & Settings, 18px crisp outline icons)
@@ -1041,7 +1048,7 @@ export component IslandWindow inherits Window {
                             border-radius: 12px;
                             background: root.accent-color;
                             border-width: 2px;
-                            border-color: root.surface-bg;
+                            border-color: root.is-liquid ? #09090bcc : root.surface-bg;
 
                             MusicNoteBadgeIcon {
                                 width: 13px;
@@ -1878,7 +1885,9 @@ export component IslandWindow inherits Window {
                                     y: 24px;
                                     width: parent.width;
                                     height: 62px;
-                                    background: item.card-kind == 3 ? item.color-swatch : #141418;
+                                    background: item.card-kind == 3
+                                        ? item.color-swatch
+                                        : (root.is-liquid ? #ffffff0a : #141418);
                                     clip: true;
 
                                     // Image card full-bleed cover preview
@@ -2059,7 +2068,7 @@ export component IslandWindow inherits Window {
                                     y: 86px;
                                     width: parent.width;
                                     height: 20px;
-                                    background: #111113;
+                                    background: root.is-liquid ? #00000044 : #111113;
 
                                     Text {
                                         x: 7px;
@@ -2648,7 +2657,9 @@ export component IslandWindow inherits Window {
                             height: 36px;
                             border-radius: 11px;
                             background: shot-ta.pressed ? #ffffff22
-                                      : (shot-ta.has-hover ? #ffffff14 : root.surface-card-bg);
+                                      : (shot-ta.has-hover ? #ffffff18 : root.surface-card-bg);
+                            border-width: root.is-liquid ? 1px : 0px;
+                            border-color: root.surface-border;
                             animate background { duration: 150ms; easing: ease-out; }
 
                             HorizontalLayout {
@@ -2686,7 +2697,9 @@ export component IslandWindow inherits Window {
                             height: 36px;
                             border-radius: 11px;
                             background: snip-ta.pressed ? #ffffff22
-                                      : (snip-ta.has-hover ? #ffffff14 : root.surface-card-bg);
+                                      : (snip-ta.has-hover ? #ffffff18 : root.surface-card-bg);
+                            border-width: root.is-liquid ? 1px : 0px;
+                            border-color: root.surface-border;
                             animate background { duration: 150ms; easing: ease-out; }
 
                             HorizontalLayout {
@@ -2723,7 +2736,9 @@ export component IslandWindow inherits Window {
                             height: 36px;
                             border-radius: 11px;
                             background: rec-ta.pressed ? #ffffff22
-                                      : (rec-ta.has-hover ? #ffffff14 : root.surface-card-bg);
+                                      : (rec-ta.has-hover ? #ffffff18 : root.surface-card-bg);
+                            border-width: root.is-liquid ? 1px : 0px;
+                            border-color: root.surface-border;
                             animate background { duration: 150ms; easing: ease-out; }
 
                             HorizontalLayout {
@@ -2775,10 +2790,10 @@ export component IslandWindow inherits Window {
                                 height: 50px;
                                 border-radius: 13px;
                                 background: slot.has-app
-                                    ? (slot-ta.pressed ? #ffffff20 : (slot-hovered ? #ffffff14 : root.surface-card-bg))
+                                    ? (slot-ta.pressed ? #ffffff20 : (slot-hovered ? #ffffff18 : root.surface-card-bg))
                                     : (slot-ta.pressed ? #ffffff18 : (slot-ta.has-hover ? #ffffff0c : transparent));
-                                border-width: slot.has-app ? 0px : 1px;
-                                border-color: #ffffff22;
+                                border-width: (slot.has-app && !root.is-liquid) ? 0px : 1px;
+                                border-color: root.is-liquid ? root.surface-border : #ffffff22;
                                 animate background { duration: 150ms; easing: ease-out; }
 
                                 if !slot.has-app: PlusIcon {
@@ -3048,7 +3063,8 @@ export component IslandWindow inherits Window {
         }
     }
 
-    // Concave Mac-notch left & right ear curves painted after shell to cleanly cover top-corner shadow seam
+    // Concave Mac-notch left & right ear curves painted after shell (transparent in Liquid mode
+    // so the underlying D3D11 HLSL SDF shader draws the seamless refractive glass notch + ears)
     if root.is-notch: Path {
         x: shell.x - 12px;
         y: 0px;

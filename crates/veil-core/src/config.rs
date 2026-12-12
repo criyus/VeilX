@@ -9,6 +9,14 @@ use crate::state::ActiveTab;
 
 /// Default global shortcut for toggling microphone mute.
 pub const DEFAULT_MIC_MUTE_HOTKEY: &str = "Alt+Shift+M";
+/// Default Liquid Glass transparency percentage (`0` = darkest smoked glass, `100` = clearest glass).
+pub const DEFAULT_LIQUID_TRANSPARENCY: u8 = 60;
+/// Maximum Liquid Glass transparency percentage.
+pub const MAX_LIQUID_TRANSPARENCY: u8 = 100;
+
+const fn default_liquid_transparency() -> u8 {
+    DEFAULT_LIQUID_TRANSPARENCY
+}
 
 /// Modifier flags parsed from a `MOD+...+KEY` global shortcut string.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -305,10 +313,11 @@ pub enum SurfaceTheme {
     Lavender,
     Peach,
     Sakura,
+    Liquid,
 }
 
-/// Deserializes [`SurfaceTheme`] safely, falling back to [`SurfaceTheme::Black`] for legacy
-/// or removed values (such as `"liquid"`) instead of failing `config.toml` parsing.
+/// Deserializes [`SurfaceTheme`] safely, falling back to [`SurfaceTheme::Black`] for unknown
+/// values instead of failing `config.toml` parsing.
 fn deserialize_surface_theme<'de, D>(deserializer: D) -> Result<SurfaceTheme, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -320,6 +329,7 @@ where
         "lavender" => SurfaceTheme::Lavender,
         "peach" => SurfaceTheme::Peach,
         "sakura" => SurfaceTheme::Sakura,
+        "liquid" => SurfaceTheme::Liquid,
         _ => SurfaceTheme::Black,
     })
 }
@@ -334,6 +344,11 @@ pub struct SurfacePalette {
 }
 
 impl SurfaceTheme {
+    /// Returns `true` when this surface uses the dedicated DirectComposition Liquid Glass backdrop.
+    pub const fn is_liquid(&self) -> bool {
+        matches!(self, Self::Liquid)
+    }
+
     /// Returns the pure RGB/RGBA surface, card, hairline border, and accent palette for this theme.
     pub const fn palette(&self) -> SurfacePalette {
         match self {
@@ -372,6 +387,12 @@ impl SurfaceTheme {
                 card_rgb: [0x38, 0x1C, 0x2C],
                 border_rgba: [0xFF, 0xFF, 0xFF, 0x16],
                 accent_rgb: [0xFB, 0xCF, 0xE8],
+            },
+            Self::Liquid => SurfacePalette {
+                bg_rgb: [0x11, 0x12, 0x16],
+                card_rgb: [0x1C, 0x1E, 0x26],
+                border_rgba: [0xFF, 0xFF, 0xFF, 0x28],
+                accent_rgb: [0xFF, 0xFF, 0xFF],
             },
         }
     }
@@ -562,9 +583,12 @@ pub struct AppearanceConfig {
     /// Corner radius profile (`notch`, `rounded`).
     #[serde(default)]
     pub corner_style: CornerStyle,
-    /// Surface theme preset (`black`, `graphite`, `rose`, `lavender`, `peach`, `sakura`).
+    /// Surface theme preset (`black`, `graphite`, `rose`, `lavender`, `peach`, `sakura`, `liquid`).
     #[serde(default, deserialize_with = "deserialize_surface_theme")]
     pub surface: SurfaceTheme,
+    /// Liquid Glass clarity percentage (`0` = darkest smoked glass, `100` = clearest glass; default `60`).
+    #[serde(default = "default_liquid_transparency")]
+    pub liquid_transparency: u8,
     /// Hairline glass border visibility (locked to `Subtle`).
     #[serde(default)]
     pub border_style: BorderStyle,
@@ -598,6 +622,7 @@ impl Default for AppearanceConfig {
             top_margin_px: DEFAULT_TOP_MARGIN_PX,
             corner_style: CornerStyle::Notch,
             surface: SurfaceTheme::Black,
+            liquid_transparency: DEFAULT_LIQUID_TRANSPARENCY,
             border_style: BorderStyle::Subtle,
             accent_mode: AccentMode::AlbumArt,
             idle_display: IdleDisplayMode::Minimal,
@@ -622,6 +647,19 @@ impl AppearanceConfig {
         }
     }
 
+    /// Returns the effective accent mode for rendering.
+    ///
+    /// While `SurfaceTheme::Liquid` is active, accent rendering is locked to
+    /// `AccentMode::Monochrome` without mutating the user's saved `accent_mode`, so switching
+    /// back to any solid surface automatically restores their previous `AlbumArt` or `Custom` choice.
+    pub fn effective_accent_mode(&self) -> AccentMode {
+        if self.surface.is_liquid() {
+            AccentMode::Monochrome
+        } else {
+            self.accent_mode.clone()
+        }
+    }
+
     /// Locks opacity to pure opaque AMOLED black (`1.0`), locks border style to `Subtle`,
     /// clamps numeric fields to safe bounds, and normalizes custom hex colors, coordinates,
     /// and city names.
@@ -631,6 +669,9 @@ impl AppearanceConfig {
 
         if self.top_margin_px > MAX_TOP_MARGIN_PX {
             self.top_margin_px = MAX_TOP_MARGIN_PX;
+        }
+        if self.liquid_transparency > MAX_LIQUID_TRANSPARENCY {
+            self.liquid_transparency = MAX_LIQUID_TRANSPARENCY;
         }
 
         if let AccentMode::Custom {
@@ -1039,6 +1080,7 @@ mod tests {
                 top_margin_px: 10,
                 corner_style: CornerStyle::Rounded,
                 surface: SurfaceTheme::Lavender,
+                liquid_transparency: 75,
                 border_style: BorderStyle::Subtle,
                 accent_mode: AccentMode::Custom {
                     hex: "#38BDF8".to_owned(),
@@ -1390,11 +1432,20 @@ mod tests {
                 [0xFF, 0xFF, 0xFF, 0x16],
                 [0xFB, 0xCF, 0xE8],
             ),
+            (
+                SurfaceTheme::Liquid,
+                "surface = \"liquid\"\n",
+                [0x11, 0x12, 0x16],
+                [0xFF, 0xFF, 0xFF, 0x28],
+                [0xFF, 0xFF, 0xFF],
+            ),
         ];
 
-        // Legacy/removed `surface = "liquid"` or unknown surface safely falls back to Black.
-        let removed_liquid: Result<AppearanceConfig, _> = toml::from_str("surface = \"liquid\"\n");
-        assert!(matches!(removed_liquid, Ok(c) if c.surface == SurfaceTheme::Black));
+        assert!(SurfaceTheme::Liquid.is_liquid());
+        assert!(!SurfaceTheme::Black.is_liquid());
+        assert_eq!(SurfaceTheme::Liquid.palette().card_rgb, [0x1C, 0x1E, 0x26]);
+
+        // Unknown surface values safely fall back to Black.
         let unknown_surface: Result<AppearanceConfig, _> = toml::from_str("surface = \"neon\"\n");
         assert!(matches!(unknown_surface, Ok(c) if c.surface == SurfaceTheme::Black));
 
@@ -1421,6 +1472,69 @@ mod tests {
         // Legacy config without `surface` defaults cleanly to Black.
         let legacy: Result<AppearanceConfig, _> = toml::from_str("top_margin_px = 4\n");
         assert!(matches!(legacy, Ok(c) if c.surface == SurfaceTheme::Black));
+    }
+
+    #[test]
+    fn liquid_surface_locks_effective_accent_to_monochrome_preserving_saved_mode() {
+        let saved_custom = AccentMode::Custom {
+            hex: "#FB923C".to_owned(),
+            alpha: 0.85,
+        };
+        let mut cfg = AppearanceConfig {
+            surface: SurfaceTheme::Liquid,
+            accent_mode: saved_custom.clone(),
+            ..AppearanceConfig::default()
+        };
+
+        // Liquid locks effective rendering accent to Monochrome without erasing saved choice.
+        assert_eq!(cfg.effective_accent_mode(), AccentMode::Monochrome);
+        assert_eq!(cfg.accent_mode, saved_custom);
+
+        cfg.accent_mode = AccentMode::AlbumArt;
+        assert_eq!(cfg.effective_accent_mode(), AccentMode::Monochrome);
+        assert_eq!(cfg.accent_mode, AccentMode::AlbumArt);
+
+        // Switching back to a solid surface immediately restores the saved preference.
+        cfg.surface = SurfaceTheme::Black;
+        assert_eq!(cfg.effective_accent_mode(), AccentMode::AlbumArt);
+        cfg.accent_mode = saved_custom.clone();
+        cfg.surface = SurfaceTheme::Graphite;
+        assert_eq!(cfg.effective_accent_mode(), saved_custom);
+    }
+
+    #[test]
+    fn liquid_transparency_defaults_roundtrips_and_sanitizes_bounds() {
+        // Legacy config without `liquid_transparency` defaults cleanly to 60.
+        let legacy: Result<AppearanceConfig, _> = toml::from_str("surface = \"liquid\"\n");
+        assert!(matches!(
+            legacy,
+            Ok(c) if c.surface == SurfaceTheme::Liquid
+                && c.liquid_transparency == DEFAULT_LIQUID_TRANSPARENCY
+        ));
+
+        // Explicit valid values (0, 60, 100) roundtrip cleanly.
+        for val in [0u8, 60u8, 100u8] {
+            let mut cfg = AppearanceConfig {
+                liquid_transparency: val,
+                ..AppearanceConfig::default()
+            };
+            cfg.sanitize();
+            assert_eq!(cfg.liquid_transparency, val);
+            let encoded = toml::to_string(&cfg);
+            assert!(encoded.is_ok());
+            if let Ok(text) = encoded {
+                let parsed: Result<AppearanceConfig, _> = toml::from_str(&text);
+                assert!(matches!(parsed, Ok(c) if c.liquid_transparency == val));
+            }
+        }
+
+        // Out-of-range values (> 100) clamp safely down to 100 in `sanitize()`.
+        let mut over = AppearanceConfig {
+            liquid_transparency: 240,
+            ..AppearanceConfig::default()
+        };
+        over.sanitize();
+        assert_eq!(over.liquid_transparency, MAX_LIQUID_TRANSPARENCY);
     }
 
     #[test]

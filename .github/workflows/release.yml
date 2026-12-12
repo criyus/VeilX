@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Release version without leading v (e.g. 0.1.0). Defaults to Cargo.toml version."
+        description: "Release version without leading v (e.g. 0.2.0). Defaults to Cargo.toml version."
         required: false
         default: ""
 
@@ -33,10 +33,10 @@ jobs:
             $ver = "${{ inputs.version }}".Trim().TrimStart("v")
           } else {
             $toml = Get-Content -Raw Cargo.toml
-            if ($toml -match 'version\s*=\s*"([^"]+)"') {
+            if ($toml -match '(?ms)\[workspace\.package\][^\[]*?^\s*version\s*=\s*"([^"]+)"') {
               $ver = $Matches[1]
             } else {
-              Write-Error "Unable to resolve version from Cargo.toml"
+              Write-Error "Unable to resolve [workspace.package] version from Cargo.toml"
               exit 1
             }
           }
@@ -46,9 +46,14 @@ jobs:
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
+
+      - name: Run Clippy lints (deny warnings)
+        run: cargo clippy --workspace --all-targets -- -D warnings
 
       - name: Run workspace unit tests
         run: cargo test --workspace
@@ -88,7 +93,10 @@ jobs:
         with:
           tag_name: ${{ steps.version.outputs.tag }}
           name: VeilX ${{ steps.version.outputs.tag }}
-          generate_release_notes: true
+          body_path: docs/RELEASE_NOTES.md
+          draft: false
+          prerelease: false
+          make_latest: "true"
           files: |
-            Output/*.exe
+            Output/VeilX-Setup-${{ steps.version.outputs.value }}.exe
             Output/SHA256SUMS.txt

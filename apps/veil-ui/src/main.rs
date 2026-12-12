@@ -47,8 +47,8 @@ use veil_core::{
     IslandState, LogicalSize, MediaPlaybackStatus, MediaTimeline, MonitorInfo, MonitorPreference,
     PillKind, ShelfFileKind, ShelfItem, StateMachine, SurfaceTheme, TimerPhase, TimerState,
     WeatherKind, WeatherLocationCandidate, WeatherSnapshot, DEFAULT_ACCENT_ALPHA,
-    DEFAULT_CUSTOM_ACCENT_HEX, LAUNCHER_SLOT_COUNT, MAX_ACCENT_ALPHA, MAX_TIMER_SECS,
-    MAX_TOP_MARGIN_PX, MIN_ACCENT_ALPHA, LauncherApp,
+    DEFAULT_CUSTOM_ACCENT_HEX, DEFAULT_LIQUID_TRANSPARENCY, LAUNCHER_SLOT_COUNT, MAX_ACCENT_ALPHA,
+    MAX_LIQUID_TRANSPARENCY, MAX_TIMER_SECS, MAX_TOP_MARGIN_PX, MIN_ACCENT_ALPHA, LauncherApp,
 };
 use veil_deck::DeckController;
 use veil_shelf::{
@@ -64,9 +64,10 @@ use veil_win32::{
     dpi::enable_per_monitor_v2, enumerate_monitors, extract_file_icon_rgba, is_autostart_enabled,
     launch_snipping_tool, launch_target_path, pick_application_dialog, play_timer_alarm_wav,
     set_autostart, set_clipboard_dib_bgra, set_clipboard_files, set_window_keyboard_focusable,
-    stop_timer_alarm, trigger_screen_recording, AttachedOverlayGuard, ExternalOverlayController, ExternalOverlayOptions, FpsWatcher, FullscreenWatcher,
-    HotkeyWatcher, HoverPollerConfig, HoverWatcher, SingleInstanceGuard, Win32Error,
-    Win32InputInjector, DEFAULT_TOP_MARGIN_LOGICAL, EXTERNAL_CANVAS_LOGICAL_SIZE,
+    stop_timer_alarm, trigger_screen_recording, AttachedOverlayGuard, ExternalOverlayController,
+    ExternalOverlayOptions, FpsWatcher, FullscreenWatcher, HotkeyWatcher, HoverPollerConfig,
+    HoverWatcher, LiquidBackdropWindow, SingleInstanceGuard, Win32Error, Win32InputInjector,
+    DEFAULT_TOP_MARGIN_LOGICAL, EXTERNAL_CANVAS_LOGICAL_SIZE,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use slint::{ComponentHandle, ModelRc, SharedString, Timer, TimerMode, VecModel, Weak};
@@ -96,6 +97,7 @@ const CLIPBOARD_COPY_FEEDBACK_DURATION: Duration = Duration::from_millis(1100);
 const DECK_COPY_FEEDBACK_DURATION: Duration = Duration::from_millis(1500);
 const MONITOR_OPT_PRIMARY: &str = "";
 const MONITOR_OPT_ACTIVE: &str = "__active__";
+const LIQUID_TRANSPARENCY_SAVE_DEBOUNCE: Duration = Duration::from_millis(250);
 
 static TIMER_CHIME_WAV: OnceLock<Vec<u8>> = OnceLock::new();
 
@@ -125,6 +127,7 @@ const fn surface_theme_to_index(surface: SurfaceTheme) -> i32 {
         SurfaceTheme::Lavender => 3,
         SurfaceTheme::Peach => 4,
         SurfaceTheme::Sakura => 5,
+        SurfaceTheme::Liquid => 6,
     }
 }
 
@@ -135,6 +138,7 @@ const fn surface_theme_from_index(idx: i32) -> SurfaceTheme {
         3 => SurfaceTheme::Lavender,
         4 => SurfaceTheme::Peach,
         5 => SurfaceTheme::Sakura,
+        6 => SurfaceTheme::Liquid,
         _ => SurfaceTheme::Black,
     }
 }
@@ -213,13 +217,13 @@ fn duration_until_next_minute(second: u32, nanosecond: u32) -> Duration {
     Duration::from_millis(remaining_ms.max(50))
 }
 
-/// Resolves the live `([R, G, B], alpha)` accent color according to `config.appearance.accent_mode`.
+/// Resolves the live `([R, G, B], alpha)` accent color according to `config.appearance.effective_accent_mode()`.
 fn resolve_accent_rgba(config: &AppConfig, album_rgb: [u8; 3]) -> ([u8; 3], f32) {
-    match &config.appearance.accent_mode {
+    match config.appearance.effective_accent_mode() {
         AccentMode::Monochrome => (config.appearance.surface.palette().accent_rgb, 1.0),
         AccentMode::AlbumArt => (album_rgb, 1.0),
         AccentMode::Custom { hex, alpha } => {
-            let rgb = parse_hex_rgb(hex).unwrap_or([255, 255, 255]);
+            let rgb = parse_hex_rgb(&hex).unwrap_or([255, 255, 255]);
             let clamped = if alpha.is_finite() {
                 alpha.clamp(MIN_ACCENT_ALPHA, MAX_ACCENT_ALPHA)
             } else {
@@ -747,6 +751,10 @@ fn run_app(paths: AppPaths) -> Result<(), UiError> {
         island_top_margin_px: config.appearance.effective_top_margin_px(),
         collapsed_wide: config.appearance.idle_display.uses_wide_collapsed(),
     });
+    overlay_controller.set_notch_style(matches!(
+        config.appearance.corner_style,
+        CornerStyle::Notch
+    ));
     let mut last_dpi_scale =
         resolve_target_monitor(&initial_monitors, &config.monitor_preference, None)
             .map(|m| m.dpi_scale);
@@ -756,6 +764,7 @@ fn run_app(paths: AppPaths) -> Result<(), UiError> {
     let native_guards: Rc<RefCell<Option<NativeWindowGuards>>> = Rc::new(RefCell::new(None));
     let settings_window: Rc<RefCell<Option<SettingsWindow>>> = Rc::new(RefCell::new(None));
     let phone_share_state: Rc<RefCell<Option<PhoneShareState>>> = Rc::new(RefCell::new(None));
+    let liquid_backdrop: Rc<RefCell<Option<LiquidBackdropWindow>>> = Rc::new(RefCell::new(None));
 
     // Forward tray menu clicks, Settings actions, & animation sync signals safely into the STA event loop.
     let (tray_msg_tx, mut tray_msg_rx) = mpsc::unbounded_channel::<TrayUiMessage>();
@@ -786,6 +795,8 @@ fn run_app(paths: AppPaths) -> Result<(), UiError> {
         let guards_cell = Rc::clone(&native_guards);
         let settings_cell = Rc::clone(&settings_window);
         let phone_share_cell = Rc::clone(&phone_share_state);
+        let liquid_backdrop_cell = Rc::clone(&liquid_backdrop);
+        let hwnd_for_loop = Arc::clone(&island_hwnd);
         let anim_for_loop = Arc::clone(&anim_state);
         let controller_for_settings = overlay_controller.clone();
         let attach_ctx = AttachContext {
@@ -815,6 +826,8 @@ fn run_app(paths: AppPaths) -> Result<(), UiError> {
         let mut active_clipboard_filter: i32 = 0;
         let mut cached_weather_results: Vec<WeatherLocationCandidate> = Vec::new();
         let mut weather_search_generation: u64 = 0;
+        let transparency_save_timer = Timer::default();
+        let mut transparency_save_pending = false;
         let tray_cmd_tx = cmd_tx.clone();
         let tray_paths = paths.clone();
         let loop_msg_tx = tray_msg_tx.clone();
@@ -828,6 +841,12 @@ fn run_app(paths: AppPaths) -> Result<(), UiError> {
                 Ok(guards) => {
                     guards.timers.sync(&app_weak, &anim_for_loop);
                     *guards_cell.borrow_mut() = Some(guards);
+                    sync_liquid_backdrop(
+                        &liquid_backdrop_cell,
+                        &config,
+                        hwnd_for_loop.load(Ordering::Relaxed),
+                        &controller_for_settings,
+                    );
                     info!("VeilX fixed-canvas overlay & system tray initialized");
                 }
                 Err(err) => {
@@ -885,6 +904,14 @@ fn run_app(paths: AppPaths) -> Result<(), UiError> {
                             guards.timers.sync(&app_weak, &anim_for_loop);
                         }
                     }
+                    TrayUiMessage::SyncLiquidBackdrop => {
+                        sync_liquid_backdrop(
+                            &liquid_backdrop_cell,
+                            &config,
+                            hwnd_for_loop.load(Ordering::Relaxed),
+                            &controller_for_settings,
+                        );
+                    }
                     TrayUiMessage::SyncMonitors => {
                         let monitors = snapshot_monitors();
                         sync_all_views(
@@ -921,9 +948,7 @@ fn run_app(paths: AppPaths) -> Result<(), UiError> {
                                 )
                                 .cloned()
                             });
-                        if settings_cell.borrow().is_none() {
-                            settings_generation = settings_generation.wrapping_add(1);
-                        }
+                        settings_generation = settings_generation.wrapping_add(1);
                         open_or_focus_settings_window(
                             &settings_cell,
                             &config,
@@ -936,6 +961,11 @@ fn run_app(paths: AppPaths) -> Result<(), UiError> {
                         );
                     }
                     TrayUiMessage::CloseSettings => {
+                        if transparency_save_pending {
+                            transparency_save_timer.stop();
+                            transparency_save_pending = false;
+                            save_and_broadcast_config(&config, &tray_paths, &tray_cmd_tx);
+                        }
                         close_and_schedule_drop_settings_window(
                             &settings_cell,
                             settings_generation,
@@ -1172,6 +1202,9 @@ fn run_app(paths: AppPaths) -> Result<(), UiError> {
                     TrayUiMessage::SettingsSetTopMarginPx(margin) => {
                         let clamped = u8::try_from(margin.clamp(0, i32::from(MAX_TOP_MARGIN_PX)))
                             .unwrap_or(MAX_TOP_MARGIN_PX);
+                        if clamped == config.appearance.top_margin_px {
+                            continue;
+                        }
                         config.appearance.top_margin_px = clamped;
                         config.sanitize();
                         controller_for_settings
@@ -1186,9 +1219,23 @@ fn run_app(paths: AppPaths) -> Result<(), UiError> {
                             &last_custom_accent_hex,
                             false,
                         );
+                        sync_liquid_backdrop(
+                            &liquid_backdrop_cell,
+                            &config,
+                            hwnd_for_loop.load(Ordering::Relaxed),
+                            &controller_for_settings,
+                        );
                     }
                     TrayUiMessage::SettingsSetCornerStyle(idx) => {
-                        config.appearance.corner_style = corner_style_from_index(idx);
+                        let next_style = corner_style_from_index(idx);
+                        if next_style == config.appearance.corner_style {
+                            continue;
+                        }
+                        config.appearance.corner_style = next_style;
+                        controller_for_settings.set_notch_style(matches!(
+                            config.appearance.corner_style,
+                            CornerStyle::Notch
+                        ));
                         controller_for_settings
                             .set_top_margin_px(config.appearance.effective_top_margin_px());
                         save_and_broadcast_config(&config, &tray_paths, &tray_cmd_tx);
@@ -1201,9 +1248,23 @@ fn run_app(paths: AppPaths) -> Result<(), UiError> {
                             &last_custom_accent_hex,
                             false,
                         );
+                        sync_liquid_backdrop(
+                            &liquid_backdrop_cell,
+                            &config,
+                            hwnd_for_loop.load(Ordering::Relaxed),
+                            &controller_for_settings,
+                        );
                     }
                     TrayUiMessage::SettingsSetSurface(idx) => {
-                        config.appearance.surface = surface_theme_from_index(idx);
+                        let next_surface = surface_theme_from_index(idx);
+                        if next_surface == config.appearance.surface {
+                            continue;
+                        }
+                        config.appearance.surface = next_surface;
+                        if transparency_save_pending {
+                            transparency_save_timer.stop();
+                            transparency_save_pending = false;
+                        }
                         save_and_broadcast_config(&config, &tray_paths, &tray_cmd_tx);
                         let monitors = snapshot_monitors();
                         sync_all_views(
@@ -1214,8 +1275,64 @@ fn run_app(paths: AppPaths) -> Result<(), UiError> {
                             &last_custom_accent_hex,
                             false,
                         );
+                        sync_liquid_backdrop(
+                            &liquid_backdrop_cell,
+                            &config,
+                            hwnd_for_loop.load(Ordering::Relaxed),
+                            &controller_for_settings,
+                        );
+                    }
+                    TrayUiMessage::SettingsSetLiquidTransparency(pct) => {
+                        let clamped = u8::try_from(
+                            pct.clamp(0, i32::from(MAX_LIQUID_TRANSPARENCY)),
+                        )
+                        .unwrap_or(DEFAULT_LIQUID_TRANSPARENCY);
+                        if clamped == config.appearance.liquid_transparency {
+                            continue;
+                        }
+                        config.appearance.liquid_transparency = clamped;
+                        config.sanitize();
+                        if config.appearance.surface.is_liquid() {
+                            if let Some(backdrop) = liquid_backdrop_cell.borrow_mut().as_mut() {
+                                backdrop.set_transparency(config.appearance.liquid_transparency);
+                            } else {
+                                sync_liquid_backdrop(
+                                    &liquid_backdrop_cell,
+                                    &config,
+                                    hwnd_for_loop.load(Ordering::Relaxed),
+                                    &controller_for_settings,
+                                );
+                            }
+                        }
+                        transparency_save_pending = true;
+                        let flush_tx = loop_msg_tx.clone();
+                        transparency_save_timer.start(
+                            TimerMode::SingleShot,
+                            LIQUID_TRANSPARENCY_SAVE_DEBOUNCE,
+                            move || {
+                                let _ = flush_tx.send(TrayUiMessage::FlushLiquidTransparencyConfig);
+                            },
+                        );
+                    }
+                    TrayUiMessage::FlushLiquidTransparencyConfig => {
+                        if transparency_save_pending {
+                            transparency_save_pending = false;
+                            save_and_broadcast_config(&config, &tray_paths, &tray_cmd_tx);
+                        }
                     }
                     TrayUiMessage::SettingsSetAccentMode(idx) => {
+                        if config.appearance.surface.is_liquid() {
+                            let monitors = snapshot_monitors();
+                            sync_all_views(
+                                &config,
+                                active_mic_hotkey.as_deref(),
+                                &monitors,
+                                last_album_accent_rgb,
+                                &last_custom_accent_hex,
+                                false,
+                            );
+                            continue;
+                        }
                         config.appearance.accent_mode = match idx {
                             0 => AccentMode::Monochrome,
                             2 => AccentMode::Custom {
@@ -1242,6 +1359,9 @@ fn run_app(paths: AppPaths) -> Result<(), UiError> {
                         );
                     }
                     TrayUiMessage::SettingsSetCustomAccentHsv { h, s, v, alpha_pct } => {
+                        if config.appearance.surface.is_liquid() {
+                            continue;
+                        }
                         let rgb = hsv_to_rgb(
                             h.clamp(0, 360) as f32,
                             (s.clamp(0, 100) as f32) / 100.0,
@@ -1265,7 +1385,11 @@ fn run_app(paths: AppPaths) -> Result<(), UiError> {
                         );
                     }
                     TrayUiMessage::SettingsSetIdleDisplay(idx) => {
-                        config.appearance.idle_display = idle_display_from_index(idx);
+                        let next_idle = idle_display_from_index(idx);
+                        if next_idle == config.appearance.idle_display {
+                            continue;
+                        }
+                        config.appearance.idle_display = next_idle;
                         config.sanitize();
                         controller_for_settings
                             .set_collapsed_wide(config.appearance.idle_display.uses_wide_collapsed());
@@ -1283,6 +1407,12 @@ fn run_app(paths: AppPaths) -> Result<(), UiError> {
                             last_album_accent_rgb,
                             &last_custom_accent_hex,
                             false,
+                        );
+                        sync_liquid_backdrop(
+                            &liquid_backdrop_cell,
+                            &config,
+                            hwnd_for_loop.load(Ordering::Relaxed),
+                            &controller_for_settings,
                         );
                     }
                     TrayUiMessage::SettingsSetIdleFont(idx) => {
@@ -1584,10 +1714,12 @@ fn run_app(paths: AppPaths) -> Result<(), UiError> {
             let weak = app_weak_state.clone();
             let controller = controller_for_state.clone();
             let hwnd_ref = Arc::clone(&hwnd_for_state);
+            let sync_tx = tray_tx_for_state.clone();
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(ui) = weak.upgrade() {
                     apply_state_to_ui(&ui, &controller, hwnd_ref.as_ref(), &next_state);
                 }
+                let _ = sync_tx.send(TrayUiMessage::SyncLiquidBackdrop);
             });
         }
     });
@@ -1609,6 +1741,7 @@ fn run_app(paths: AppPaths) -> Result<(), UiError> {
                         let state_snap = state_rx_monitor.borrow().clone();
                         let controller = controller_for_monitor.clone();
                         let weak = app_weak_monitor.clone();
+                        let sync_tx = tray_tx_for_monitor.clone();
                         let _ = slint::invoke_from_event_loop(move || {
                             if let Err(err) = controller.apply_target_monitor(&target, &state_snap) {
                                 warn!(error = %err, monitor = %target.device_name, "failed to reposition overlay onto target monitor");
@@ -1616,6 +1749,7 @@ fn run_app(paths: AppPaths) -> Result<(), UiError> {
                             if let Some(ui) = weak.upgrade() {
                                 sync_slint_surface_for_monitor(&ui, &target, dpi_changed);
                             }
+                            let _ = sync_tx.send(TrayUiMessage::SyncLiquidBackdrop);
                         });
                     }
                 }
@@ -2026,6 +2160,7 @@ fn run_app(paths: AppPaths) -> Result<(), UiError> {
         drop(share.window);
     }
     drop(settings_window.borrow_mut().take());
+    drop(liquid_backdrop.borrow_mut().take());
     signal_task.abort();
     state_bridge.abort();
     monitor_bridge.abort();
@@ -2323,15 +2458,25 @@ const fn tab_to_index(tab: ActiveTab) -> i32 {
 }
 
 fn apply_config_to_island(app: &IslandWindow, config: &AppConfig, album_rgb: [u8; 3]) {
+    let is_liquid = config.appearance.surface.is_liquid();
     let palette = config.appearance.surface.palette();
     let (accent_rgb, accent_alpha) = resolve_accent_rgba(config, album_rgb);
     app.set_bg_opacity(config.appearance.bg_opacity);
     app.set_top_margin(f32::from(config.appearance.effective_top_margin_px()));
     app.set_corner_style(corner_style_to_index(config.appearance.corner_style));
-    app.set_surface_bg(accent_rgba_to_slint_color(palette.bg_rgb, 1.0));
-    app.set_surface_card_bg(accent_rgba_to_slint_color(palette.card_rgb, 1.0));
-    app.set_surface_border(rgba_u8_to_slint_color(palette.border_rgba));
-    app.set_accent_mode(accent_mode_to_index(&config.appearance.accent_mode));
+    app.set_is_liquid(is_liquid);
+    if is_liquid {
+        app.set_surface_bg(slint::Color::from_argb_u8(0, 0, 0, 0));
+        app.set_surface_card_bg(slint::Color::from_argb_u8(0x14, 0xFF, 0xFF, 0xFF));
+        app.set_surface_border(slint::Color::from_argb_u8(0x22, 0xFF, 0xFF, 0xFF));
+    } else {
+        app.set_surface_bg(accent_rgba_to_slint_color(palette.bg_rgb, 1.0));
+        app.set_surface_card_bg(accent_rgba_to_slint_color(palette.card_rgb, 1.0));
+        app.set_surface_border(rgba_u8_to_slint_color(palette.border_rgba));
+    }
+    app.set_accent_mode(accent_mode_to_index(
+        &config.appearance.effective_accent_mode(),
+    ));
     app.set_accent_color(accent_rgba_to_slint_color(accent_rgb, accent_alpha));
     app.set_idle_display(idle_display_to_index(config.appearance.idle_display));
     app.set_idle_font_family(SharedString::from(config.appearance.idle_font.font_family()));
@@ -2341,6 +2486,50 @@ fn apply_config_to_island(app: &IslandWindow, config: &AppConfig, album_rgb: [u8
     app.set_show_ram(config.game_strip_metrics.show_ram);
     app.set_show_network(config.game_strip_metrics.show_network);
     app.set_show_clock(config.game_strip_metrics.show_clock);
+}
+
+fn sync_liquid_backdrop(
+    backdrop_cell: &Rc<RefCell<Option<LiquidBackdropWindow>>>,
+    config: &AppConfig,
+    slint_hwnd: isize,
+    controller: &ExternalOverlayController,
+) {
+    let is_liquid = config.appearance.surface.is_liquid();
+    if !is_liquid {
+        // Completely tear down the D3D11/DirectComposition/DXGI engine, backdrop HWND, and
+        // worker thread when switching away from `Liquid` so VRAM and RAM are returned to the OS.
+        if let Some(backdrop) = backdrop_cell.borrow_mut().take() {
+            drop(backdrop);
+        }
+        return;
+    }
+
+    if slint_hwnd == 0 {
+        if let Some(backdrop) = backdrop_cell.borrow_mut().as_mut() {
+            backdrop.sync(0, false, None);
+        }
+        return;
+    }
+
+    let mut slot = backdrop_cell.borrow_mut();
+    if slot.is_none() {
+        match LiquidBackdropWindow::new() {
+            Ok(win) => {
+                *slot = Some(win);
+            }
+            Err(err) => {
+                warn!(error = %err, "failed to create D3D11 DirectComposition liquid backdrop window");
+                return;
+            }
+        }
+    }
+
+    if let Some(backdrop) = slot.as_mut() {
+        backdrop.set_transparency(config.appearance.liquid_transparency);
+        let geometry = controller.active_screen_rect_with_radius();
+        let visible = geometry.is_some();
+        backdrop.sync(slint_hwnd, visible, geometry);
+    }
 }
 
 fn apply_weather_to_island(app: &IslandWindow, weather: Option<&WeatherSnapshot>) {
@@ -2372,6 +2561,8 @@ fn sync_config_to_settings_window(
     win.set_surface_card_bg(accent_rgba_to_slint_color(palette.card_rgb, 1.0));
     win.set_surface_border(rgba_u8_to_slint_color(palette.border_rgba));
     win.set_surface_theme(surface_theme_to_index(config.appearance.surface));
+    win.set_liquid_transparency(i32::from(config.appearance.liquid_transparency));
+    win.set_app_version(SharedString::from(concat!("v", env!("CARGO_PKG_VERSION"))));
 
     win.set_autostart(config.autostart);
     win.set_hide_fullscreen(config.hide_in_fullscreen);
@@ -2400,7 +2591,9 @@ fn sync_config_to_settings_window(
 
     win.set_top_margin_px(i32::from(config.appearance.top_margin_px));
     win.set_corner_style(corner_style_to_index(config.appearance.corner_style));
-    win.set_accent_mode(accent_mode_to_index(&config.appearance.accent_mode));
+    win.set_accent_mode(accent_mode_to_index(
+        &config.appearance.effective_accent_mode(),
+    ));
 
     let (effective_hex, effective_alpha) = match &config.appearance.accent_mode {
         AccentMode::Custom { hex, alpha } => (hex.as_str(), *alpha),
@@ -2568,6 +2761,12 @@ fn open_or_focus_settings_window(
     }
     {
         let tx = ui_msg_tx.clone();
+        win.on_liquid_transparency_changed(move |pct| {
+            let _ = tx.send(TrayUiMessage::SettingsSetLiquidTransparency(pct));
+        });
+    }
+    {
+        let tx = ui_msg_tx.clone();
         win.on_set_accent_mode(move |idx| {
             let _ = tx.send(TrayUiMessage::SettingsSetAccentMode(idx));
         });
@@ -2685,8 +2884,8 @@ fn open_or_focus_settings_window(
 }
 
 /// Hides the external `SettingsWindow` immediately and schedules dropping `Option<SettingsWindow>`
-/// via `slint::invoke_from_event_loop` so its FemtoVG/OpenGL context is completely freed on the
-/// next event-loop turn without re-entrant borrows.
+/// via `slint::invoke_from_event_loop` so its Skia GPU surface and backing memory are completely
+/// freed on the next event-loop turn without re-entrant borrows.
 fn close_and_schedule_drop_settings_window(
     settings_cell: &Rc<RefCell<Option<SettingsWindow>>>,
     generation: u64,
@@ -3826,6 +4025,16 @@ mod tests {
             resolve_accent_rgba(&cfg, album),
             ([255, 255, 255], MIN_ACCENT_ALPHA)
         );
+
+        // Liquid locks effective accent to white Monochrome regardless of saved mode.
+        cfg.appearance.surface = SurfaceTheme::Liquid;
+        cfg.appearance.accent_mode = AccentMode::Custom {
+            hex: "#FB923C".to_owned(),
+            alpha: 0.75,
+        };
+        assert_eq!(resolve_accent_rgba(&cfg, album), ([255, 255, 255], 1.0));
+        cfg.appearance.accent_mode = AccentMode::AlbumArt;
+        assert_eq!(resolve_accent_rgba(&cfg, album), ([255, 255, 255], 1.0));
     }
 
     #[test]

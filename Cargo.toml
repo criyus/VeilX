@@ -14,7 +14,7 @@ members = [
 
 [workspace.package]
 edition = "2021"
-version = "0.1.0"
+version = "0.2.0"
 license = "MIT"
 
 [workspace.dependencies]
@@ -24,7 +24,6 @@ directories = "6.0.0"
 hex = "0.4.3"
 i-slint-backend-winit = { version = "1.19.0", default-features = false, features = [
     "renderer-skia",
-    "renderer-software",
     "raw-window-handle-06",
 ] }
 image = { version = "0.25.10", default-features = false, features = ["png"] }
@@ -41,7 +40,6 @@ slint = { version = "1.19.0", default-features = false, features = [
     "std",
     "backend-winit",
     "renderer-skia",
-    "renderer-software",
     "compat-1-2",
     "raw-window-handle-06",
     "unstable-winit-030",

@@ -38,6 +38,7 @@ use crate::geometry::{
 use crate::hover::{
     spawn_hover_poller_with_config, spawn_hover_poller_with_hittest, HoverPollerConfig,
 };
+use crate::liquid_backdrop::LiquidShellGeometry;
 use crate::monitor::enumerate_monitors;
 
 const EXTERNAL_SUBCLASS_ID: usize = 0x4F4E_4F54; // "ONOT"
@@ -217,6 +218,7 @@ pub struct ExternalOverlayController {
     shared_dpi: Arc<AtomicU32>,
     top_margin_px: Arc<AtomicU32>,
     collapsed_wide: Arc<AtomicBool>,
+    is_notch: Arc<AtomicBool>,
     active_hit_rect: Arc<Mutex<ActiveHitRect>>,
     current_state: Arc<Mutex<IslandState>>,
     target_monitor: Arc<Mutex<Option<MonitorInfo>>>,
@@ -235,6 +237,7 @@ impl ExternalOverlayController {
             shared_dpi: Arc::new(AtomicU32::new(DEFAULT_DPI)),
             top_margin_px: Arc::new(AtomicU32::new(u32::from(initial_margin))),
             collapsed_wide: Arc::new(AtomicBool::new(initial_wide)),
+            is_notch: Arc::new(AtomicBool::new(false)),
             active_hit_rect: Arc::new(Mutex::new(ActiveHitRect::for_state_with_options(
                 &IslandState::Collapsed,
                 DEFAULT_DPI,
@@ -270,6 +273,16 @@ impl ExternalOverlayController {
         self.collapsed_wide.load(Ordering::Acquire)
     }
 
+    /// Updates whether the active corner style is `Notch` (`Çentik`, `true`) or `Rounded` (`Ada`, `false`).
+    pub fn set_notch_style(&self, is_notch: bool) {
+        self.is_notch.store(is_notch, Ordering::Release);
+    }
+
+    /// Returns `true` when `CornerStyle::Notch` (`Çentik`) is active.
+    pub fn is_notch(&self) -> bool {
+        self.is_notch.load(Ordering::Acquire)
+    }
+
     /// Updates the live logical top margin (`0..=16`) and immediately recomputes [`ActiveHitRect`]
     /// so Win32 `WM_NCHITTEST` and 60 Hz hover polling stay pixel-aligned without restarting.
     pub fn set_top_margin_px(&self, margin_px: u8) {
@@ -298,6 +311,73 @@ impl ExternalOverlayController {
     /// Returns a snapshot of the active client-space hit-test rectangle.
     pub fn current_hit_rect(&self) -> ActiveHitRect {
         *lock_unpoisoned(&self.active_hit_rect)
+    }
+
+    /// Returns the physical desktop shell geometry (`x`, `y`, `width`, `height`, `corner_radius`,
+    /// `is_notch`, `ear_radius`) currently covered by the visible island shell (excluding
+    /// transparent canvas padding), or `None` when hidden, unattached, or in `GameStrip` mode
+    /// (so fullscreen games never pay DXGI Desktop Duplication / MPO overhead).
+    pub fn active_screen_rect_with_radius(&self) -> Option<LiquidShellGeometry> {
+        if self.is_hidden() {
+            return None;
+        }
+        let state = lock_unpoisoned(&self.current_state).clone();
+        if matches!(state, IslandState::Hidden | IslandState::GameStrip) {
+            return None;
+        }
+        let hwnd_raw = self.hwnd_raw.load(Ordering::Acquire);
+        if hwnd_raw == 0 {
+            return None;
+        }
+        let hit = self.current_hit_rect();
+        if !hit.visible {
+            return None;
+        }
+        let w = hit.right.saturating_sub(hit.left);
+        let h = hit.bottom.saturating_sub(hit.top);
+        if w <= 0 || h <= 0 {
+            return None;
+        }
+        let mut rect = RECT::default();
+        // SAFETY: `hwnd_raw` is the live overlay HWND owned by this process and `rect` is valid stack storage.
+        unsafe { GetWindowRect(HWND(hwnd_raw as *mut c_void), &mut rect) }.ok()?;
+
+        let dpi = self.current_dpi();
+        let is_notch = self.is_notch();
+        let logical_radius: u32 = match state {
+            IslandState::Collapsed => {
+                if is_notch {
+                    18
+                } else {
+                    16
+                }
+            }
+            IslandState::Pill(_) => 18,
+            IslandState::DropZone | IslandState::Expanded(_) => {
+                if is_notch {
+                    22
+                } else {
+                    24
+                }
+            }
+            IslandState::GameStrip | IslandState::Hidden => 0,
+        };
+        let corner_radius = scale_logical(logical_radius, dpi) as f32;
+        let ear_radius = if is_notch {
+            scale_logical(12, dpi) as f32
+        } else {
+            0.0
+        };
+
+        Some(LiquidShellGeometry {
+            x: rect.left.saturating_add(hit.left),
+            y: rect.top.saturating_add(hit.top),
+            width: w,
+            height: h,
+            corner_radius,
+            is_notch,
+            ear_radius,
+        })
     }
 
     /// Returns `true` when the overlay HWND is currently hidden (`SW_HIDE`).

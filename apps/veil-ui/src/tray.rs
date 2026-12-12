@@ -34,6 +34,7 @@ pub enum TrayUiMessage {
     MenuClicked(String),
     DeckRunningChanged(bool),
     SyncAnimations,
+    SyncLiquidBackdrop,
     SyncMonitors,
     AlbumAccentChanged([u8; 3]),
     OpenSettings,
@@ -47,6 +48,8 @@ pub enum TrayUiMessage {
     SettingsSetTopMarginPx(i32),
     SettingsSetCornerStyle(i32),
     SettingsSetSurface(i32),
+    SettingsSetLiquidTransparency(i32),
+    FlushLiquidTransparencyConfig,
     SettingsSetAccentMode(i32),
     SettingsSetCustomAccentHsv {
         h: i32,

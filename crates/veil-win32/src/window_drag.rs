@@ -109,6 +109,8 @@ pub fn attach_frameless_drag_subclass(
     }
 }
 
+// SAFETY: Standard Win32 `SUBCLASSPROC` callback invoked by `ComCtl32` on the owning UI thread
+// with the valid subclassed `hwnd` and value-packed `dw_ref_data` set by `attach_frameless_drag_subclass`.
 unsafe extern "system" fn frameless_drag_subclass_proc(
     hwnd: HWND,
     msg: u32,
