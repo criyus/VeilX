@@ -1,6 +1,5 @@
 use std::ffi::c_void;
 use std::marker::PhantomData;
-use std::mem::size_of;
 use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicPtr, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
@@ -9,20 +8,21 @@ use std::thread::JoinHandle;
 use veil_core::{IslandEvent, IslandState, LogicalSize, MonitorInfo, DEFAULT_TOP_MARGIN_PX};
 use tokio::sync::{mpsc, watch};
 use tracing::{debug, trace, warn};
-use windows::core::BOOL;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
-use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
 use windows::Win32::Graphics::Gdi::{
     RedrawWindow, ScreenToClient, RDW_ALLCHILDREN, RDW_FRAME, RDW_INVALIDATE, RDW_UPDATENOW,
 };
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetWindowLongPtrW, GetWindowRect, PostMessageW, SetWindowLongPtrW, SetWindowPos, ShowWindow,
-    GWL_EXSTYLE, HTTRANSPARENT, HWND_TOPMOST, MA_NOACTIVATE, STYLESTRUCT, SWP_FRAMECHANGED,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOWNOACTIVATE, WINDOWPOS,
-    WM_APP, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_MOUSEACTIVATE, WM_NCDESTROY, WM_NCHITTEST,
-    WM_STYLECHANGING, WM_WINDOWPOSCHANGING, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+    GetWindowLongPtrW, GetWindowRect, KillTimer, PostMessageW, SetTimer, SetWindowLongPtrW,
+    SetWindowPos, ShowWindow, GWL_EXSTYLE, GWL_STYLE, HTTRANSPARENT, HWND_TOPMOST, MA_NOACTIVATE,
+    PBT_APMPOWERSTATUSCHANGE, PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, STYLESTRUCT,
+    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE,
+    SW_SHOWNOACTIVATE, WINDOWPOS, WM_APP, WM_DISPLAYCHANGE, WM_DPICHANGED,
+    WM_DWMCOMPOSITIONCHANGED, WM_MOUSEACTIVATE, WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCDESTROY,
+    WM_NCHITTEST, WM_POWERBROADCAST, WM_STYLECHANGING, WM_TIMER, WM_WINDOWPOSCHANGING,
+    WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_EX_TRANSPARENT,
 };
 
 use crate::dpi::{
@@ -30,6 +30,10 @@ use crate::dpi::{
 };
 use crate::error::Win32Error;
 use crate::fullscreen::{post_quit_to_monitor_thread, spawn_fullscreen_monitor_with_tid};
+use crate::gpu_reset::{
+    enforce_frameless_transparent_style, sanitize_frameless_exstyle_bits,
+    sanitize_frameless_style_bits, DxgiDisplayResetProbe,
+};
 use crate::geometry::{
     clamp_top_margin_px, collapsed_logical_width, compute_monitor_canvas_rect,
     compute_top_center_rect, corner_radius_px, is_point_in_rounded_rect, scale_logical,
@@ -43,6 +47,10 @@ use crate::monitor::enumerate_monitors;
 
 const EXTERNAL_SUBCLASS_ID: usize = 0x4F4E_4F54; // "ONOT"
 const WM_APP_REAPPLY_MONITOR: u32 = WM_APP + 10;
+const TIMER_ID_DWM_REENFORCE: usize = 0x5658_0001;
+const TIMER_ID_STARTUP_REENFORCE: usize = 0x5658_0002;
+const DWM_REENFORCE_DELAY_MS: u32 = 350;
+const STARTUP_REENFORCE_DELAY_MS: u32 = 1_500;
 
 /// Fixed logical canvas size (500x230 px at 96 DPI) used by the Slint overlay HWND so
 /// expand/collapse and `GameStrip` (`480x26`) animations run at 60 FPS inside Slint without
@@ -210,6 +218,8 @@ fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     }
 }
 
+type PowerStatusCallback = Arc<dyn Fn() + Send + Sync>;
+
 /// Shared zero-flicker overlay state controller synchronized between the Slint UI thread
 /// and the Win32 `WM_NCHITTEST` / `WM_DPICHANGED` subclass callback.
 #[derive(Clone)]
@@ -224,6 +234,7 @@ pub struct ExternalOverlayController {
     target_monitor: Arc<Mutex<Option<MonitorInfo>>>,
     is_hidden: Arc<AtomicBool>,
     reapply_pending: Arc<AtomicBool>,
+    on_power_status_changed: Arc<Mutex<Option<PowerStatusCallback>>>,
     options: ExternalOverlayOptions,
 }
 
@@ -248,8 +259,15 @@ impl ExternalOverlayController {
             target_monitor: Arc::new(Mutex::new(None)),
             is_hidden: Arc::new(AtomicBool::new(false)),
             reapply_pending: Arc::new(AtomicBool::new(false)),
+            on_power_status_changed: Arc::new(Mutex::new(None)),
             options,
         }
+    }
+
+    /// Registers a zero-polling callback invoked when Windows sends `WM_POWERBROADCAST` with
+    /// `PBT_APMPOWERSTATUSCHANGE` (AC plug/unplug or battery level/charging change).
+    pub fn set_power_status_callback(&self, callback: PowerStatusCallback) {
+        *lock_unpoisoned(&self.on_power_status_changed) = Some(callback);
     }
 
     /// Returns the most recently observed DPI for the attached window.
@@ -578,6 +596,7 @@ struct SubclassContext {
     event_tx: mpsc::Sender<IslandEvent>,
     controller: ExternalOverlayController,
     owner_slot: Arc<AtomicPtr<SubclassContext>>,
+    dxgi_probe: Mutex<DxgiDisplayResetProbe>,
 }
 
 /// Thread-affine RAII guard attaching non-activating fixed-canvas overlay styles,
@@ -615,6 +634,11 @@ impl AttachedOverlayGuard {
     pub fn detach(&mut self) {
         let ptr = self.ctx_slot.swap(ptr::null_mut(), Ordering::AcqRel);
         if !ptr.is_null() {
+            // SAFETY: Cancels any pending one-shot DWM/startup reinforcement timers on `self.hwnd`.
+            unsafe {
+                let _ = KillTimer(Some(self.hwnd), TIMER_ID_DWM_REENFORCE);
+                let _ = KillTimer(Some(self.hwnd), TIMER_ID_STARTUP_REENFORCE);
+            }
             // SAFETY: Matches the successful `SetWindowSubclass` on `self.hwnd` on this UI
             // thread. Removing before freeing guarantees `external_subclass_proc` will never
             // dereference `ptr` after drop.
@@ -664,18 +688,7 @@ pub fn attach_overlay_to_hwnd_with_controller(
     enable_per_monitor_v2();
     let hwnd_win = HWND(hwnd as *mut c_void);
 
-    // SAFETY: `GetWindowLongPtrW` and `SetWindowLongPtrW` modify the extended style bits
-    // of the valid window `hwnd_win` on its owning UI thread to keep it topmost, hidden from
-    // taskbar/Alt+Tab, and non-activating.
-    unsafe {
-        let current_ex = GetWindowLongPtrW(hwnd_win, GWL_EXSTYLE);
-        let add_flags = (WS_EX_TOPMOST.0 | WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0) as isize;
-        let remove_flags = WS_EX_APPWINDOW.0 as isize;
-        let next_ex = (current_ex | add_flags) & !remove_flags;
-        SetWindowLongPtrW(hwnd_win, GWL_EXSTYLE, next_ex);
-    }
-
-    apply_dwm_attributes(hwnd_win);
+    enforce_frameless_transparent_style(hwnd);
 
     let initial_dpi = window_dpi(hwnd_win);
     let top_margin = controller.current_top_margin_px();
@@ -703,6 +716,7 @@ pub fn attach_overlay_to_hwnd_with_controller(
         event_tx,
         controller: controller.clone(),
         owner_slot: Arc::clone(&ctx_slot),
+        dxgi_probe: Mutex::new(DxgiDisplayResetProbe::new()),
     });
     let ctx_ptr = Box::into_raw(ctx);
     ctx_slot.store(ctx_ptr, Ordering::Release);
@@ -728,6 +742,19 @@ pub fn attach_overlay_to_hwnd_with_controller(
         }
         return Err(Win32Error::SubclassFailed);
     }
+
+    // One-shot startup reinforcement (1500 ms, killed immediately in `WM_TIMER`) to defeat
+    // Windows 11 PC-boot / autostart DWM initialization races with 0% ongoing CPU usage.
+    // SAFETY: `hwnd_win` is our valid subclassed HWND; `TIMER_ID_STARTUP_REENFORCE` is killed
+    // on its first firing in `WM_TIMER` and on `WM_NCDESTROY` / `detach`.
+    let _ = unsafe {
+        SetTimer(
+            Some(hwnd_win),
+            TIMER_ID_STARTUP_REENFORCE,
+            STARTUP_REENFORCE_DELAY_MS,
+            None,
+        )
+    };
 
     debug!(
         hwnd,
@@ -934,24 +961,6 @@ fn schedule_reapply_monitor(hwnd: HWND, dpi: u32, pending: &AtomicBool) {
     }
 }
 
-fn apply_dwm_attributes(hwnd: HWND) {
-    let dark_mode = BOOL::from(true);
-    let dark_size = u32::try_from(size_of::<BOOL>()).unwrap_or(4);
-    // SAFETY: Passes a valid pointer and byte size of `BOOL` for `DWMWA_USE_IMMERSIVE_DARK_MODE`.
-    // `DWMWA_SYSTEMBACKDROP_TYPE` is intentionally omitted so the fixed 460x230 canvas stays
-    // 100% transparent without a full-rectangle Acrylic box.
-    if let Err(err) = unsafe {
-        DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_USE_IMMERSIVE_DARK_MODE,
-            ptr::from_ref(&dark_mode).cast::<c_void>(),
-            dark_size,
-        )
-    } {
-        debug!(error = %err, "DWMWA_USE_IMMERSIVE_DARK_MODE unsupported on this Windows build");
-    }
-}
-
 // SAFETY: Comctl32 subclass callback invoked synchronously on the HWND's UI thread.
 unsafe extern "system" fn external_subclass_proc(
     hwnd: HWND,
@@ -962,6 +971,19 @@ unsafe extern "system" fn external_subclass_proc(
     ref_data: usize,
 ) -> LRESULT {
     match msg {
+        WM_NCCALCSIZE => {
+            if wparam.0 != 0 {
+                // Return 0 directly so Windows 11 DWM never reserves a 1 px border or caption/close
+                // non-client area even after `Win+Ctrl+Shift+B` or display/DWM resets.
+                return LRESULT(0);
+            }
+            // SAFETY: Forward `wparam == 0` query to next procedure in subclass chain.
+            unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
+        }
+        WM_NCACTIVATE => {
+            // Prevent default Windows non-client frame painting on activation/deactivation.
+            LRESULT(1)
+        }
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
         WM_WINDOWPOSCHANGING => {
             if ref_data != 0 && lparam.0 != 0 {
@@ -986,18 +1008,24 @@ unsafe extern "system" fn external_subclass_proc(
             unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
         }
         WM_STYLECHANGING => {
-            if wparam.0 as i32 == GWL_EXSTYLE.0 {
-                let style_ptr = lparam.0 as *mut STYLESTRUCT;
-                if !style_ptr.is_null() {
+            let style_ptr = lparam.0 as *mut STYLESTRUCT;
+            if !style_ptr.is_null() {
+                if wparam.0 as i32 == GWL_STYLE.0 {
                     // SAFETY: Windows passes a valid mutable `STYLESTRUCT` in `lparam` for
-                    // `WM_STYLECHANGING`. Preserving our non-activating overlay bits allows
-                    // `winit::window::Window::set_cursor_hittest` to toggle `WS_EX_TRANSPARENT |
-                    // WS_EX_LAYERED` without clearing `WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE`
-                    // or re-adding `WS_EX_APPWINDOW`.
+                    // `WM_STYLECHANGING`. Stripping caption/border/sysmenu bits and preserving
+                    // `WS_POPUP` prevents `winit` or DWM from restoring window chrome.
                     unsafe {
-                        let add_flags = WS_EX_TOPMOST.0 | WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0;
-                        let remove_flags = WS_EX_APPWINDOW.0;
-                        (*style_ptr).styleNew = ((*style_ptr).styleNew | add_flags) & !remove_flags;
+                        (*style_ptr).styleNew =
+                            sanitize_frameless_style_bits((*style_ptr).styleNew);
+                    }
+                } else if wparam.0 as i32 == GWL_EXSTYLE.0 {
+                    // SAFETY: Windows passes a valid mutable `STYLESTRUCT` in `lparam` for
+                    // `WM_STYLECHANGING`. Stripping 3D/modal/app-window edges while preserving
+                    // `WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE` keeps click-through
+                    // toggles from restoring taskbar chrome or window edges.
+                    unsafe {
+                        (*style_ptr).styleNew =
+                            sanitize_frameless_exstyle_bits((*style_ptr).styleNew);
                     }
                 }
             }
@@ -1041,14 +1069,17 @@ unsafe extern "system" fn external_subclass_proc(
             }
         }
         WM_DISPLAYCHANGE => {
+            let mut factory_stale = false;
             if ref_data != 0 {
                 let ctx_ptr = ref_data as *const SubclassContext;
                 // SAFETY: `ref_data` points to our live `SubclassContext` installed via
                 // `SetWindowSubclass` and only freed after `RemoveWindowSubclass`.
                 let ctx = unsafe { &*ctx_ptr };
+                factory_stale = lock_unpoisoned(&ctx.dxgi_probe).check_factory_stale_and_refresh();
                 let monitors = enumerate_monitors();
                 debug!(
                     monitor_count = monitors.len(),
+                    dxgi_factory_stale = factory_stale,
                     "external overlay received WM_DISPLAYCHANGE; re-enumerated monitors"
                 );
                 if let Err(err) = ctx.event_tx.try_send(IslandEvent::MonitorsChanged(monitors)) {
@@ -1056,6 +1087,94 @@ unsafe extern "system" fn external_subclass_proc(
                 }
             }
             // SAFETY: Forward `WM_DISPLAYCHANGE` to next procedure in subclass chain.
+            let result = unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) };
+            enforce_frameless_transparent_style(hwnd.0 as isize);
+            // SAFETY: Coalesced one-shot 350 ms timer (killed on first fire in `WM_TIMER`)
+            // re-enforces frameless transparency after DWM finishes display reconfiguration.
+            let _ = unsafe {
+                SetTimer(
+                    Some(hwnd),
+                    TIMER_ID_DWM_REENFORCE,
+                    DWM_REENFORCE_DELAY_MS,
+                    None,
+                )
+            };
+            let _ = factory_stale;
+            result
+        }
+        WM_DWMCOMPOSITIONCHANGED => {
+            if ref_data != 0 {
+                let ctx_ptr = ref_data as *const SubclassContext;
+                // SAFETY: `ref_data` points to our live `SubclassContext` installed via
+                // `SetWindowSubclass` and only freed after `RemoveWindowSubclass`.
+                let ctx = unsafe { &*ctx_ptr };
+                let factory_stale =
+                    lock_unpoisoned(&ctx.dxgi_probe).check_factory_stale_and_refresh();
+                debug!(
+                    dxgi_factory_stale = factory_stale,
+                    "external overlay received WM_DWMCOMPOSITIONCHANGED; enforcing frameless DWM transparency"
+                );
+            }
+            // SAFETY: Forward `WM_DWMCOMPOSITIONCHANGED` to next procedure in subclass chain first.
+            let result = unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) };
+            enforce_frameless_transparent_style(hwnd.0 as isize);
+            // SAFETY: Coalesced one-shot 350 ms timer (killed on first fire in `WM_TIMER`)
+            // catches delayed Windows 11 DWM frame restoration after `Win+Ctrl+Shift+B`.
+            let _ = unsafe {
+                SetTimer(
+                    Some(hwnd),
+                    TIMER_ID_DWM_REENFORCE,
+                    DWM_REENFORCE_DELAY_MS,
+                    None,
+                )
+            };
+            result
+        }
+        WM_POWERBROADCAST => {
+            let is_resume = wparam.0 == PBT_APMRESUMEAUTOMATIC as usize
+                || wparam.0 == PBT_APMRESUMESUSPEND as usize;
+            let is_power_status = wparam.0 == PBT_APMPOWERSTATUSCHANGE as usize;
+            // SAFETY: Forward `WM_POWERBROADCAST` to next procedure in subclass chain first.
+            let result = unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) };
+            if is_resume {
+                debug!(
+                    event = wparam.0,
+                    "external overlay received WM_POWERBROADCAST resume; enforcing frameless DWM transparency"
+                );
+                enforce_frameless_transparent_style(hwnd.0 as isize);
+                // SAFETY: One-shot 350 ms timer (killed on first fire in `WM_TIMER`) covers
+                // post-sleep DWM composition re-initialization.
+                let _ = unsafe {
+                    SetTimer(
+                        Some(hwnd),
+                        TIMER_ID_DWM_REENFORCE,
+                        DWM_REENFORCE_DELAY_MS,
+                        None,
+                    )
+                };
+            }
+            if (is_power_status || is_resume) && ref_data != 0 {
+                let ctx_ptr = ref_data as *const SubclassContext;
+                // SAFETY: `ref_data` points to our live `SubclassContext` installed via
+                // `SetWindowSubclass` and freed only after `RemoveWindowSubclass`.
+                let cb = unsafe {
+                    lock_unpoisoned(&(*ctx_ptr).controller.on_power_status_changed).clone()
+                };
+                if let Some(callback) = cb {
+                    callback();
+                }
+            }
+            result
+        }
+        WM_TIMER => {
+            if wparam.0 == TIMER_ID_DWM_REENFORCE || wparam.0 == TIMER_ID_STARTUP_REENFORCE {
+                // SAFETY: Immediately cancels the one-shot timer on its owning thread so it never
+                // repeats (0% idle CPU).
+                let _ = unsafe { KillTimer(Some(hwnd), wparam.0) };
+                enforce_frameless_transparent_style(hwnd.0 as isize);
+                return LRESULT(0);
+            }
+            // SAFETY: Forward unrelated timers to the next procedure in the subclass chain.
             unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
         }
         WM_DPICHANGED => {
@@ -1219,6 +1338,11 @@ unsafe extern "system" fn external_subclass_proc(
             LRESULT(0)
         }
         WM_NCDESTROY => {
+            // SAFETY: Cancels any pending one-shot DWM/startup reinforcement timers during teardown.
+            unsafe {
+                let _ = KillTimer(Some(hwnd), TIMER_ID_DWM_REENFORCE);
+                let _ = KillTimer(Some(hwnd), TIMER_ID_STARTUP_REENFORCE);
+            }
             if ref_data != 0 {
                 let ctx_ptr = ref_data as *mut SubclassContext;
                 // SAFETY: `ref_data` points to `SubclassContext`; atomically claim ownership via

@@ -3,84 +3,44 @@ import {
     MediaIcon,
     ShelfIcon,
     DeckIcon,
-    PrevIcon,
     PlayIcon,
     PauseIcon,
-    NextIcon,
     TrashIcon,
     FolderIcon,
     PowerIcon,
-    VolumeIcon,
-    VolumeMuteIcon,
     MicIcon,
     MicMutedIcon,
     ClipboardIcon,
     PinIcon,
     PinFilledIcon,
-    SettingsIcon,
     TimerIcon,
     ResetIcon,
-    WeatherSunIcon,
-    WeatherPartlyIcon,
-    WeatherCloudIcon,
-    WeatherRainIcon,
-    WeatherSnowIcon,
-    WeatherStormIcon,
     TextTypeIcon,
     LinkGlobeIcon,
     ImageCardIcon,
     PaletteIcon,
     CloseIcon,
     PhoneIcon,
-    MusicNoteBadgeIcon,
     CheckIcon,
     CopyIcon,
-    LauncherIcon,
     CameraIcon,
     ScissorsIcon,
     PlusIcon,
     ShelfFileIcon,
 } from "icons.slint";
 import { VeilIconButton, VeilPillButton, VeilScrollArrow, VeilDivider } from "components.slint";
+import { TodoItemData, WidgetGrid, WidgetSlotState } from "widgets.slint";
+import {
+    NotchEarLeft,
+    NotchEarRight,
+    IslandCollapsedView,
+    IslandTopNavBar,
+    IslandMediaView,
+    IslandGameStripView,
+} from "island_views.slint";
+export { TodoItemData, WidgetSlotState } from "widgets.slint";
 export { MonitorOptionData, SettingsWindow, WeatherLocationData } from "settings.slint";
 export { PhoneShareWindow } from "phone_share.slint";
-
-component WeatherGlyph inherits Rectangle {
-    in property <int> kind: 0;
-    in property <color> icon-color: #ffffff;
-    background: transparent;
-
-    if root.kind == 0: WeatherSunIcon {
-        width: 100%;
-        height: 100%;
-        icon-color: root.icon-color;
-    }
-    if root.kind == 1: WeatherPartlyIcon {
-        width: 100%;
-        height: 100%;
-        icon-color: root.icon-color;
-    }
-    if root.kind == 2: WeatherCloudIcon {
-        width: 100%;
-        height: 100%;
-        icon-color: root.icon-color;
-    }
-    if root.kind == 3: WeatherRainIcon {
-        width: 100%;
-        height: 100%;
-        icon-color: root.icon-color;
-    }
-    if root.kind == 4: WeatherSnowIcon {
-        width: 100%;
-        height: 100%;
-        icon-color: root.icon-color;
-    }
-    if root.kind == 5: WeatherStormIcon {
-        width: 100%;
-        height: 100%;
-        icon-color: root.icon-color;
-    }
-}
 
 export struct ShelfItemData {
     id: int,
@@ -122,45 +82,6 @@ export struct LauncherSlotData {
     initial: string,
     icon: image,
     has-icon: bool,
-}
-
-component NavIconButton inherits Rectangle {
-    in property <bool> active: false;
-    in property <bool> badge: false;
-    in property <color> badge-color: Theme.status-live;
-    out property <bool> hovered: ta.has-hover;
-    callback clicked();
-
-    width: 28px;
-    height: 28px;
-    background: transparent;
-
-    @children
-
-    // Crisp 3x3 active indicator dot directly beneath the icon
-    Rectangle {
-        width: 3px;
-        height: 3px;
-        border-radius: 1px;
-        x: (parent.width - self.width) / 2;
-        y: 24px;
-        background: root.active ? Theme.icon-active : transparent;
-        animate background { duration: 150ms; easing: ease-out; }
-    }
-
-    if root.badge && !root.active: Rectangle {
-        width: 4px;
-        height: 4px;
-        border-radius: 2px;
-        x: 21px;
-        y: 2px;
-        background: root.badge-color;
-    }
-
-    ta := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
-    }
 }
 
 export component IslandWindow inherits Window {
@@ -295,6 +216,30 @@ export component IslandWindow inherits Window {
     in property <int> missing-clipboard-id: -1;
     in property <[LauncherSlotData]> launcher-slots: [];
 
+    // 2x2 customizable per-slot Widgets tab state (zero idle timers/polling)
+    in property <WidgetSlotState> widget-slot-0;
+    in property <WidgetSlotState> widget-slot-1;
+    in property <WidgetSlotState> widget-slot-2;
+    in property <WidgetSlotState> widget-slot-3;
+    in property <string> widget-local-time: "00:00";
+    in property <string> widget-weekday-short: "Pzt";
+    in property <string> weather-city-text: "Istanbul";
+    in property <string> weather-condition-text: "Yükleniyor";
+    in property <string> weather-high-low-text: "";
+    in property <[TodoItemData]> todo-items: [];
+    in property <int> todo-remaining: 0;
+    in-out property <bool> todo-adding: false;
+    in-out property <string> todo-draft: "";
+    in property <bool> battery-has-battery: false;
+    in property <int> battery-percent: 100;
+    in property <bool> battery-charging: false;
+    in property <string> battery-percent-text: "%100";
+    in property <string> battery-sub-text: "AC Güç";
+    in property <int> widget-sys-cpu-percent: 0;
+    in property <int> widget-sys-ram-percent: 0;
+    in property <string> widget-sys-cpu-text: "0%";
+    in property <string> widget-sys-ram-text: "0%";
+
     in property <bool> deck-running: false;
     in property <string> deck-url: "";
     in property <string> deck-address: "";
@@ -372,6 +317,14 @@ export component IslandWindow inherits Window {
     callback launcher-record();
     callback launcher-slot-clicked(int);
     callback launcher-slot-remove(int);
+    callback widget-todo-adding-changed(bool);
+    callback widget-todo-add(string);
+    callback widget-todo-toggle(int);
+    callback widget-todo-delete(int);
+    callback widget-timer-toggle(int);
+    callback widget-timer-reset(int);
+    callback widget-timer-add-secs(int, int);
+    callback widget-photo-pick-requested(int);
 
     // Fixed 500x230 transparent canvas eliminates Win32 SetWindowPos resize flicker.
     width: 500px;
@@ -424,117 +377,17 @@ export component IslandWindow inherits Window {
             border-bottom-right-radius: parent.border-bottom-right-radius;
             clip: true;
 
-        // === MODE 0: COLLAPSED ===
-        if root.active-layer == "collapsed": Rectangle {
+        // === MODE 0: COLLAPSED (Shared 1:1 IslandCollapsedView) ===
+        if root.active-layer == "collapsed": IslandCollapsedView {
             visible: root.active-layer == "collapsed";
-            width: 100%;
-            height: 100%;
-
-            // 0 = Minimal: sleek centered indicator bar
-            if root.idle-display == 0: Rectangle {
-                width: 28px;
-                height: 3px;
-                border-radius: 1.5px;
-                background: #ffffff22;
-                x: (parent.width - self.width) / 2;
-                y: (parent.height - self.height) / 2;
-            }
-
-            // 1 = Clock: centered crisp HH:MM
-            if root.idle-display == 1: Text {
-                width: 100%;
-                height: 100%;
-                text: root.idle-clock-text;
-                color: Theme.text-primary;
-                font-family: root.idle-font-family;
-                font-size: 12.5px;
-                font-weight: 600;
-                horizontal-alignment: center;
-                vertical-alignment: center;
-            }
-
-            // 2 = Weather: centered 13px monochrome SVG icon + temperature
-            if root.idle-display == 2: HorizontalLayout {
-                width: 100%;
-                height: 100%;
-                alignment: center;
-                spacing: 5px;
-
-                WeatherGlyph {
-                    width: 13px;
-                    height: 13px;
-                    y: (parent.height - self.height) / 2;
-                    kind: root.weather-available ? root.weather-kind : 2;
-                    icon-color: root.weather-available ? Theme.text-primary : Theme.icon-inactive;
-                }
-
-                Text {
-                    text: root.weather-available ? root.weather-temp-text : "--°";
-                    color: root.weather-available ? Theme.text-primary : Theme.text-muted;
-                    font-family: root.idle-font-family;
-                    font-size: 12.5px;
-                    font-weight: 600;
-                    vertical-alignment: center;
-                }
-            }
-
-            // 3 = ClockAndWeather (164px): Clock | faint divider | Weather icon + temp
-            if root.idle-display == 3: HorizontalLayout {
-                width: 100%;
-                height: 100%;
-                padding-left: 10px;
-                padding-right: (root.mic-muted && root.mic-available) ? 18px : 10px;
-                alignment: center;
-                spacing: 8px;
-
-                Text {
-                    text: root.idle-clock-text;
-                    color: Theme.text-primary;
-                    font-family: root.idle-font-family;
-                    font-size: 12.5px;
-                    font-weight: 600;
-                    vertical-alignment: center;
-                }
-
-                Rectangle {
-                    width: 1px;
-                    height: 11px;
-                    y: (parent.height - self.height) / 2;
-                    background: #ffffff33;
-                }
-
-                HorizontalLayout {
-                    alignment: center;
-                    spacing: 4px;
-
-                    WeatherGlyph {
-                        width: 13px;
-                        height: 13px;
-                        y: (parent.height - self.height) / 2;
-                        kind: root.weather-available ? root.weather-kind : 2;
-                        icon-color: root.weather-available ? Theme.text-primary : Theme.icon-inactive;
-                    }
-
-                    Text {
-                        text: root.weather-available ? root.weather-temp-text : "--°";
-                        color: root.weather-available ? Theme.text-primary : Theme.text-muted;
-                        font-family: root.idle-font-family;
-                        font-size: 12.5px;
-                        font-weight: 600;
-                        vertical-alignment: center;
-                    }
-                }
-            }
-
-            // Discreet persistent mute warning dot when mic is muted
-            if root.mic-muted && root.mic-available: Rectangle {
-                width: 6px;
-                height: 6px;
-                border-radius: 3px;
-                background: #ef4444;
-                x: parent.width - 13px;
-                y: (parent.height - self.height) / 2;
-            }
+            idle-display: root.idle-display;
+            idle-font-family: root.idle-font-family;
+            idle-clock-text: root.idle-clock-text;
+            weather-available: root.weather-available;
+            weather-kind: root.weather-kind;
+            weather-temp-text: root.weather-temp-text;
+            mic-muted: root.mic-muted;
+            mic-available: root.mic-available;
         }
 
         // === MODE 1: PILL (MEDIA OR MIC TOAST) — Minimalist 196x36 ===
@@ -806,572 +659,54 @@ export component IslandWindow inherits Window {
                 opacity: root.is-liquid ? 0.35 : 1.0;
             }
 
-            // Top icon-only navigation bar (5 tabs + hairline divider + Mic & Settings, 18px crisp outline icons)
-            HorizontalLayout {
+            // Shared 1:1 top icon-only navigation bar
+            IslandTopNavBar {
                 x: 0px;
                 y: 8px;
-                width: 100%;
-                height: 28px;
-                alignment: center;
-                spacing: 13px;
-
-                nav-media := NavIconButton {
-                    active: root.active-tab == 0;
-                    clicked => {
-                        if (root.timer-editing) { root.cancel-timer-edit(); }
-                        root.select-tab(0);
-                    }
-
-                    MediaIcon {
-                        width: 18px;
-                        height: 18px;
-                        x: (parent.width - self.width) / 2;
-                        y: 2px;
-                        icon-color: root.active-tab == 0
-                            ? Theme.icon-active
-                            : (nav-media.hovered ? Theme.icon-hover : Theme.icon-inactive);
-                    }
+                active-tab: root.active-tab;
+                interactive: true;
+                accent-color: root.accent-color;
+                shelf-has-items: root.shelf-items.length > 0;
+                deck-running: root.deck-running;
+                timer-running: root.timer-running;
+                timer-finished: root.timer-finished;
+                mic-available: root.mic-available;
+                mic-muted: root.mic-muted;
+                select-tab(tab) => {
+                    if (tab != 4 && root.timer-editing) { root.cancel-timer-edit(); }
+                    root.select-tab(tab);
                 }
-
-                nav-shelf := NavIconButton {
-                    active: root.active-tab == 1;
-                    badge: root.shelf-items.length > 0;
-                    badge-color: root.accent-color;
-                    clicked => {
-                        if (root.timer-editing) { root.cancel-timer-edit(); }
-                        root.select-tab(1);
-                    }
-
-                    ShelfIcon {
-                        width: 18px;
-                        height: 18px;
-                        x: (parent.width - self.width) / 2;
-                        y: 2px;
-                        icon-color: root.active-tab == 1
-                            ? Theme.icon-active
-                            : (nav-shelf.hovered ? Theme.icon-hover : Theme.icon-inactive);
-                    }
-                }
-
-                nav-clipboard := NavIconButton {
-                    active: root.active-tab == 2;
-                    clicked => {
-                        if (root.timer-editing) { root.cancel-timer-edit(); }
-                        root.select-tab(2);
-                    }
-
-                    ClipboardIcon {
-                        width: 18px;
-                        height: 18px;
-                        x: (parent.width - self.width) / 2;
-                        y: 2px;
-                        icon-color: root.active-tab == 2
-                            ? Theme.icon-active
-                            : (nav-clipboard.hovered ? Theme.icon-hover : Theme.icon-inactive);
-                    }
-                }
-
-                nav-deck := NavIconButton {
-                    active: root.active-tab == 3;
-                    badge: root.deck-running;
-                    badge-color: Theme.status-live;
-                    clicked => {
-                        if (root.timer-editing) { root.cancel-timer-edit(); }
-                        root.select-tab(3);
-                    }
-
-                    DeckIcon {
-                        width: 18px;
-                        height: 18px;
-                        x: (parent.width - self.width) / 2;
-                        y: 2px;
-                        icon-color: root.active-tab == 3
-                            ? Theme.icon-active
-                            : (nav-deck.hovered ? Theme.icon-hover : Theme.icon-inactive);
-                    }
-                }
-
-                nav-timer := NavIconButton {
-                    active: root.active-tab == 4;
-                    badge: root.timer-running || root.timer-finished;
-                    badge-color: root.timer-finished ? #22c55e : root.accent-color;
-                    clicked => { root.select-tab(4); }
-
-                    TimerIcon {
-                        width: 18px;
-                        height: 18px;
-                        x: (parent.width - self.width) / 2;
-                        y: 2px;
-                        icon-color: root.active-tab == 4
-                            ? Theme.icon-active
-                            : (nav-timer.hovered ? Theme.icon-hover : Theme.icon-inactive);
-                    }
-                }
-
-                nav-launcher := NavIconButton {
-                    active: root.active-tab == 5;
-                    clicked => {
-                        if (root.timer-editing) { root.cancel-timer-edit(); }
-                        root.select-tab(5);
-                    }
-
-                    LauncherIcon {
-                        width: 18px;
-                        height: 18px;
-                        x: (parent.width - self.width) / 2;
-                        y: 2px;
-                        icon-color: root.active-tab == 5
-                            ? Theme.icon-active
-                            : (nav-launcher.hovered ? Theme.icon-hover : Theme.icon-inactive);
-                    }
-                }
-
-                // Subtle vertical hairline separating primary tabs from utility toggles
-                VeilDivider {
-                    vertical: true;
-                    width: 1px;
-                    height: 14px;
-                    y: (parent.height - self.height) / 2;
-                    divider-color: #ffffff26;
-                }
-
-                // Microphone mute toggle button (28x28 hit area, 18px icon)
-                Rectangle {
-                    width: 28px;
-                    height: 28px;
-                    background: transparent;
-                    opacity: root.mic-available ? (mic-top-ta.pressed ? 0.55 : 1.0) : 0.35;
-
-                    if root.mic-muted: MicMutedIcon {
-                        width: 18px;
-                        height: 18px;
-                        x: (parent.width - self.width) / 2;
-                        y: 2px;
-                        icon-color: #ef4444;
-                    }
-
-                    if !root.mic-muted: MicIcon {
-                        width: 18px;
-                        height: 18px;
-                        x: (parent.width - self.width) / 2;
-                        y: 2px;
-                        icon-color: mic-top-ta.has-hover ? Theme.icon-hover : Theme.icon-inactive;
-                    }
-
-                    mic-top-ta := TouchArea {
-                        mouse-cursor: root.mic-available ? pointer : default;
-                        clicked => {
-                            if root.mic-available {
-                                root.mic-toggle-mute();
-                            }
-                        }
-                    }
-                }
-
-                // Frameless gear button launching the external SettingsWindow (28x28 hit area, 18px icon)
-                Rectangle {
-                    width: 28px;
-                    height: 28px;
-                    background: transparent;
-                    opacity: settings-top-ta.pressed ? 0.55 : 1.0;
-
-                    SettingsIcon {
-                        width: 18px;
-                        height: 18px;
-                        x: (parent.width - self.width) / 2;
-                        y: 2px;
-                        icon-color: settings-top-ta.has-hover ? Theme.icon-hover : Theme.icon-inactive;
-                    }
-
-                    settings-top-ta := TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => { root.open-settings-requested(); }
-                    }
-                }
+                mic-toggle-mute => { root.mic-toggle-mute(); }
+                open-settings-requested => { root.open-settings-requested(); }
             }
 
-            // --- TAB 0: MEDIA ---
-            if root.active-tab == 0: Rectangle {
+            // --- TAB 0: MEDIA (Shared 1:1 IslandMediaView) ---
+            if root.active-tab == 0: IslandMediaView {
                 x: 18px;
                 y: 44px;
-                width: 404px;
-                height: 138px;
-                background: transparent;
-
-                // Upper body: Strict 3-column layout (56px Artwork | Flex Title+Artist | Fixed 108px Controls)
-                HorizontalLayout {
-                    x: 0px;
-                    y: 4px;
-                    width: 404px;
-                    height: 72px;
-                    spacing: 12px;
-
-                    // Column 1: Fixed 56px artwork + bottom-right accent music badge
-                    Rectangle {
-                        width: 56px;
-                        height: 72px;
-                        horizontal-stretch: 0;
-                        background: transparent;
-
-                        Rectangle {
-                            x: 0px;
-                            y: 8px;
-                            width: 56px;
-                            height: 56px;
-                            border-radius: 12px;
-                            background: root.surface-card-bg;
-                            clip: true;
-                            animate background { duration: 180ms; easing: ease-out; }
-
-                            if root.has-media-cover: Image {
-                                width: 100%;
-                                height: 100%;
-                                source: root.media-cover;
-                                image-fit: cover;
-                            }
-
-                            if !root.has-media-cover: MediaIcon {
-                                width: 22px;
-                                height: 22px;
-                                x: (parent.width - self.width) / 2;
-                                y: (parent.height - self.height) / 2;
-                                icon-color: #ffffff44;
-                            }
-                        }
-
-                        // Accent-colored crisp music note badge at bottom-right corner
-                        Rectangle {
-                            x: 34px;
-                            y: 44px;
-                            width: 24px;
-                            height: 24px;
-                            border-radius: 12px;
-                            background: root.accent-color;
-                            border-width: 2px;
-                            border-color: root.is-liquid ? #09090bcc : root.surface-bg;
-
-                            MusicNoteBadgeIcon {
-                                width: 13px;
-                                height: 13px;
-                                x: (parent.width - self.width) / 2;
-                                y: (parent.height - self.height) / 2;
-                                icon-color: #09090b;
-                            }
-                        }
-                    }
-
-                    // Column 2: Flexible title + artist (`min-width: 0px` prevents pushing right controls)
-                    VerticalLayout {
-                        horizontal-stretch: 1;
-                        min-width: 0px;
-                        alignment: center;
-                        spacing: 3px;
-
-                        Text {
-                            text: root.has-media && root.media-title != ""
-                                ? root.media-title
-                                : "Aktif medya yok";
-                            color: Theme.text-primary;
-                            font-size: 15.5px;
-                            font-weight: 700;
-                            horizontal-alignment: left;
-                            overflow: elide;
-                        }
-
-                        Text {
-                            text: root.has-media && root.media-artist != ""
-                                ? root.media-artist
-                                : "Oynatıcı bekleniyor";
-                            color: root.has-media ? root.accent-color : Theme.text-muted;
-                            font-size: 12.5px;
-                            font-weight: 500;
-                            horizontal-alignment: left;
-                            overflow: elide;
-                        }
-                    }
-
-                    // Column 3: Fixed 108px right-anchored transport controls (never shifts with title length)
-                    Rectangle {
-                        width: 108px;
-                        height: 72px;
-                        horizontal-stretch: 0;
-                        background: transparent;
-
-                        HorizontalLayout {
-                            width: 100%;
-                            height: 100%;
-                            spacing: 4px;
-                            alignment: end;
-
-                            VeilIconButton {
-                                width: 30px;
-                                height: 30px;
-                                frameless-fade: true;
-                                y: (parent.height - self.height) / 2;
-                                clicked => { root.media-previous(); }
-
-                                PrevIcon {
-                                    width: 19px;
-                                    height: 19px;
-                                    icon-color: Theme.icon-active;
-                                }
-                            }
-
-                            VeilIconButton {
-                                width: 34px;
-                                height: 34px;
-                                frameless-fade: true;
-                                y: (parent.height - self.height) / 2;
-                                clicked => { root.media-play-pause(); }
-
-                                if !root.media-playing: PlayIcon {
-                                    width: 23px;
-                                    height: 23px;
-                                    icon-color: Theme.icon-active;
-                                }
-
-                                if root.media-playing: PauseIcon {
-                                    width: 22px;
-                                    height: 22px;
-                                    icon-color: Theme.icon-active;
-                                }
-                            }
-
-                            VeilIconButton {
-                                width: 30px;
-                                height: 30px;
-                                frameless-fade: true;
-                                y: (parent.height - self.height) / 2;
-                                clicked => { root.media-next(); }
-
-                                NextIcon {
-                                    width: 19px;
-                                    height: 19px;
-                                    icon-color: Theme.icon-active;
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Lower body: Full-width wavy timeline scrubber + elapsed/remaining timestamps
-                timeline-box := Rectangle {
-                    x: 0px;
-                    y: 94px;
-                    width: 404px;
-                    height: 40px;
-                    background: transparent;
-
-                    property <float> display-progress: scrubber-ta.pressed
-                        ? scrubber-ta.scrub-progress
-                        : clamp(root.media-progress, 0.0, 1.0);
-                    property <length> thumb-x: clamp(self.display-progress * 404px, 0px, 404px);
-                    property <float> wave-amp: root.media-playing ? 1.0 : 0.0;
-                    animate wave-amp { duration: 260ms; easing: ease-in-out; }
-
-                    // Interactive track area (click or drag to seek)
-                    track := Rectangle {
-                        x: 0px;
-                        y: 0px;
-                        width: 404px;
-                        height: 18px;
-                        background: transparent;
-
-                        // Elapsed wavy sine line strictly anchored at x: 0px and clipped at thumb-x
-                        Rectangle {
-                            x: 0px;
-                            y: 2px;
-                            width: clamp(timeline-box.display-progress, 0.0, 1.0) * parent.width;
-                            height: 14px;
-                            clip: true;
-                            background: transparent;
-
-                            Path {
-                                // Fixed full width (448px + 2.2px stroke) with `fit: fill` so X and Y stretch
-                                // independently while `wave-amp` smoothly compresses height on pause.
-                                // Compensates stroke_width/2 (-1.1px) and shifts strictly in [-16px, 0px].
-                                x: -1.1px + (root.media-playing ? -mod(animation-tick() / 1400ms, 1.0) * 16px : 0px);
-                                y: (parent.height - self.height) / 2;
-                                width: 450.2px;
-                                height: 4px + 10px * timeline-box.wave-amp;
-                                viewbox-x: 0;
-                                viewbox-y: 0;
-                                viewbox-width: 448;
-                                viewbox-height: 14;
-                                fit: fill;
-                                stroke: root.accent-color;
-                                stroke-width: 2.2px;
-                                stroke-line-cap: round;
-                                fill: transparent;
-                                opacity: timeline-box.wave-amp;
-                                commands: "M 0 7 C 2.7 3 5.3 3 8 7 C 10.7 11 13.3 11 16 7 C 18.7 3 21.3 3 24 7 C 26.7 11 29.3 11 32 7 C 34.7 3 37.3 3 40 7 C 42.7 11 45.3 11 48 7 C 50.7 3 53.3 3 56 7 C 58.7 11 61.3 11 64 7 C 66.7 3 69.3 3 72 7 C 74.7 11 77.3 11 80 7 C 82.7 3 85.3 3 88 7 C 90.7 11 93.3 11 96 7 C 98.7 3 101.3 3 104 7 C 106.7 11 109.3 11 112 7 C 114.7 3 117.3 3 120 7 C 122.7 11 125.3 11 128 7 C 130.7 3 133.3 3 136 7 C 138.7 11 141.3 11 144 7 C 146.7 3 149.3 3 152 7 C 154.7 11 157.3 11 160 7 C 162.7 3 165.3 3 168 7 C 170.7 11 173.3 11 176 7 C 178.7 3 181.3 3 184 7 C 186.7 11 189.3 11 192 7 C 194.7 3 197.3 3 200 7 C 202.7 11 205.3 11 208 7 C 210.7 3 213.3 3 216 7 C 218.7 11 221.3 11 224 7 C 226.7 3 229.3 3 232 7 C 234.7 11 237.3 11 240 7 C 242.7 3 245.3 3 248 7 C 250.7 11 253.3 11 256 7 C 258.7 3 261.3 3 264 7 C 266.7 11 269.3 11 272 7 C 274.7 3 277.3 3 280 7 C 282.7 11 285.3 11 288 7 C 290.7 3 293.3 3 296 7 C 298.7 11 301.3 11 304 7 C 306.7 3 309.3 3 312 7 C 314.7 11 317.3 11 320 7 C 322.7 3 325.3 3 328 7 C 330.7 11 333.3 11 336 7 C 338.7 3 341.3 3 344 7 C 346.7 11 349.3 11 352 7 C 354.7 3 357.3 3 360 7 C 362.7 11 365.3 11 368 7 C 370.7 3 373.3 3 376 7 C 378.7 11 381.3 11 384 7 C 386.7 3 389.3 3 392 7 C 394.7 11 397.3 11 400 7 C 402.7 3 405.3 3 408 7 C 410.7 11 413.3 11 416 7 C 418.7 3 421.3 3 424 7 C 426.7 11 429.3 11 432 7 C 434.7 3 437.3 3 440 7 C 442.7 11 445.3 11 448 7";
-                            }
-
-                            // Smooth flat line taking over seamlessly as wave-amp animates to 0.0
-                            Rectangle {
-                                x: 0px;
-                                y: (parent.height - self.height) / 2;
-                                width: parent.width;
-                                height: 2px;
-                                border-radius: 1px;
-                                background: root.accent-color;
-                                opacity: 1.0 - timeline-box.wave-amp;
-                            }
-                        }
-
-                        // Remaining flat hairline starting immediately right of the vertical cursor
-                        Rectangle {
-                            x: min(parent.width, timeline-box.thumb-x + 3px);
-                            y: 8px;
-                            width: max(0px, parent.width - self.x);
-                            height: 2px;
-                            border-radius: 1px;
-                            background: Theme.track-inactive;
-                        }
-
-                        // Vertical white pill cursor (3px x 12px) at the exact transition point
-                        Rectangle {
-                            x: clamp(timeline-box.thumb-x - self.width / 2, 0px, parent.width - self.width);
-                            y: 3px;
-                            width: 3px;
-                            height: 12px;
-                            border-radius: 1.5px;
-                            background: Theme.icon-active;
-                        }
-
-                        scrubber-ta := TouchArea {
-                            property <float> scrub-progress: 0.0;
-                            mouse-cursor: pointer;
-
-                            pointer-event(ev) => {
-                                if ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left {
-                                    self.scrub-progress = clamp((self.mouse-x / 1px) / 404.0, 0.0, 1.0);
-                                }
-                                if ev.kind == PointerEventKind.up && ev.button == PointerEventButton.left {
-                                    self.scrub-progress = clamp((self.mouse-x / 1px) / 404.0, 0.0, 1.0);
-                                    if root.media-duration-ms > 0 {
-                                        root.media-seek(round(self.scrub-progress * root.media-duration-ms));
-                                    }
-                                }
-                            }
-                            moved => {
-                                if self.pressed {
-                                    self.scrub-progress = clamp((self.mouse-x / 1px) / 404.0, 0.0, 1.0);
-                                }
-                            }
-                        }
-                    }
-
-                    // Timestamps & centered compact Windows master volume control
-                    Text {
-                        x: 0px;
-                        y: 23px;
-                        text: root.media-elapsed-text;
-                        color: Theme.text-muted;
-                        font-family: Theme.font-mono;
-                        font-size: 11px;
-                        font-weight: 500;
-                    }
-
-                    // Compact inline volume control centered between elapsed & remaining
-                    Rectangle {
-                        x: (404px - self.width) / 2;
-                        y: 20px;
-                        width: 130px;
-                        height: 18px;
-                        background: transparent;
-
-                        // Clickable mute toggle speaker icon
-                        mute-btn := VeilIconButton {
-                            x: 0px;
-                            y: 0px;
-                            width: 18px;
-                            height: 18px;
-                            frameless-fade: true;
-                            clicked => { root.audio-toggle-mute(); }
-
-                            if !root.audio-muted && root.audio-volume > 0.005: VolumeIcon {
-                                width: 13px;
-                                height: 13px;
-                                icon-color: Theme.icon-active;
-                            }
-
-                            if root.audio-muted || root.audio-volume <= 0.005: VolumeMuteIcon {
-                                width: 13px;
-                                height: 13px;
-                                icon-color: #ffffff80;
-                            }
-                        }
-
-                        // Clickable & draggable 104px slim volume bar (3px pill track)
-                        vol-slider := Rectangle {
-                            x: 26px;
-                            y: 0px;
-                            width: 104px;
-                            height: 18px;
-                            background: transparent;
-
-                            property <float> display-volume: vol-ta.pressed
-                                ? vol-ta.drag-volume
-                                : clamp(root.audio-volume, 0.0, 1.0);
-
-                            // Unfilled track (#FFFFFF2E, 3px full rounded)
-                            Rectangle {
-                                x: 0px;
-                                y: 7.5px;
-                                width: 104px;
-                                height: 3px;
-                                border-radius: 1.5px;
-                                background: Theme.track-inactive;
-                                clip: true;
-
-                                // Filled volume level (#FFFFFF active, #FFFFFF4D muted)
-                                Rectangle {
-                                    x: 0px;
-                                    y: 0px;
-                                    width: clamp(vol-slider.display-volume * 104px, 0px, 104px);
-                                    height: 3px;
-                                    border-radius: 1.5px;
-                                    background: root.audio-muted ? #ffffff4d : Theme.icon-active;
-                                }
-                            }
-
-                            vol-ta := TouchArea {
-                                property <float> drag-volume: 0.5;
-                                mouse-cursor: pointer;
-
-                                pointer-event(ev) => {
-                                    if ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left {
-                                        self.drag-volume = clamp((self.mouse-x / 1px) / 104.0, 0.0, 1.0);
-                                        root.audio-set-volume(self.drag-volume);
-                                    }
-                                    if ev.kind == PointerEventKind.up && ev.button == PointerEventButton.left {
-                                        self.drag-volume = clamp((self.mouse-x / 1px) / 104.0, 0.0, 1.0);
-                                        root.audio-set-volume(self.drag-volume);
-                                    }
-                                }
-                                moved => {
-                                    if self.pressed {
-                                        self.drag-volume = clamp((self.mouse-x / 1px) / 104.0, 0.0, 1.0);
-                                        root.audio-set-volume(self.drag-volume);
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    Text {
-                        x: 334px;
-                        y: 23px;
-                        width: 70px;
-                        text: root.media-remaining-text;
-                        color: Theme.text-muted;
-                        font-family: Theme.font-mono;
-                        font-size: 11px;
-                        font-weight: 500;
-                        horizontal-alignment: right;
-                    }
-                }
+                interactive: true;
+                is-liquid: root.is-liquid;
+                surface-bg: root.surface-bg;
+                surface-card-bg: root.surface-card-bg;
+                accent-color: root.accent-color;
+                has-media: root.has-media;
+                media-title: root.media-title;
+                media-artist: root.media-artist;
+                media-playing: root.media-playing;
+                media-cover: root.media-cover;
+                has-media-cover: root.has-media-cover;
+                media-progress: root.media-progress;
+                media-duration-ms: root.media-duration-ms;
+                media-elapsed-text: root.media-elapsed-text;
+                media-remaining-text: root.media-remaining-text;
+                audio-volume: root.audio-volume;
+                audio-muted: root.audio-muted;
+                media-previous => { root.media-previous(); }
+                media-play-pause => { root.media-play-pause(); }
+                media-next => { root.media-next(); }
+                media-seek(ms) => { root.media-seek(ms); }
+                audio-toggle-mute => { root.audio-toggle-mute(); }
+                audio-set-volume(vol) => { root.audio-set-volume(vol); }
             }
 
             // --- TAB 1: SHELF (Horizontal Cards with Previews & Geometric Icons) ---
@@ -2882,216 +2217,91 @@ export component IslandWindow inherits Window {
                     }
                 }
             }
+
+            // --- TAB 6: WIDGETS (Shared 2x2 Per-Slot WidgetGrid) ---
+            if root.active-tab == 6: WidgetGrid {
+                x: 16px;
+                y: 42px;
+                interactive: true;
+                slot-0: root.widget-slot-0;
+                slot-1: root.widget-slot-1;
+                slot-2: root.widget-slot-2;
+                slot-3: root.widget-slot-3;
+                is-liquid: root.is-liquid;
+                card-bg: root.surface-card-bg;
+                card-border: root.surface-border;
+                accent-color: root.accent-color;
+                local-time: root.widget-local-time;
+                weekday-short: root.widget-weekday-short;
+                weather-available: root.weather-available;
+                weather-temp: root.weather-temp-text;
+                weather-kind: root.weather-kind;
+                weather-city: root.weather-city-text;
+                weather-condition: root.weather-condition-text;
+                weather-high-low: root.weather-high-low-text;
+                todo-items: root.todo-items;
+                todo-remaining: root.todo-remaining;
+                todo-adding <=> root.todo-adding;
+                todo-draft <=> root.todo-draft;
+                battery-has-battery: root.battery-has-battery;
+                battery-percent: root.battery-percent;
+                battery-charging: root.battery-charging;
+                battery-percent-text: root.battery-percent-text;
+                battery-sub-text: root.battery-sub-text;
+                sys-cpu-percent: root.widget-sys-cpu-percent;
+                sys-ram-percent: root.widget-sys-ram-percent;
+                sys-cpu-text: root.widget-sys-cpu-text;
+                sys-ram-text: root.widget-sys-ram-text;
+                todo-adding-changed(active) => { root.widget-todo-adding-changed(active); }
+                todo-add(txt) => { root.widget-todo-add(txt); }
+                todo-toggle(id) => { root.widget-todo-toggle(id); }
+                todo-delete(id) => { root.widget-todo-delete(id); }
+                timer-toggle(slot) => { root.widget-timer-toggle(slot); }
+                timer-reset(slot) => { root.widget-timer-reset(slot); }
+                timer-add-secs(slot, s) => { root.widget-timer-add-secs(slot, s); }
+                photo-pick-requested(slot) => { root.widget-photo-pick-requested(slot); }
+            }
         }
 
-        // === MODE 4: GAME STRIP — Monochrome 480x26 Click-Through Telemetry HUD ===
-        if root.active-layer == "game-strip": Rectangle {
+        // === MODE 4: GAME STRIP (Shared 1:1 IslandGameStripView) ===
+        if root.active-layer == "game-strip": IslandGameStripView {
             visible: root.active-layer == "game-strip";
-            width: 480px;
-            height: 26px;
             x: (parent.width - self.width) / 2;
             y: 0px;
-            background: transparent;
-
-            HorizontalLayout {
-                width: 100%;
-                height: 100%;
-                padding-left: 14px;
-                padding-right: (root.mic-muted && root.mic-available) ? 24px : 14px;
-                spacing: 16px;
-                alignment: center;
-
-                // FPS (rendered strictly when enabled and real ETW DXGI frames are arriving)
-                if root.show-fps && root.stats-has-fps: HorizontalLayout {
-                    spacing: 4px;
-                    alignment: center;
-
-                    Text {
-                        text: "FPS";
-                        color: #e5e7eb;
-                        font-family: Theme.font-mono;
-                        font-size: 11.5px;
-                        font-weight: 600;
-                        vertical-alignment: center;
-                    }
-
-                    Text {
-                        text: root.stats-fps-text;
-                        color: #ffffff;
-                        font-family: Theme.font-mono;
-                        font-size: 11.5px;
-                        font-weight: 600;
-                        vertical-alignment: center;
-                    }
-                }
-
-                // CPU
-                if root.show-cpu: HorizontalLayout {
-                    spacing: 4px;
-                    alignment: center;
-
-                    Text {
-                        text: "CPU";
-                        color: #e5e7eb;
-                        font-family: Theme.font-mono;
-                        font-size: 11.5px;
-                        font-weight: 600;
-                        vertical-alignment: center;
-                    }
-
-                    Text {
-                        text: root.stats-cpu-text;
-                        color: #ffffff;
-                        font-family: Theme.font-mono;
-                        font-size: 11.5px;
-                        font-weight: 600;
-                        vertical-alignment: center;
-                    }
-
-                    if root.stats-has-cpu-temp: Text {
-                        text: root.stats-cpu-temp-text;
-                        color: #ffffff;
-                        font-family: Theme.font-mono;
-                        font-size: 11.5px;
-                        font-weight: 600;
-                        vertical-alignment: center;
-                    }
-                }
-
-                // GPU (hidden gracefully when disabled or NVML is unavailable)
-                if root.show-gpu && root.stats-has-gpu: HorizontalLayout {
-                    spacing: 4px;
-                    alignment: center;
-
-                    Text {
-                        text: "GPU";
-                        color: #e5e7eb;
-                        font-family: Theme.font-mono;
-                        font-size: 11.5px;
-                        font-weight: 600;
-                        vertical-alignment: center;
-                    }
-
-                    if root.stats-gpu-text != "": Text {
-                        text: root.stats-gpu-text;
-                        color: #ffffff;
-                        font-family: Theme.font-mono;
-                        font-size: 11.5px;
-                        font-weight: 600;
-                        vertical-alignment: center;
-                    }
-
-                    if root.stats-gpu-temp-text != "": Text {
-                        text: root.stats-gpu-temp-text;
-                        color: root.stats-gpu-hot ? #f97316 : #ffffff;
-                        font-family: Theme.font-mono;
-                        font-size: 11.5px;
-                        font-weight: 600;
-                        vertical-alignment: center;
-                    }
-                }
-
-                // RAM %
-                if root.show-ram: HorizontalLayout {
-                    spacing: 4px;
-                    alignment: center;
-
-                    Text {
-                        text: "RAM";
-                        color: #e5e7eb;
-                        font-family: Theme.font-mono;
-                        font-size: 11.5px;
-                        font-weight: 600;
-                        vertical-alignment: center;
-                    }
-
-                    Text {
-                        text: root.stats-ram-text;
-                        color: #ffffff;
-                        font-family: Theme.font-mono;
-                        font-size: 11.5px;
-                        font-weight: 600;
-                        vertical-alignment: center;
-                    }
-                }
-
-                // Network download throughput
-                if root.show-network: HorizontalLayout {
-                    spacing: 4px;
-                    alignment: center;
-
-                    Text {
-                        text: "↓";
-                        color: #e5e7eb;
-                        font-family: Theme.font-mono;
-                        font-size: 11.5px;
-                        font-weight: 600;
-                        vertical-alignment: center;
-                    }
-
-                    Text {
-                        text: root.stats-net-text;
-                        color: #ffffff;
-                        font-family: Theme.font-mono;
-                        font-size: 11.5px;
-                        font-weight: 600;
-                        vertical-alignment: center;
-                    }
-                }
-
-                // Local clock HH:MM
-                if root.show-clock && root.stats-clock-text != "": Text {
-                    text: root.stats-clock-text;
-                    color: #ffffff;
-                    font-family: Theme.font-mono;
-                    font-size: 11.5px;
-                    font-weight: 600;
-                    vertical-alignment: center;
-                }
-            }
-
-            // Discreet persistent mic-muted red dot on right edge during fullscreen/preview
-            if root.mic-muted && root.mic-available: Rectangle {
-                width: 6px;
-                height: 6px;
-                border-radius: 3px;
-                background: #ef4444;
-                x: parent.width - 14px;
-                y: (parent.height - self.height) / 2;
-            }
+            show-fps: root.show-fps;
+            show-cpu: root.show-cpu;
+            show-gpu: root.show-gpu;
+            show-ram: root.show-ram;
+            show-network: root.show-network;
+            show-clock: root.show-clock;
+            stats-has-fps: root.stats-has-fps;
+            stats-fps-text: root.stats-fps-text;
+            stats-cpu-text: root.stats-cpu-text;
+            stats-has-cpu-temp: root.stats-has-cpu-temp;
+            stats-cpu-temp-text: root.stats-cpu-temp-text;
+            stats-has-gpu: root.stats-has-gpu;
+            stats-gpu-text: root.stats-gpu-text;
+            stats-gpu-temp-text: root.stats-gpu-temp-text;
+            stats-gpu-hot: root.stats-gpu-hot;
+            stats-ram-text: root.stats-ram-text;
+            stats-net-text: root.stats-net-text;
+            stats-clock-text: root.stats-clock-text;
+            mic-muted: root.mic-muted;
+            mic-available: root.mic-available;
         }
         }
     }
 
-    // Concave Mac-notch left & right ear curves painted after shell (transparent in Liquid mode
-    // so the underlying D3D11 HLSL SDF shader draws the seamless refractive glass notch + ears)
-    if root.is-notch: Path {
+    // Concave Mac-notch left & right ear curves painted after shell (shared 1:1 NotchEarLeft/Right)
+    if root.is-notch: NotchEarLeft {
         x: shell.x - 12px;
         y: 0px;
-        width: 13px;
-        height: 12px;
-        viewbox-x: 0;
-        viewbox-y: 0;
-        viewbox-width: 13;
-        viewbox-height: 12;
-        fit: fill;
-        fill: root.resolved-left-ear;
-        animate fill { duration: 180ms; easing: ease-out; }
-        commands: "M 0 0 L 13 0 L 13 12 L 12 12 Q 12 0 0 0 Z";
+        ear-fill: root.resolved-left-ear;
     }
 
-    if root.is-notch: Path {
+    if root.is-notch: NotchEarRight {
         x: shell.x + shell.width - 1px;
         y: 0px;
-        width: 13px;
-        height: 12px;
-        viewbox-x: 0;
-        viewbox-y: 0;
-        viewbox-width: 13;
-        viewbox-height: 12;
-        fit: fill;
-        fill: root.resolved-right-ear;
-        animate fill { duration: 180ms; easing: ease-out; }
-        commands: "M 0 0 L 13 0 Q 1 0 1 12 L 0 12 Z";
+        ear-fill: root.resolved-right-ear;
     }
 }

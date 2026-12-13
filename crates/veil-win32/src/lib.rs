@@ -13,6 +13,7 @@ pub mod external;
 pub mod fps;
 pub mod fullscreen;
 pub mod geometry;
+pub mod gpu_reset;
 pub mod hotkey;
 pub mod hover;
 pub mod input;
@@ -20,7 +21,9 @@ pub mod launcher;
 pub mod liquid_backdrop;
 pub mod monitor;
 pub mod notify;
+pub mod power;
 pub mod single_instance;
+pub mod sys_stats;
 pub mod window_drag;
 
 pub use autostart::{is_autostart_enabled, set_autostart};
@@ -40,17 +43,22 @@ pub use geometry::{
     ScreenRect, COLLAPSED_WIDTH_STANDARD_LOGICAL, COLLAPSED_WIDTH_WIDE_LOGICAL, DEFAULT_DPI,
     DEFAULT_TOP_MARGIN_LOGICAL, ISLAND_TOP_OFFSET_LOGICAL,
 };
+pub use gpu_reset::{
+    enforce_frameless_transparent_style, refresh_dwm_transparent_frame, GpuResetWatcher,
+};
 pub use hotkey::HotkeyWatcher;
 pub use hover::HoverPollerConfig;
 pub use input::Win32InputInjector;
 pub use launcher::{
     capture_fullscreen_bgra, extract_file_icon_rgba, launch_snipping_tool, launch_target_path,
-    pick_application_dialog, trigger_screen_recording,
+    pick_application_dialog, pick_image_file_dialog, trigger_screen_recording,
 };
 pub use liquid_backdrop::{LiquidBackdropWindow, LiquidShellGeometry};
 pub use monitor::{enumerate_monitors, format_monitor_label, monitor_device_for_window};
 pub use notify::{play_timer_alarm_wav, stop_timer_alarm};
+pub use power::{read_system_power_status, SystemPowerInfo};
 pub use single_instance::SingleInstanceGuard;
+pub use sys_stats::{SystemStatsReader, SystemStatsSnapshot};
 pub use window_drag::{
     apply_rounded_window_corners, attach_frameless_drag_subclass, center_window_on_monitor,
     compute_floating_popover_origin, configure_floating_popover, set_window_keyboard_focusable,

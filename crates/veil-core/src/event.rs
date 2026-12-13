@@ -129,7 +129,7 @@ pub enum IslandEvent {
     /// Snapshot of persisted clipboard history items ordered by pinned first, then recency.
     ClipboardUpdated(Vec<ClipboardItem>),
     /// Active runtime configuration was updated live (e.g. from Settings UI or Tray).
-    ConfigUpdated(AppConfig),
+    ConfigUpdated(Box<AppConfig>),
     /// Connected physical monitor list or DPI/geometry layout changed (`EnumDisplayMonitors`).
     MonitorsChanged(Vec<MonitorInfo>),
     /// The monitor hosting the active foreground window changed (`EVENT_SYSTEM_FOREGROUND`).

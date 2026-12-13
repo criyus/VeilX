@@ -235,6 +235,14 @@ fn smoothstep(edge0: f64, edge1: f64, x: f64) -> f64 {
 /// with exact top-left `(0, 0)` and top-right `(w - 1, 0)` RGB colors for `Notch` ears.
 pub fn generate_ambient_backdrop(raw_bytes: &[u8]) -> Option<AmbientMediaBackdrop> {
     let dynamic = image::load_from_memory(raw_bytes).ok()?;
+    generate_ambient_backdrop_from_dynamic(&dynamic)
+}
+
+/// Core anisotropic `6×28` ambient backdrop generator shared by both live SMTC covers and
+/// the Settings preview fallback artwork so visuals match 1:1.
+pub fn generate_ambient_backdrop_from_dynamic(
+    dynamic: &image::DynamicImage,
+) -> Option<AmbientMediaBackdrop> {
     if dynamic.width() == 0 || dynamic.height() == 0 {
         return None;
     }
@@ -291,6 +299,139 @@ pub fn generate_ambient_backdrop(raw_bytes: &[u8]) -> Option<AmbientMediaBackdro
         left_ear_rgb,
         right_ear_rgb,
     })
+}
+
+/// Procedural multi-layered album cover plus its production-pipeline ambient backdrop and
+/// extracted accent RGB, used by `SettingsWindow`'s live preview when no real SMTC media is active.
+#[derive(Debug, Clone)]
+pub struct SamplePreviewMediaArt {
+    pub cover: DecodedRgba,
+    pub ambient: Option<AmbientMediaBackdrop>,
+    pub accent_rgb: [u8; 3],
+}
+
+/// Generates a crisp `128×128` multi-layered sunset/horizon artwork and runs it through the
+/// exact production [`extract_accent_rgb`] and [`generate_ambient_backdrop_from_dynamic`]
+/// pipeline (zero disk I/O, zero `unsafe`).
+pub fn generate_sample_preview_media_art() -> SamplePreviewMediaArt {
+    const SIDE: u32 = 128;
+    let mut img = image::RgbaImage::new(SIDE, SIDE);
+    let side_f = f64::from(SIDE);
+
+    for y in 0..SIDE {
+        let v = (f64::from(y) + 0.5) / side_f;
+        for x in 0..SIDE {
+            let u = (f64::from(x) + 0.5) / side_f;
+
+            // Layered twilight sky: deep indigo top -> violet mid -> warm coral horizon
+            let sky_r = if v < 0.56 {
+                let t = v / 0.56;
+                0.08 + 0.44 * t * t + 0.08 * (1.0 - u)
+            } else {
+                let t = (v - 0.56) / 0.44;
+                0.52 * (1.0 - t * 0.72) + 0.14 * (1.0 - (u - 0.5).abs() * 2.0).max(0.0)
+            };
+            let sky_g = if v < 0.56 {
+                let t = v / 0.56;
+                0.10 + 0.16 * t + 0.12 * t * t
+            } else {
+                let t = (v - 0.56) / 0.44;
+                0.24 * (1.0 - t * 0.75) + 0.06 * u
+            };
+            let sky_b = if v < 0.56 {
+                let t = v / 0.56;
+                0.28 + 0.30 * (1.0 - (t - 0.35).abs()).clamp(0.0, 1.0)
+            } else {
+                let t = (v - 0.56) / 0.44;
+                0.38 * (1.0 - t * 0.65) + 0.10 * (1.0 - u)
+            };
+
+            let mut r = sky_r;
+            let mut g = sky_g;
+            let mut b = sky_b;
+
+            // Warm glowing sunset orb & atmospheric halo centered above the horizon
+            let dx = u - 0.52;
+            let dy = v - 0.44;
+            let dist = (dx * dx + dy * dy).sqrt();
+            let halo = (-dist * 4.2).exp() * 0.58;
+            r += halo * 1.05;
+            g += halo * 0.42;
+            b += halo * 0.55;
+
+            if dist < 0.21 {
+                let orb_t = 1.0 - smoothstep(0.185, 0.21, dist);
+                let grad = ((v - 0.23) / 0.42).clamp(0.0, 1.0);
+                // Subtle retro horizontal bands across lower sun disc
+                let stripe = if v > 0.45 && ((y / 4) % 2 == 0) {
+                    0.55
+                } else {
+                    1.0
+                };
+                let orb_r = (1.00 - grad * 0.08) * stripe;
+                let orb_g = (0.78 - grad * 0.48) * stripe;
+                let orb_b = (0.42 + grad * 0.18) * stripe;
+                r = r * (1.0 - orb_t) + orb_r * orb_t;
+                g = g * (1.0 - orb_t) + orb_g * orb_t;
+                b = b * (1.0 - orb_t) + orb_b * orb_t;
+            }
+
+            // Layered dark geometric mountain ridges along horizon (v >= 0.57)
+            let ridge_far = 0.59 + 0.045 * (u * 9.5 + 0.6).sin() + 0.025 * (u * 21.0).cos();
+            if v > ridge_far {
+                let t = smoothstep(ridge_far, ridge_far + 0.015, v);
+                r = r * (1.0 - t) + 0.16 * t;
+                g = g * (1.0 - t) + 0.09 * t;
+                b = b * (1.0 - t) + 0.24 * t;
+            }
+
+            let ridge_near = 0.69 + 0.055 * (u * 7.2 + 2.4).sin() + 0.02 * (u * 17.0).cos();
+            if v > ridge_near {
+                let t = smoothstep(ridge_near, ridge_near + 0.015, v);
+                let shimmer = 0.08 * (1.0 - (u - 0.52).abs() * 2.2).max(0.0);
+                r = r * (1.0 - t) + (0.06 + shimmer * 1.4) * t;
+                g = g * (1.0 - t) + (0.04 + shimmer * 0.5) * t;
+                b = b * (1.0 - t) + (0.11 + shimmer * 0.9) * t;
+            }
+
+            // Subtle crisp starlight accents in upper sky
+            if v < 0.34 {
+                let hash = (x.wrapping_mul(374_761_393) ^ y.wrapping_mul(668_265_263))
+                    .wrapping_mul(1_274_126_177);
+                if hash % 229 == 0 {
+                    r = (r + 0.62).min(1.0);
+                    g = (g + 0.64).min(1.0);
+                    b = (b + 0.72).min(1.0);
+                }
+            }
+
+            img.put_pixel(
+                x,
+                y,
+                image::Rgba([
+                    (r.clamp(0.0, 1.0) * 255.0).round() as u8,
+                    (g.clamp(0.0, 1.0) * 255.0).round() as u8,
+                    (b.clamp(0.0, 1.0) * 255.0).round() as u8,
+                    255,
+                ]),
+            );
+        }
+    }
+
+    let raw = img.as_raw().clone();
+    let accent_rgb = extract_accent_rgb(&raw, SIDE, SIDE);
+    let dynamic = image::DynamicImage::ImageRgba8(img);
+    let ambient = generate_ambient_backdrop_from_dynamic(&dynamic);
+
+    SamplePreviewMediaArt {
+        cover: DecodedRgba {
+            width: SIDE,
+            height: SIDE,
+            bytes: raw,
+        },
+        ambient,
+        accent_rgb,
+    }
 }
 
 /// Rasterizes a QR code for `url` into a crisp monochrome RGBA8 buffer with quiet zone.
@@ -441,6 +582,19 @@ mod tests {
             let mid_sum =
                 u16::from(b[mid_off]) + u16::from(b[mid_off + 1]) + u16::from(b[mid_off + 2]);
             assert!(top_sum < mid_sum);
+        }
+    }
+
+    #[test]
+    fn generates_sample_preview_media_art_with_ambient_and_vivid_accent() {
+        let sample = generate_sample_preview_media_art();
+        assert_eq!((sample.cover.width, sample.cover.height), (128, 128));
+        assert_eq!(sample.cover.bytes.len(), 128 * 128 * 4);
+        assert_ne!(sample.accent_rgb, DEFAULT_ACCENT_RGB);
+        let ambient = sample.ambient;
+        assert!(ambient.is_some());
+        if let Some(bd) = ambient {
+            assert_eq!((bd.texture.width, bd.texture.height), (6, 28));
         }
     }
 }

@@ -371,9 +371,12 @@ impl Default for RenderTargetState {
     }
 }
 
+type DeviceLostCallback = Arc<dyn Fn(&'static str) + Send + Sync>;
+
 struct SharedRenderSync {
     state: Mutex<RenderTargetState>,
     cv: Condvar,
+    on_device_lost: Mutex<Option<DeviceLostCallback>>,
 }
 
 impl SharedRenderSync {
@@ -381,6 +384,18 @@ impl SharedRenderSync {
         Self {
             state: Mutex::new(RenderTargetState::default()),
             cv: Condvar::new(),
+            on_device_lost: Mutex::new(None),
+        }
+    }
+
+    fn set_device_lost_callback(&self, cb: DeviceLostCallback) {
+        *lock_unpoisoned(&self.on_device_lost) = Some(cb);
+    }
+
+    fn notify_device_lost(&self, reason: &'static str) {
+        let cb = lock_unpoisoned(&self.on_device_lost).clone();
+        if let Some(callback) = cb {
+            callback(reason);
         }
     }
 }
@@ -1999,6 +2014,7 @@ fn render_thread_main(hwnd_raw: isize, shared: Arc<SharedRenderSync>) {
             Ok(changed) => changed,
             Err(EngineFault::DeviceLost(msg)) => {
                 let delay = device_backoff.next_delay("ensure_swapchain", &msg);
+                shared.notify_device_lost("liquid-swapchain-device-lost");
                 eng.teardown();
                 engine = None;
                 sleep_interruptible(&shared, delay);
@@ -2020,6 +2036,7 @@ fn render_thread_main(hwnd_raw: isize, shared: Arc<SharedRenderSync>) {
             Ok(changed) => changed,
             Err(EngineFault::DeviceLost(msg)) => {
                 let delay = device_backoff.next_delay("ensure_src_and_blur_textures", &msg);
+                shared.notify_device_lost("liquid-texture-device-lost");
                 eng.teardown();
                 engine = None;
                 sleep_interruptible(&shared, delay);
@@ -2080,6 +2097,7 @@ fn render_thread_main(hwnd_raw: isize, shared: Arc<SharedRenderSync>) {
                 }
                 CaptureOutcome::DeviceLost(msg) => {
                     let delay = device_backoff.next_delay("capture_island_region", &msg);
+                    shared.notify_device_lost("liquid-capture-device-lost");
                     eng.teardown();
                     engine = None;
                     sleep_interruptible(&shared, delay);
@@ -2148,6 +2166,7 @@ fn render_thread_main(hwnd_raw: isize, shared: Arc<SharedRenderSync>) {
                 }
                 Err(EngineFault::DeviceLost(msg)) => {
                     let delay = device_backoff.next_delay("render_and_present", &msg);
+                    shared.notify_device_lost("liquid-present-device-lost");
                     eng.teardown();
                     engine = None;
                     sleep_interruptible(&shared, delay);
@@ -2212,6 +2231,12 @@ impl LiquidBackdropWindow {
             last_synced_geom: None,
             last_transparency_pct: DEFAULT_LIQUID_TRANSPARENCY,
         })
+    }
+
+    /// Registers an optional callback invoked immediately when `DXGI_ERROR_DEVICE_REMOVED` or
+    /// `DXGI_ERROR_DEVICE_RESET` occurs on the Liquid Glass D3D11 device.
+    pub fn set_device_lost_callback(&mut self, callback: Arc<dyn Fn(&'static str) + Send + Sync>) {
+        self.shared.set_device_lost_callback(callback);
     }
 
     /// Updates live glass transparency (`0..=100`, where `100` is clearest and `0` is darkest)

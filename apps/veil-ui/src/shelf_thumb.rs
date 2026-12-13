@@ -12,6 +12,82 @@ pub const MAX_SHELF_THUMB_SIZE: u32 = 96;
 /// Hard size cap (15 MiB) above which Shelf image decoding is skipped safely.
 pub const MAX_SHELF_IMAGE_BYTES: u64 = 15 * 1024 * 1024;
 
+/// Maximum pixel width for the Phase 2 Photo widget card (`image-fit: cover` ready).
+pub const MAX_WIDGET_PHOTO_WIDTH: u32 = 480;
+
+/// Maximum pixel height cap to prevent pathological tall images from using excessive memory.
+pub const MAX_WIDGET_PHOTO_HEIGHT: u32 = 960;
+
+/// Hard size cap (20 MiB) above which Photo widget decoding is skipped safely.
+pub const MAX_WIDGET_PHOTO_BYTES: u64 = 20 * 1024 * 1024;
+
+/// Safely decodes a local image file for the Photo widget, scaling down to at most
+/// `480px` width while preserving the original aspect ratio.
+pub fn decode_widget_photo_rgba(path: &Path) -> Option<(u32, u32, Vec<u8>)> {
+    let meta = match std::fs::metadata(path) {
+        Ok(meta) => meta,
+        Err(err) => {
+            debug!(path = %path.display(), error = %err, "failed to stat widget photo file");
+            return None;
+        }
+    };
+    if !meta.is_file() || meta.len() == 0 || meta.len() > MAX_WIDGET_PHOTO_BYTES {
+        debug!(
+            path = %path.display(),
+            bytes = meta.len(),
+            "skipping widget photo load due to file type or size cap"
+        );
+        return None;
+    }
+
+    let reader = match ImageReader::open(path) {
+        Ok(r) => match r.with_guessed_format() {
+            Ok(guessed) => guessed,
+            Err(err) => {
+                debug!(path = %path.display(), error = %err, "failed to guess widget photo format");
+                return None;
+            }
+        },
+        Err(err) => {
+            debug!(path = %path.display(), error = %err, "failed to open widget photo file");
+            return None;
+        }
+    };
+
+    let img = match reader.decode() {
+        Ok(decoded) => decoded,
+        Err(err) => {
+            debug!(path = %path.display(), error = %err, "failed to decode widget photo file");
+            return None;
+        }
+    };
+
+    let scaled = if img.width() > MAX_WIDGET_PHOTO_WIDTH || img.height() > MAX_WIDGET_PHOTO_HEIGHT {
+        img.resize(
+            MAX_WIDGET_PHOTO_WIDTH,
+            MAX_WIDGET_PHOTO_HEIGHT,
+            FilterType::Triangle,
+        )
+    } else {
+        img
+    };
+
+    let rgba = scaled.to_rgba8();
+    let width = rgba.width();
+    let height = rgba.height();
+    if width == 0 || height == 0 {
+        return None;
+    }
+    Some((width, height, rgba.into_raw()))
+}
+
+/// Decodes a local Photo widget file into an in-memory `slint::Image`.
+pub fn load_widget_photo_image(path: &Path) -> Option<Image> {
+    let (width, height, rgba) = decode_widget_photo_rgba(path)?;
+    let buffer = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&rgba, width, height);
+    Some(Image::from_rgba8(buffer))
+}
+
 /// Safely decodes an on-disk image file up to [`MAX_SHELF_IMAGE_BYTES`] into a
 /// `96×96` aspect-ratio-preserving (`cover` crop) RGBA8 thumbnail buffer.
 pub fn decode_shelf_thumbnail_rgba(path: &Path) -> Option<(u32, u32, Vec<u8>)> {
@@ -189,6 +265,25 @@ mod tests {
         assert_eq!(cache.len(), 1);
 
         let _ = std::fs::remove_file(&p2);
+        Ok(())
+    }
+
+    #[test]
+    fn widget_photo_scales_down_to_max_480_preserving_aspect_ratio(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let wide = write_test_png(960, 480, "widget_wide")?;
+        let (w, h, bytes) = decode_widget_photo_rgba(&wide)
+            .ok_or_else(|| std::io::Error::other("expected valid widget photo"))?;
+        assert_eq!((w, h), (480, 240));
+        assert_eq!(bytes.len(), (480 * 240 * 4) as usize);
+
+        let small = write_test_png(200, 120, "widget_small")?;
+        let (sw, sh, _) = decode_widget_photo_rgba(&small)
+            .ok_or_else(|| std::io::Error::other("expected valid small widget photo"))?;
+        assert_eq!((sw, sh), (200, 120));
+
+        let _ = std::fs::remove_file(&wide);
+        let _ = std::fs::remove_file(&small);
         Ok(())
     }
 }

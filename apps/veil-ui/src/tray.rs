@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use veil_core::{ClipboardItem, ShelfItem, WeatherLocationCandidate};
+use veil_core::{ClipboardItem, ShelfItem, UpdateCheckOutcome, WeatherLocationCandidate};
 use thiserror::Error;
 use tray_icon::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
@@ -35,6 +35,7 @@ pub enum TrayUiMessage {
     DeckRunningChanged(bool),
     SyncAnimations,
     SyncLiquidBackdrop,
+    GpuDeviceReset(&'static str),
     SyncMonitors,
     AlbumAccentChanged([u8; 3]),
     OpenSettings,
@@ -84,6 +85,46 @@ pub enum TrayUiMessage {
     LauncherScreenshot,
     LauncherSnip,
     LauncherRecord,
+    WidgetsTabVisibilityChanged(bool),
+    PowerStatusChanged,
+    WidgetTodoAdd(String),
+    WidgetTodoToggle(u64),
+    WidgetTodoDelete(u64),
+    WidgetTimerToggle(usize),
+    WidgetTimerReset(usize),
+    WidgetTimerAddSecs {
+        slot: usize,
+        secs: u32,
+    },
+    WidgetTimerTick,
+    WidgetStatsTick,
+    PickWidgetPhoto(usize),
+    WidgetPhotoPicked {
+        slot: usize,
+        path: PathBuf,
+    },
+    ClearWidgetPhoto(usize),
+    SyncSettingsPreviewClock,
+    SyncSettingsPreviewWeather,
+    SettingsCategoryChanged(i32),
+    SettingsSetWidgetSlot {
+        slot: usize,
+        kind_idx: i32,
+    },
+    SettingsSetWorldClockPreset {
+        slot: usize,
+        preset_idx: usize,
+    },
+    SettingsSetWidgetTimerDefault {
+        slot: usize,
+        secs: u32,
+    },
+    CheckForUpdates,
+    UpdateCheckCompleted(UpdateCheckOutcome),
+    InstallLatestUpdate,
+    UpdateInstallerReady(PathBuf),
+    UpdateInstallFailed(String),
+    OpenReleasePage,
 }
 
 /// Errors emitted while constructing the embedded system tray icon and menu.

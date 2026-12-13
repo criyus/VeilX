@@ -354,6 +354,56 @@ pub fn pick_application_dialog(owner_hwnd: isize) -> Option<PathBuf> {
     }
 }
 
+/// Opens the native Windows file picker filtered for local image files (`.png`, `.jpg`, `.jpeg`,
+/// `.webp`, `.bmp`, `.gif`) for the Photo widget and returns the selected path, or `None` if cancelled.
+pub fn pick_image_file_dialog(owner_hwnd: isize) -> Option<PathBuf> {
+    let filter: Vec<u16> =
+        "Görseller (*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.gif)\0*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.gif\0Tüm Dosyalar (*.*)\0*.*\0\0"
+            .encode_utf16()
+            .collect();
+    let title = encode_wide_nul("Fotoğraf Seç");
+    let mut file_buf = vec![0u16; 4096];
+
+    let owner = if owner_hwnd != 0 {
+        HWND(owner_hwnd as *mut c_void)
+    } else {
+        HWND(std::ptr::null_mut())
+    };
+
+    let mut ofn = OPENFILENAMEW {
+        lStructSize: u32::try_from(size_of::<OPENFILENAMEW>()).unwrap_or(0),
+        hwndOwner: owner,
+        lpstrFilter: PCWSTR(filter.as_ptr()),
+        nFilterIndex: 1,
+        lpstrFile: PWSTR(file_buf.as_mut_ptr()),
+        nMaxFile: u32::try_from(file_buf.len()).unwrap_or(4096),
+        lpstrTitle: PCWSTR(title.as_ptr()),
+        Flags: OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR,
+        ..Default::default()
+    };
+
+    // SAFETY: All pointers inside `ofn` (`filter`, `file_buf`, `title`) remain alive and pinned
+    // on the stack for the full duration of `GetOpenFileNameW`.
+    let accepted = unsafe { GetOpenFileNameW(&mut ofn) }.as_bool();
+    if !accepted {
+        return None;
+    }
+
+    let nul_pos = file_buf
+        .iter()
+        .position(|&unit| unit == 0)
+        .unwrap_or(file_buf.len());
+    if nul_pos == 0 {
+        return None;
+    }
+    let os = OsString::from_wide(&file_buf[..nul_pos]);
+    if os.is_empty() {
+        None
+    } else {
+        Some(PathBuf::from(os))
+    }
+}
+
 /// Extracts the real 32-bit RGBA application icon for an `.exe`, `.lnk`, or file path via
 /// `SHGetFileInfoW` + `GetIconInfo` + `GetDIBits`.
 pub fn extract_file_icon_rgba(path: &Path) -> Option<(u32, u32, Vec<u8>)> {

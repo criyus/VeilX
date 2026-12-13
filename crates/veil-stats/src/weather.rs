@@ -172,12 +172,19 @@ pub fn search_locations(query: &str) -> Vec<WeatherLocationCandidate> {
 #[derive(Debug, Deserialize)]
 struct ForecastResponse {
     current: Option<ForecastCurrent>,
+    daily: Option<ForecastDaily>,
 }
 
 #[derive(Debug, Deserialize)]
 struct ForecastCurrent {
     temperature_2m: f64,
     weather_code: u32,
+}
+
+#[derive(Debug, Deserialize)]
+struct ForecastDaily {
+    temperature_2m_max: Option<Vec<f64>>,
+    temperature_2m_min: Option<Vec<f64>>,
 }
 
 /// Lightweight, OpenSSL-free (rustls via `ureq`) Open-Meteo weather client with in-memory
@@ -291,6 +298,9 @@ impl OpenMeteoFetcher {
             .query("latitude", &lat_str)
             .query("longitude", &lon_str)
             .query("current", "temperature_2m,weather_code")
+            .query("daily", "temperature_2m_max,temperature_2m_min")
+            .query("forecast_days", "1")
+            .query("timezone", "auto")
             .call()
         {
             Ok(resp) => resp,
@@ -362,11 +372,35 @@ pub fn parse_forecast_json(body: &str, city: &str) -> Option<WeatherSnapshot> {
     let wmo_code = u8::try_from(current.weather_code).unwrap_or(3);
     let kind = map_wmo_code(wmo_code);
 
+    let high_c = parsed
+        .daily
+        .as_ref()
+        .and_then(|d| d.temperature_2m_max.as_ref())
+        .and_then(|list| list.first().copied())
+        .filter(|v| v.is_finite())
+        .map(|v| v.round().clamp(-99.0, 99.0) as i8);
+    let low_c = parsed
+        .daily
+        .as_ref()
+        .and_then(|d| d.temperature_2m_min.as_ref())
+        .and_then(|list| list.first().copied())
+        .filter(|v| v.is_finite())
+        .map(|v| v.round().clamp(-99.0, 99.0) as i8);
+
     Some(WeatherSnapshot {
         temp_c,
         kind,
         city: city.to_owned(),
+        high_c,
+        low_c,
     })
+}
+
+/// Performs a single on-demand blocking Open-Meteo weather query (for lazy Widgets tab load when
+/// `idle_display` is `Minimal` or `Clock` so zero background traffic occurs while idle).
+pub fn fetch_weather_once(city: &str, coords: Option<(f64, f64)>) -> Option<WeatherSnapshot> {
+    let mut fetcher = OpenMeteoFetcher::new();
+    fetcher.fetch_location(city, coords)
 }
 
 /// Zero-unnecessary-traffic background weather watcher for the idle `Collapsed` pill.
@@ -597,19 +631,23 @@ mod tests {
                 temp_c: 21,
                 kind: WeatherKind::Clear,
                 city: city.to_owned(),
+                high_c: Some(25),
+                low_c: Some(15),
             })
         }
     }
 
     #[test]
     fn parses_open_meteo_forecast_json_and_handles_invalid_inputs() {
-        let valid = r#"{"current":{"temperature_2m":18.6,"weather_code":2}}"#;
+        let valid = r#"{"current":{"temperature_2m":18.6,"weather_code":2},"daily":{"temperature_2m_max":[22.4],"temperature_2m_min":[13.7]}}"#;
         assert_eq!(
             parse_forecast_json(valid, "Istanbul"),
             Some(WeatherSnapshot {
                 temp_c: 19,
                 kind: WeatherKind::PartlyCloudy,
                 city: "Istanbul".to_owned(),
+                high_c: Some(22),
+                low_c: Some(14),
             })
         );
 
@@ -620,6 +658,8 @@ mod tests {
                 temp_c: -4,
                 kind: WeatherKind::Snow,
                 city: "Erzurum".to_owned(),
+                high_c: None,
+                low_c: None,
             })
         );
 

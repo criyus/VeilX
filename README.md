@@ -14,7 +14,7 @@
 </p>
 
 <p>
-  <a href="https://github.com/criyus/VeilX/releases/tag/v0.2.1">
+  <a href="https://github.com/criyus/VeilX/releases/tag/v0.3.0">
     <img src="https://img.shields.io/github/v/release/criyus/VeilX?style=for-the-badge&color=111216&labelColor=18181B&label=Release" alt="GitHub Release" />
   </a>
   <a href="https://github.com/criyus/VeilX/actions/workflows/ci.yml">
@@ -46,7 +46,8 @@
 - **Medya Kontrolü (SMTC):** Albüm kapağı, animasyonlu dalga ilerleme çubuğu, parça geçişi, Core Audio ses düzeyi ve global kısayol destekli mikrofon susturma.
 - **Kartlı Pano Geçmişi:** Metin, bağlantı, hex renk, disk önbellekli ekran görüntüsü (`CF_DIB`/`CF_DIBV5`) ve Windows Explorer dosya/klasör (`CF_HDROP`) desteği, filtreleme ve sabitleme.
 - **Dosya Rafı & Telefona Gönder:** OLE sürükle-bırak (`IDropTarget` / `DoDragDrop`) geçici dosya alanı ve aynı Wi-Fi ağı üzerinden tek kullanımlık oturum token'lı QR kod ile telefona dosya aktarımı.
-- **Zamanlayıcı, PC Deck & 3×2 Başlatıcı:** Saniye hassasiyetli zamanlayıcı + sentezlenmiş PCM alarm tonu, varsayılan kapalı yerel ağ PC Deck uzaktan kontrolü, tek tıkla ekran yakalama (`Ekran Görüntüsü`, `Kırp`, `Kayıt`) ve 6 uygulama kısayol yuvası.
+- **Zamanlayıcı, PC Deck, 3×2 Başlatıcı & 2×2 Modüler Widget'lar:** Saniye hassasiyetli zamanlayıcı + sentezlenmiş PCM alarm tonu, varsayılan kapalı yerel ağ PC Deck uzaktan kontrolü, tek tıkla ekran yakalama (`Ekran Görüntüsü`, `Kırp`, `Kayıt`), 6 uygulama kısayol yuvası ve slot bazlı özelleştirilebilir 2×2 **Widget'lar** (Saat/Dünya Saati, Hava, Görevler, Pil, Sayaç, Win32 CPU/RAM, Fotoğraf).
+- **1:1 Canlı Ayarlar Önizlemesi & Uygulama İçi Güncelleme:** Ayarlar penceresinde `Görünüm`, `GameStrip` ve `Widget'lar` sekmeleri için birebir canlı ada önizlemesi; sıfır arka plan yüklü, isteğe bağlı GitHub Releases güncelleme denetleyici ve SHA-256 doğrulamalı sessiz kurulum desteği.
 
 > [!NOTE]
 > **`Liquid` Modu ve Ekran Görüntüsü (`Win+Shift+S`):** `Liquid` yüzeyi aktifken DXGI Desktop Duplication'ın kendi kendini yakalayıp sonsuz döngüye girmesini önlemek için ada penceresinde `WDA_EXCLUDEFROMCAPTURE` uygulanır. Bu nedenle `Win+Shift+S` ekran alıntısında ada yalnızca `Liquid` modunda gizlenir; diğer 6 yüzey temasında normal şekilde yakalanır. Oyun içi `GameStrip` görünürlüğü için oyunların **Borderless Windowed (Çerçevesiz Pencere)** modunda çalışması gerekir.
@@ -55,13 +56,13 @@
 
 ## Kurulum
 
-1. [GitHub Releases](https://github.com/criyus/VeilX/releases/tag/v0.2.1) sayfasından **`VeilX-Setup-0.2.1.exe`** (ve isteğe bağlı **`SHA256SUMS.txt`**) dosyasını indirin.
+1. [GitHub Releases](https://github.com/criyus/VeilX/releases/tag/v0.3.0) sayfasından **`VeilX-Setup-0.3.0.exe`** (ve isteğe bağlı **`SHA256SUMS.txt`**) dosyasını indirin.
 2. Kurulum yönetici izni (UAC) gerektirmez ve kullanıcı dizinine (`%LOCALAPPDATA%\Programs\VeilX`) kurulur.
 
 İndirilen kurulum dosyasının bütünlüğünü PowerShell ile doğrulamak için:
 
 ```powershell
-Get-FileHash .\VeilX-Setup-0.2.1.exe -Algorithm SHA256
+Get-FileHash .\VeilX-Setup-0.3.0.exe -Algorithm SHA256
 ```
 
 Çıktıdaki SHA-256 özeti `SHA256SUMS.txt` içeriğiyle birebir eşleşmelidir.
@@ -108,6 +109,6 @@ cargo tree -p veil-core
 # Optimize edilmiş tekil ikili (target\release\VeilX.exe)
 cargo build --release -p veil-ui
 
-# İsteğe bağlı: Inno Setup kurulum paketi (Output\VeilX-Setup-0.2.1.exe)
-& "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" /DMyAppVersion=0.2.1 installer\VeilX.iss
+# İsteğe bağlı: Inno Setup kurulum paketi (Output\VeilX-Setup-0.3.0.exe)
+& "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" /DMyAppVersion=0.3.0 installer\VeilX.iss
 ```

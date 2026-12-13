@@ -18,6 +18,10 @@ pub struct AppPaths {
     pub logs_dir: PathBuf,
     /// Local SQLite clipboard history database (`%LOCALAPPDATA%\VeilX\clipboard.db`).
     pub clipboard_db_path: PathBuf,
+    /// Timestamp marker guarding against back-to-back TDR self-restart loops (`%LOCALAPPDATA%\VeilX\tdr_restart.stamp`).
+    pub tdr_stamp_path: PathBuf,
+    /// Lightweight local To-Do widget persistence file (`%LOCALAPPDATA%\VeilX\todos.toml`).
+    pub todos_path: PathBuf,
 }
 
 impl AppPaths {
@@ -38,12 +42,16 @@ impl AppPaths {
         let config_path = config_dir.join("config.toml");
         let logs_dir = local_base.join("logs");
         let clipboard_db_path = local_base.join("clipboard.db");
+        let tdr_stamp_path = local_base.join("tdr_restart.stamp");
+        let todos_path = local_base.join("todos.toml");
 
         Self {
             config_dir,
             config_path,
             logs_dir,
             clipboard_db_path,
+            tdr_stamp_path,
+            todos_path,
         }
     }
 }

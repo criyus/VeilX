@@ -16,6 +16,8 @@ pub mod shelf;
 pub mod state;
 pub mod stats;
 pub mod timer;
+pub mod updater;
+pub mod widgets;
 
 pub use audio::{clamp_scalar_volume, AudioState, MicState};
 pub use clipboard::{
@@ -48,3 +50,17 @@ pub use shelf::{
 pub use state::{ActiveTab, IslandState, LogicalSize, PillKind};
 pub use stats::HardwareStats;
 pub use timer::{build_timer_chime_wav, format_mm_ss, TimerPhase, TimerState, MAX_TIMER_SECS};
+pub use updater::{
+    is_allowed_release_download_url, is_allowed_release_page_url, is_newer_version,
+    is_valid_sha256_hex, parse_sha256_for_asset, ReleaseInfo, SemVer, UpdateCheckOutcome,
+    GITHUB_RELEASES_API_URL, GITHUB_RELEASES_PAGE_URL,
+};
+pub use widgets::{
+    clamp_widget_timer_secs, clamp_world_clock_offset_minutes, default_timer_default_seconds,
+    default_widget_slot_configs, default_widget_slots, default_world_clock_label,
+    default_world_clock_offset_minutes, format_world_clock_hhmm, format_world_clock_offset,
+    turkish_weekday_short, TodoItem, TodoList, WidgetKind, WidgetSlotConfig, WidgetTimerRuntime,
+    WorldClockPreset, DEFAULT_WIDGET_TIMER_SECS, DEFAULT_WORLD_CLOCK_LABEL,
+    DEFAULT_WORLD_CLOCK_OFFSET_MINUTES, MAX_TODO_ITEMS, MAX_WIDGET_TIMER_SECS,
+    MIN_WIDGET_TIMER_SECS, WIDGET_SLOT_COUNT, WORLD_CLOCK_PRESETS,
+};

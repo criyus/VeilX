@@ -6,6 +6,9 @@ use tracing::{debug, warn};
 use crate::error::CoreError;
 use crate::monitor::MonitorPreference;
 use crate::state::ActiveTab;
+use crate::widgets::{
+    default_widget_slot_configs, WidgetKind, WidgetSlotConfig, WIDGET_SLOT_COUNT,
+};
 
 /// Default global shortcut for toggling microphone mute.
 pub const DEFAULT_MIC_MUTE_HOTKEY: &str = "Alt+Shift+M";
@@ -494,12 +497,30 @@ pub enum WeatherKind {
     Storm,
 }
 
-/// Latest weather observation published to the UI for the `Collapsed` pill.
+impl WeatherKind {
+    /// Returns a concise Turkish condition label for the Weather widget.
+    pub const fn label_tr(self) -> &'static str {
+        match self {
+            Self::Clear => "Açık",
+            Self::PartlyCloudy => "Az Bulutlu",
+            Self::Cloudy => "Bulutlu",
+            Self::Rain => "Yağmurlu",
+            Self::Snow => "Karlı",
+            Self::Storm => "Fırtınalı",
+        }
+    }
+}
+
+/// Latest weather observation published to the UI for the `Collapsed` pill and Weather widget.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WeatherSnapshot {
     pub temp_c: i8,
     pub kind: WeatherKind,
     pub city: String,
+    #[serde(default)]
+    pub high_c: Option<i8>,
+    #[serde(default)]
+    pub low_c: Option<i8>,
 }
 
 /// A geocoded city/country candidate returned by global weather location search.
@@ -856,6 +877,51 @@ mod launcher_slots_serde {
     }
 }
 
+/// Backward-compatible serializer/deserializer for `[WidgetSlotConfig; 4]`.
+/// Accepts both legacy `widget_slots = ["clock_world", "todo", ...]` string arrays and
+/// per-slot `[[widget_slots]]` table arrays, padding/truncating cleanly to 4 slots.
+mod widget_slots_serde {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    use crate::widgets::{
+        default_widget_slot_configs, WidgetKind, WidgetSlotConfig, WIDGET_SLOT_COUNT,
+    };
+
+    #[derive(Debug, Deserialize)]
+    #[serde(untagged)]
+    enum RawWidgetSlot {
+        LegacyKind(WidgetKind),
+        Full(WidgetSlotConfig),
+    }
+
+    pub fn serialize<S>(
+        slots: &[WidgetSlotConfig; WIDGET_SLOT_COUNT],
+        serializer: S,
+    ) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        slots.as_slice().serialize(serializer)
+    }
+
+    pub fn deserialize<'de, D>(
+        deserializer: D,
+    ) -> Result<[WidgetSlotConfig; WIDGET_SLOT_COUNT], D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let raw = Vec::<RawWidgetSlot>::deserialize(deserializer)?;
+        let mut defaults = default_widget_slot_configs();
+        for (idx, item) in raw.into_iter().take(WIDGET_SLOT_COUNT).enumerate() {
+            defaults[idx] = match item {
+                RawWidgetSlot::LegacyKind(kind) => WidgetSlotConfig::new(kind),
+                RawWidgetSlot::Full(cfg) => cfg,
+            };
+        }
+        Ok(defaults)
+    }
+}
+
 /// Persistent user configuration loaded from `config.toml`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -892,6 +958,18 @@ pub struct AppConfig {
     /// Fixed 6-slot pinned application shortcuts for the Launcher tab.
     #[serde(default = "default_launcher_slots", with = "launcher_slots_serde")]
     pub launcher_slots: Vec<Option<LauncherApp>>,
+    /// 4 independently configurable widget slots displayed in the 2x2 Widgets tab grid.
+    #[serde(default = "default_widget_slot_configs", with = "widget_slots_serde")]
+    pub widget_slots: [WidgetSlotConfig; WIDGET_SLOT_COUNT],
+    // Legacy global widget fields retained strictly for seamless one-time config.toml migration.
+    #[serde(default, skip_serializing, rename = "world_clock_label")]
+    pub(crate) legacy_world_clock_label: Option<String>,
+    #[serde(default, skip_serializing, rename = "world_clock_offset_minutes")]
+    pub(crate) legacy_world_clock_offset_minutes: Option<i32>,
+    #[serde(default, skip_serializing, rename = "timer_default_seconds")]
+    pub(crate) legacy_timer_default_seconds: Option<u32>,
+    #[serde(default, skip_serializing, rename = "photo_widget_path")]
+    pub(crate) legacy_photo_widget_path: Option<String>,
 }
 
 impl Default for AppConfig {
@@ -909,6 +987,11 @@ impl Default for AppConfig {
             appearance: AppearanceConfig::default(),
             game_strip_metrics: GameStripMetricsConfig::default(),
             launcher_slots: default_launcher_slots(),
+            widget_slots: default_widget_slot_configs(),
+            legacy_world_clock_label: None,
+            legacy_world_clock_offset_minutes: None,
+            legacy_timer_default_seconds: None,
+            legacy_photo_widget_path: None,
         }
     }
 }
@@ -964,11 +1047,54 @@ impl AppConfig {
         }
     }
 
-    /// Clamps out-of-range appearance values, normalizes custom accent colors, and enforces
-    /// exactly 6 sanitized Launcher slots.
+    /// Returns `true` when at least one of the 4 Widgets slots is configured as [`WidgetKind::Weather`].
+    pub fn has_weather_widget(&self) -> bool {
+        self.widget_slots
+            .iter()
+            .any(|slot| slot.kind == WidgetKind::Weather)
+    }
+
+    /// Returns `true` when at least one of the 4 Widgets slots is configured as [`WidgetKind::SystemStats`].
+    pub fn has_system_stats_widget(&self) -> bool {
+        self.widget_slots
+            .iter()
+            .any(|slot| slot.kind == WidgetKind::SystemStats)
+    }
+
+    /// Clamps out-of-range appearance values, normalizes custom accent colors, enforces
+    /// exactly 6 sanitized Launcher slots, migrates legacy global widget fields, and
+    /// sanitizes all 4 per-slot widget configurations.
     pub fn sanitize(&mut self) {
         self.appearance.sanitize();
         self.sanitize_launcher_slots();
+
+        // One-time migration of legacy top-level widget settings into per-slot configs.
+        if let Some(legacy_label) = self.legacy_world_clock_label.take() {
+            for slot in &mut self.widget_slots {
+                slot.world_clock_label = legacy_label.clone();
+            }
+        }
+        if let Some(legacy_offset) = self.legacy_world_clock_offset_minutes.take() {
+            for slot in &mut self.widget_slots {
+                slot.world_clock_offset_minutes = legacy_offset;
+            }
+        }
+        if let Some(legacy_timer) = self.legacy_timer_default_seconds.take() {
+            for slot in &mut self.widget_slots {
+                slot.timer_default_seconds = legacy_timer;
+            }
+        }
+        if let Some(legacy_photo) = self.legacy_photo_widget_path.take() {
+            for slot in &mut self.widget_slots {
+                if slot.photo_path.is_none() {
+                    slot.photo_path = Some(legacy_photo.clone());
+                }
+            }
+        }
+
+        for slot in &mut self.widget_slots {
+            slot.sanitize();
+        }
     }
 
     /// Loads configuration from `path`, creating a default TOML file if it does not exist.
@@ -1102,6 +1228,8 @@ mod tests {
                 show_clock: false,
             },
             launcher_slots: default_launcher_slots(),
+            widget_slots: default_widget_slot_configs(),
+            ..AppConfig::default()
         };
         custom.save(&path)?;
 
@@ -1149,6 +1277,8 @@ mod tests {
                 appearance: AppearanceConfig::default(),
                 game_strip_metrics: GameStripMetricsConfig::default(),
                 launcher_slots: default_launcher_slots(),
+                widget_slots: default_widget_slot_configs(),
+                ..AppConfig::default()
             }
         );
 
@@ -1607,10 +1737,72 @@ mod tests {
         assert!(!decoded.clear_launcher_slot(0));
         assert!(!decoded.clear_launcher_slot(9));
 
-        // Legacy config without `launcher_slots` loads with 6 None slots.
-        let legacy: AppConfig = toml::from_str("autostart = true\n")?;
+        // Legacy config without `launcher_slots` or `widget_slots` loads defaults cleanly.
+        let mut legacy: AppConfig = toml::from_str("autostart = true\n")?;
+        legacy.sanitize();
         assert_eq!(legacy.launcher_slots.len(), LAUNCHER_SLOT_COUNT);
         assert!(legacy.launcher_slots.iter().all(Option::is_none));
+        assert_eq!(legacy.widget_slots, default_widget_slot_configs());
+        assert!(legacy.has_weather_widget());
+        Ok(())
+    }
+
+    #[test]
+    fn widget_slots_and_world_clock_roundtrip_and_sanitize() -> Result<(), Box<dyn std::error::Error>> {
+        let mut slot0 = WidgetSlotConfig::new(WidgetKind::ClockWorld);
+        slot0.world_clock_label = "  ".to_owned();
+        slot0.world_clock_offset_minutes = 9999;
+
+        let mut slot1 = WidgetSlotConfig::new(WidgetKind::Timer);
+        slot1.timer_default_seconds = 1;
+
+        let mut slot2 = WidgetSlotConfig::new(WidgetKind::Photo);
+        slot2.photo_path = Some("   ".to_owned());
+
+        let slot3 = WidgetSlotConfig::new(WidgetKind::SystemStats);
+
+        let mut cfg = AppConfig {
+            widget_slots: [slot0, slot1, slot2, slot3],
+            ..AppConfig::default()
+        };
+        cfg.sanitize();
+        assert_eq!(cfg.widget_slots[0].world_clock_label, "Tokyo");
+        assert_eq!(cfg.widget_slots[0].world_clock_offset_minutes, 840);
+        assert_eq!(cfg.widget_slots[1].timer_default_seconds, 10);
+        assert_eq!(cfg.widget_slots[2].photo_path, None);
+        assert!(!cfg.has_weather_widget());
+        assert!(cfg.has_system_stats_widget());
+
+        // Distinct per-slot settings survive TOML roundtrip independently.
+        cfg.widget_slots[0].world_clock_label = "New York".to_owned();
+        cfg.widget_slots[0].world_clock_offset_minutes = -300;
+        cfg.widget_slots[1].timer_default_seconds = 600;
+        cfg.widget_slots[2].photo_path = Some(r"C:\Users\Demo\Pictures\wall.png".to_owned());
+        let toml_str = toml::to_string_pretty(&cfg)?;
+        let decoded: AppConfig = toml::from_str(&toml_str)?;
+        assert_eq!(decoded.widget_slots, cfg.widget_slots);
+
+        // Legacy `widget_slots = ["clock_world", ...]` + top-level fields migrate losslessly.
+        let legacy_toml = r#"
+widget_slots = ["clock_world", "timer", "photo", "battery"]
+world_clock_label = "Paris"
+world_clock_offset_minutes = 60
+timer_default_seconds = 900
+photo_widget_path = "C:\\Pics\\hero.png"
+"#;
+        let mut migrated: AppConfig = toml::from_str(legacy_toml)?;
+        migrated.sanitize();
+        assert_eq!(migrated.widget_slots[0].kind, WidgetKind::ClockWorld);
+        assert_eq!(migrated.widget_slots[0].world_clock_label, "Paris");
+        assert_eq!(migrated.widget_slots[0].world_clock_offset_minutes, 60);
+        assert_eq!(migrated.widget_slots[1].kind, WidgetKind::Timer);
+        assert_eq!(migrated.widget_slots[1].timer_default_seconds, 900);
+        assert_eq!(migrated.widget_slots[2].kind, WidgetKind::Photo);
+        assert_eq!(
+            migrated.widget_slots[2].photo_path.as_deref(),
+            Some(r"C:\Pics\hero.png")
+        );
+        assert_eq!(migrated.widget_slots[3].kind, WidgetKind::Battery);
         Ok(())
     }
 }

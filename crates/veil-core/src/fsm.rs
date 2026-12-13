@@ -827,7 +827,7 @@ impl StateMachine {
             }
             IslandCommand::UpdateConfig(new_cfg) => {
                 let sanitized = self.apply_config(new_cfg);
-                derived_event = Some(IslandEvent::ConfigUpdated(sanitized));
+                derived_event = Some(IslandEvent::ConfigUpdated(Box::new(sanitized)));
             }
             IslandCommand::TimerSetDuration { duration_secs } => {
                 let mut next = self.timer_state;
@@ -1865,6 +1865,8 @@ mod tests {
             appearance: crate::config::AppearanceConfig::default(),
             game_strip_metrics: crate::config::GameStripMetricsConfig::default(),
             launcher_slots: crate::config::default_launcher_slots(),
+            widget_slots: crate::widgets::default_widget_slot_configs(),
+            ..AppConfig::default()
         };
 
         // Live UpdateConfig while Expanded(Timer) keeps user on ActiveTab::Timer.
@@ -1874,7 +1876,7 @@ mod tests {
         assert_eq!(fsm.current_config(), updated);
         assert_eq!(
             event_rx.try_recv(),
-            Ok(IslandEvent::ConfigUpdated(updated.clone()))
+            Ok(IslandEvent::ConfigUpdated(Box::new(updated.clone())))
         );
         assert_eq!(
             cmd_rx.try_recv(),
@@ -2130,6 +2132,8 @@ mod tests {
             temp_c: 19,
             kind: crate::config::WeatherKind::PartlyCloudy,
             city: "Istanbul".to_owned(),
+            high_c: Some(23),
+            low_c: Some(14),
         };
         let state = fsm.handle_event(IslandEvent::WeatherUpdated(Some(snap.clone())))?;
         assert_eq!(state, IslandState::Collapsed);

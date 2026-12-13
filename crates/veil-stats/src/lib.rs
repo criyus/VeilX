@@ -9,6 +9,7 @@
 pub mod error;
 pub mod sampler;
 pub mod service;
+pub mod updater;
 pub mod weather;
 
 pub use error::StatsError;
@@ -17,8 +18,12 @@ pub use sampler::{
     compute_ram_percent, should_sample_for_state, HardwareSampler, SystemHardwareSampler,
 };
 pub use service::{StatsHandle, StatsService, DEFAULT_SAMPLE_INTERVAL};
+pub use updater::{
+    check_latest_release, download_and_verify_installer, launch_silent_installer,
+    parse_github_release_json,
+};
 pub use weather::{
-    normalize_weather_city, parse_forecast_json, parse_geocoding_candidates_json,
-    search_locations, should_fetch_weather, OpenMeteoFetcher, WeatherFetcher, WeatherWatcher,
-    WEATHER_REFRESH_INTERVAL, WEATHER_RETRY_INTERVAL,
+    fetch_weather_once, normalize_weather_city, parse_forecast_json,
+    parse_geocoding_candidates_json, search_locations, should_fetch_weather, OpenMeteoFetcher,
+    WeatherFetcher, WeatherWatcher, WEATHER_REFRESH_INTERVAL, WEATHER_RETRY_INTERVAL,
 };

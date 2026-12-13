@@ -28,27 +28,31 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use chrono::{Local, Timelike};
+use chrono::{Datelike, Local, Timelike, Utc};
 use generated_ui::{
     ClipboardItemData, IslandWindow, LauncherSlotData, MonitorOptionData, PhoneShareWindow,
-    SettingsWindow, ShelfItemData, WeatherLocationData,
+    SettingsWindow, ShelfItemData, TodoItemData, WeatherLocationData, WidgetSlotState,
 };
 use i_slint_backend_winit::{winit, WinitWindowAccessor};
 use veil_audio::{AudioError, AudioService};
 use veil_clipboard::{copy_text_to_clipboard, ClipboardError, ClipboardService};
 use veil_core::{
-    build_timer_chime_wav, classify_item, classify_shelf_item, extract_link_domain,
-    format_hex_rgb, format_mm_ss, format_relative_age, hsv_to_rgb, middle_truncate_filename,
-    normalize_hex_color, parse_hex_rgb, resolve_target_monitor, rgb_to_hsv, AccentMode, ActiveTab,
-    AppConfig, ClipboardCardKind, ClipboardItem, ClipboardKind, CornerStyle, HardwareStats,
-    HotkeySpec, IdleDisplayMode, IdleFontStyle, InputInjector, IslandCommand, IslandEvent,
-    IslandState, LogicalSize, MediaPlaybackStatus, MediaTimeline, MonitorInfo, MonitorPreference,
-    PillKind, ShelfFileKind, ShelfItem, StateMachine, SurfaceTheme, TimerPhase, TimerState,
-    WeatherKind, WeatherLocationCandidate, WeatherSnapshot, DEFAULT_ACCENT_ALPHA,
-    DEFAULT_CUSTOM_ACCENT_HEX, DEFAULT_LIQUID_TRANSPARENCY, LAUNCHER_SLOT_COUNT, MAX_ACCENT_ALPHA,
-    MAX_LIQUID_TRANSPARENCY, MAX_TIMER_SECS, MAX_TOP_MARGIN_PX, MIN_ACCENT_ALPHA, LauncherApp,
+    build_timer_chime_wav, clamp_widget_timer_secs, classify_item, classify_shelf_item,
+    extract_link_domain, format_hex_rgb, format_mm_ss, format_relative_age,
+    format_world_clock_hhmm, format_world_clock_offset, hsv_to_rgb, is_allowed_release_page_url,
+    middle_truncate_filename, normalize_hex_color, parse_hex_rgb, resolve_target_monitor,
+    rgb_to_hsv, turkish_weekday_short, AccentMode, ActiveTab, AppConfig, ClipboardCardKind,
+    ClipboardItem, ClipboardKind, CornerStyle, HardwareStats, HotkeySpec, IdleDisplayMode,
+    IdleFontStyle, InputInjector, IslandCommand, IslandEvent, IslandState, LauncherApp,
+    LogicalSize, MediaPlaybackStatus, MediaTimeline, MonitorInfo, MonitorPreference, PillKind,
+    ReleaseInfo, ShelfFileKind, ShelfItem, StateMachine, SurfaceTheme, TimerPhase, TimerState,
+    TodoList, UpdateCheckOutcome, WeatherKind, WeatherLocationCandidate, WeatherSnapshot,
+    WidgetKind, WidgetSlotConfig, WidgetTimerRuntime, DEFAULT_ACCENT_ALPHA,
+    DEFAULT_CUSTOM_ACCENT_HEX, DEFAULT_LIQUID_TRANSPARENCY, GITHUB_RELEASES_PAGE_URL,
+    LAUNCHER_SLOT_COUNT, MAX_ACCENT_ALPHA, MAX_LIQUID_TRANSPARENCY, MAX_TIMER_SECS,
+    MAX_TOP_MARGIN_PX, MIN_ACCENT_ALPHA, WIDGET_SLOT_COUNT, WORLD_CLOCK_PRESETS,
 };
 use veil_deck::DeckController;
 use veil_shelf::{
@@ -56,17 +60,22 @@ use veil_shelf::{
     LanShareServer, OleStaGuard, ShelfError,
 };
 use veil_smtc::{SmtcError, SmtcService};
-use veil_stats::{search_locations, StatsError, StatsService, WeatherWatcher};
+use veil_stats::{
+    check_latest_release, download_and_verify_installer, fetch_weather_once,
+    launch_silent_installer, search_locations, StatsError, StatsService, WeatherWatcher,
+};
 use veil_win32::{
     apply_rounded_window_corners, attach_frameless_drag_subclass,
     attach_overlay_to_hwnd_with_controller, capture_fullscreen_bgra, center_window_on_monitor,
     compute_floating_popover_origin, compute_monitor_canvas_rect, configure_floating_popover,
     dpi::enable_per_monitor_v2, enumerate_monitors, extract_file_icon_rgba, is_autostart_enabled,
-    launch_snipping_tool, launch_target_path, pick_application_dialog, play_timer_alarm_wav,
-    set_autostart, set_clipboard_dib_bgra, set_clipboard_files, set_window_keyboard_focusable,
-    stop_timer_alarm, trigger_screen_recording, AttachedOverlayGuard, ExternalOverlayController,
-    ExternalOverlayOptions, FpsWatcher, FullscreenWatcher, HotkeyWatcher, HoverPollerConfig,
-    HoverWatcher, LiquidBackdropWindow, SingleInstanceGuard, Win32Error, Win32InputInjector,
+    launch_snipping_tool, launch_target_path, pick_application_dialog, pick_image_file_dialog,
+    play_timer_alarm_wav, read_system_power_status, refresh_dwm_transparent_frame, set_autostart,
+    set_clipboard_dib_bgra, set_clipboard_files, set_window_keyboard_focusable, stop_timer_alarm,
+    trigger_screen_recording, AttachedOverlayGuard, ExternalOverlayController,
+    ExternalOverlayOptions, FpsWatcher, FullscreenWatcher, GpuResetWatcher, HotkeyWatcher,
+    HoverPollerConfig, HoverWatcher, LiquidBackdropWindow, SingleInstanceGuard, SystemPowerInfo,
+    SystemStatsReader, SystemStatsSnapshot, Win32Error, Win32InputInjector,
     DEFAULT_TOP_MARGIN_LOGICAL, EXTERNAL_CANVAS_LOGICAL_SIZE,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -80,10 +89,10 @@ use crate::clipboard_thumb::ClipboardThumbCache;
 use crate::logging::{init_tracing, AppPaths};
 use crate::media_image::{
     accent_rgba_to_slint_color, decode_thumbnail_rgba, extract_accent_rgb, format_byte_size,
-    format_elapsed_ms, format_remaining_ms, generate_ambient_backdrop, render_qr_rgba,
-    DEFAULT_ACCENT_RGB,
+    format_elapsed_ms, format_remaining_ms, generate_ambient_backdrop,
+    generate_sample_preview_media_art, render_qr_rgba, DEFAULT_ACCENT_RGB,
 };
-use crate::shelf_thumb::ShelfThumbCache;
+use crate::shelf_thumb::{load_widget_photo_image, ShelfThumbCache};
 use crate::tray::{
     GameStripMetricKind, SystemTray, TrayError, TrayUiMessage, ID_AUTOSTART, ID_OPEN_CONFIG,
     ID_OPEN_SETTINGS, ID_QUIT, ID_TOGGLE_DECK, ID_TOGGLE_GAME_STRIP, ID_TOGGLE_MIC,
@@ -93,6 +102,10 @@ use crate::tray::{
 const EQ_TICK_INTERVAL: Duration = Duration::from_millis(125);
 const TIMELINE_TICK_INTERVAL: Duration = Duration::from_millis(250);
 const MIC_TOAST_DURATION: Duration = Duration::from_secs(2);
+const RECOVERED_TDR_ARG: &str = "--recovered-tdr";
+const TDR_RESTART_COOLDOWN_SECS: u64 = 30;
+const TDR_MUTEX_RETRY_ATTEMPTS: u32 = 10;
+const TDR_MUTEX_RETRY_INTERVAL: Duration = Duration::from_millis(50);
 const CLIPBOARD_COPY_FEEDBACK_DURATION: Duration = Duration::from_millis(1100);
 const DECK_COPY_FEEDBACK_DURATION: Duration = Duration::from_millis(1500);
 const MONITOR_OPT_PRIMARY: &str = "";
@@ -598,8 +611,72 @@ struct AttachContext {
     island_hwnd: Arc<AtomicIsize>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AppExitAction {
+    Normal,
+    RestartAfterTdr,
+}
+
+fn current_unix_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// Guard preventing infinite TDR self-restart loops: forbids another self-restart if one already
+/// occurred within the last 30 seconds or if this instance itself was spawned via `--recovered-tdr`
+/// less than 30 seconds ago.
+fn is_tdr_restart_allowed(
+    now_unix_secs: u64,
+    last_restart_unix_secs: Option<u64>,
+    launched_with_flag: bool,
+    process_uptime_secs: u64,
+) -> bool {
+    if launched_with_flag && process_uptime_secs < TDR_RESTART_COOLDOWN_SECS {
+        return false;
+    }
+    if let Some(prev) = last_restart_unix_secs {
+        if now_unix_secs.saturating_sub(prev) < TDR_RESTART_COOLDOWN_SECS {
+            return false;
+        }
+    }
+    true
+}
+
+fn read_tdr_restart_stamp(path: &Path) -> Option<u64> {
+    let raw = std::fs::read_to_string(path).ok()?;
+    raw.trim().parse::<u64>().ok()
+}
+
+fn write_tdr_restart_stamp(path: &Path, unix_secs: u64) {
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = std::fs::write(path, unix_secs.to_string());
+}
+
+fn acquire_single_instance(recovered_tdr: bool) -> Result<SingleInstanceGuard, Win32Error> {
+    let attempts = if recovered_tdr {
+        TDR_MUTEX_RETRY_ATTEMPTS
+    } else {
+        1
+    };
+    for attempt in 0..attempts {
+        match SingleInstanceGuard::acquire() {
+            Ok(guard) => return Ok(guard),
+            Err(Win32Error::AlreadyRunning) if attempt + 1 < attempts => {
+                std::thread::sleep(TDR_MUTEX_RETRY_INTERVAL);
+            }
+            Err(err) => return Err(err),
+        }
+    }
+    Err(Win32Error::AlreadyRunning)
+}
+
 fn main() {
-    let _instance_guard = match SingleInstanceGuard::acquire() {
+    let recovered_tdr = std::env::args().any(|arg| arg == RECOVERED_TDR_ARG);
+    let instance_guard = match acquire_single_instance(recovered_tdr) {
         Ok(guard) => guard,
         Err(Win32Error::AlreadyRunning) => return,
         Err(err) => {
@@ -611,17 +688,33 @@ fn main() {
     };
 
     let paths = AppPaths::resolve();
-    let _log_guard = init_tracing(&paths.logs_dir);
+    let log_guard = init_tracing(&paths.logs_dir);
 
-    if let Err(err) = run_app(paths) {
-        error!(error = %err, "VeilX UI exited with error");
+    match run_app(paths, recovered_tdr) {
+        Ok(AppExitAction::Normal) => {}
+        Ok(AppExitAction::RestartAfterTdr) => {
+            // Release singleton mutex and flush logs before spawning the fresh replacement process.
+            drop(instance_guard);
+            drop(log_guard);
+            if let Ok(exe_path) = std::env::current_exe() {
+                let _ = std::process::Command::new(exe_path)
+                    .arg(RECOVERED_TDR_ARG)
+                    .spawn();
+            }
+            std::process::exit(0);
+        }
+        Err(err) => {
+            error!(error = %err, "VeilX UI exited with error");
+        }
     }
 }
 
-fn run_app(paths: AppPaths) -> Result<(), UiError> {
+fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiError> {
+    let process_started_at = Instant::now();
     info!(
         config_path = %paths.config_path.display(),
         logs_dir = %paths.logs_dir.display(),
+        recovered_tdr,
         "starting VeilX Desktop Overlay"
     );
 
@@ -675,8 +768,10 @@ fn run_app(paths: AppPaths) -> Result<(), UiError> {
     let clipboard_rx_copy = state_machine.subscribe_clipboard();
     let mut timer_rx_ui = state_machine.subscribe_timer();
     let mut weather_rx_ui = state_machine.subscribe_weather();
+    let weather_rx_widgets = state_machine.subscribe_weather();
     let config_rx_weather = state_machine.subscribe_config();
     let mut config_rx_clock = state_machine.subscribe_config();
+    let mut state_rx_clock = state_machine.subscribe_state();
     let mut target_monitor_rx_ui = state_machine.subscribe_target_monitor();
     let target_monitor_rx_settings = state_machine.subscribe_target_monitor();
     let mut monitors_rx_ui = state_machine.subscribe_monitors();
@@ -740,9 +835,23 @@ fn run_app(paths: AppPaths) -> Result<(), UiError> {
     app.set_active_tab(tab_to_index(config.default_tab));
     apply_config_to_island(&app, &config, DEFAULT_ACCENT_RGB);
     update_launcher_slots_model(&app, &config.launcher_slots);
-    if config.appearance.idle_display.shows_clock() {
-        app.set_idle_clock_text(SharedString::from(format_local_hhmm()));
-    }
+    let initial_todos = TodoList::load_or_default(&paths.todos_path);
+    apply_todo_list_to_island(&app, &initial_todos);
+    apply_clock_snapshot_to_island(&app);
+    let initial_widget_timers: [WidgetTimerRuntime; WIDGET_SLOT_COUNT] =
+        std::array::from_fn(|i| WidgetTimerRuntime::new(config.widget_slots[i].timer_default_seconds));
+    let initial_widget_photos: [Option<slint::Image>; WIDGET_SLOT_COUNT] =
+        std::array::from_fn(|i| {
+            let slot = &config.widget_slots[i];
+            if slot.kind == WidgetKind::Photo {
+                slot.photo_path
+                    .as_deref()
+                    .and_then(|p| load_widget_photo_image(Path::new(p)))
+            } else {
+                None
+            }
+        });
+    apply_widget_slots_to_island(&app, &config, &initial_widget_timers, &initial_widget_photos);
     app.show()?;
 
     let overlay_controller = ExternalOverlayController::new(ExternalOverlayOptions {
@@ -765,9 +874,29 @@ fn run_app(paths: AppPaths) -> Result<(), UiError> {
     let settings_window: Rc<RefCell<Option<SettingsWindow>>> = Rc::new(RefCell::new(None));
     let phone_share_state: Rc<RefCell<Option<PhoneShareState>>> = Rc::new(RefCell::new(None));
     let liquid_backdrop: Rc<RefCell<Option<LiquidBackdropWindow>>> = Rc::new(RefCell::new(None));
+    let restart_after_tdr: Rc<RefCell<bool>> = Rc::new(RefCell::new(false));
 
     // Forward tray menu clicks, Settings actions, & animation sync signals safely into the STA event loop.
     let (tray_msg_tx, mut tray_msg_rx) = mpsc::unbounded_channel::<TrayUiMessage>();
+    {
+        let power_tx = tray_msg_tx.clone();
+        overlay_controller.set_power_status_callback(Arc::new(move || {
+            let _ = power_tx.send(TrayUiMessage::PowerStatusChanged);
+        }));
+    }
+    let gpu_reset_callback: Arc<dyn Fn(&'static str) + Send + Sync> = {
+        let reset_tx = tray_msg_tx.clone();
+        Arc::new(move |reason| {
+            let _ = reset_tx.send(TrayUiMessage::GpuDeviceReset(reason));
+        })
+    };
+    let mut gpu_reset_watcher = match GpuResetWatcher::start(Arc::clone(&gpu_reset_callback)) {
+        Ok(watcher) => Some(watcher),
+        Err(err) => {
+            warn!(error = %err, "failed to start event-driven GpuResetWatcher; continuing with DWM refresh only");
+            None
+        }
+    };
     {
         let menu_tx = tray_msg_tx.clone();
         MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
@@ -796,6 +925,8 @@ fn run_app(paths: AppPaths) -> Result<(), UiError> {
         let settings_cell = Rc::clone(&settings_window);
         let phone_share_cell = Rc::clone(&phone_share_state);
         let liquid_backdrop_cell = Rc::clone(&liquid_backdrop);
+        let restart_after_tdr_loop = Rc::clone(&restart_after_tdr);
+        let gpu_reset_cb_loop = Arc::clone(&gpu_reset_callback);
         let hwnd_for_loop = Arc::clone(&island_hwnd);
         let anim_for_loop = Arc::clone(&anim_state);
         let controller_for_settings = overlay_controller.clone();
@@ -826,6 +957,23 @@ fn run_app(paths: AppPaths) -> Result<(), UiError> {
         let mut active_clipboard_filter: i32 = 0;
         let mut cached_weather_results: Vec<WeatherLocationCandidate> = Vec::new();
         let mut weather_search_generation: u64 = 0;
+        let mut todo_list = initial_todos;
+        let mut widget_timers = initial_widget_timers;
+        let widget_timer_tick = Timer::default();
+        let mut widget_timer_tick_running = false;
+        let mut sys_stats_reader = SystemStatsReader::new();
+        let mut last_sys_stats = SystemStatsSnapshot::default();
+        let mut island_widgets_active = false;
+        let mut settings_widgets_active = false;
+        let widget_stats_timer = Timer::default();
+        let mut widget_stats_timer_running = false;
+        let mut cached_widget_photos = initial_widget_photos;
+        let mut update_ui_state = UpdateUiState::default();
+        let cached_sample_media: Rc<RefCell<Option<CachedSampleMedia>>> =
+            Rc::new(RefCell::new(None));
+        let mut last_lazy_weather_fetch: Option<Instant> = None;
+        let weather_rx_loop = weather_rx_widgets;
+        let event_tx_for_widgets = event_tx.clone();
         let transparency_save_timer = Timer::default();
         let mut transparency_save_pending = false;
         let tray_cmd_tx = cmd_tx.clone();
@@ -846,6 +994,7 @@ fn run_app(paths: AppPaths) -> Result<(), UiError> {
                         &config,
                         hwnd_for_loop.load(Ordering::Relaxed),
                         &controller_for_settings,
+                        &gpu_reset_cb_loop,
                     );
                     info!("VeilX fixed-canvas overlay & system tray initialized");
                 }
@@ -871,16 +1020,22 @@ fn run_app(paths: AppPaths) -> Result<(), UiError> {
                                   album_rgb: [u8; 3],
                                   custom_hex: &str,
                                   overwrite_hex_input: bool| {
-                if let Some(ui) = app_weak.upgrade() {
-                    apply_config_to_island(&ui, cfg, album_rgb);
+                let ui_opt = app_weak.upgrade();
+                if let Some(ui) = ui_opt.as_ref() {
+                    apply_config_to_island(ui, cfg, album_rgb);
                 }
                 if let Some(settings_win) = settings_cell.borrow().as_ref() {
+                    let preview_rgb = resolve_preview_album_rgb(
+                        ui_opt.as_ref(),
+                        album_rgb,
+                        cached_sample_media.borrow().as_ref(),
+                    );
                     sync_config_to_settings_window(
                         settings_win,
                         cfg,
                         hotkey,
                         monitors,
-                        album_rgb,
+                        preview_rgb,
                         custom_hex,
                         overwrite_hex_input,
                     );
@@ -910,7 +1065,38 @@ fn run_app(paths: AppPaths) -> Result<(), UiError> {
                             &config,
                             hwnd_for_loop.load(Ordering::Relaxed),
                             &controller_for_settings,
+                            &gpu_reset_cb_loop,
                         );
+                    }
+                    TrayUiMessage::GpuDeviceReset(reason) => {
+                        if *restart_after_tdr_loop.borrow() {
+                            continue;
+                        }
+                        let hwnd = hwnd_for_loop.load(Ordering::Acquire);
+                        refresh_dwm_transparent_frame(hwnd);
+                        if let Some(ui) = app_weak.upgrade() {
+                            ui.window().request_redraw();
+                        }
+
+                        let now_secs = current_unix_secs();
+                        let last_stamp = read_tdr_restart_stamp(&tray_paths.tdr_stamp_path);
+                        let uptime_secs = process_started_at.elapsed().as_secs();
+                        if is_tdr_restart_allowed(now_secs, last_stamp, recovered_tdr, uptime_secs)
+                        {
+                            write_tdr_restart_stamp(&tray_paths.tdr_stamp_path, now_secs);
+                            warn!(
+                                reason,
+                                "GPU driver reset (TDR) detected; scheduling clean VeilX self-restart"
+                            );
+                            *restart_after_tdr_loop.borrow_mut() = true;
+                            let _ = slint::quit_event_loop();
+                        } else {
+                            warn!(
+                                reason,
+                                uptime_secs,
+                                "GPU driver reset (TDR) detected within 30s restart cooldown; skipping self-restart and relying on DWM refresh"
+                            );
+                        }
                     }
                     TrayUiMessage::SyncMonitors => {
                         let monitors = snapshot_monitors();
@@ -926,6 +1112,14 @@ fn run_app(paths: AppPaths) -> Result<(), UiError> {
                     TrayUiMessage::AlbumAccentChanged(rgb) => {
                         last_album_accent_rgb = rgb;
                         let monitors = snapshot_monitors();
+                        if let Some(settings_win) = settings_cell.borrow().as_ref() {
+                            let mut sample_slot = cached_sample_media.borrow_mut();
+                            apply_media_preview_to_settings(
+                                settings_win,
+                                app_weak.upgrade().as_ref(),
+                                &mut sample_slot,
+                            );
+                        }
                         sync_all_views(
                             &config,
                             active_mic_hotkey.as_deref(),
@@ -949,18 +1143,80 @@ fn run_app(paths: AppPaths) -> Result<(), UiError> {
                                 .cloned()
                             });
                         settings_generation = settings_generation.wrapping_add(1);
+                        let ui_snap = app_weak.upgrade();
+                        let preview_rgb = {
+                            let has_live_cover = ui_snap
+                                .as_ref()
+                                .is_some_and(|u| u.get_has_media() && u.get_has_media_cover());
+                            if has_live_cover {
+                                last_album_accent_rgb
+                            } else {
+                                let mut sample_slot = cached_sample_media.borrow_mut();
+                                sample_slot
+                                    .get_or_insert_with(CachedSampleMedia::generate)
+                                    .accent_rgb
+                            }
+                        };
                         open_or_focus_settings_window(
                             &settings_cell,
                             &config,
                             active_mic_hotkey.as_deref(),
                             &monitors,
-                            last_album_accent_rgb,
+                            preview_rgb,
                             &last_custom_accent_hex,
                             target_monitor,
                             loop_msg_tx.clone(),
                         );
+                        if let Some(settings_win) = settings_cell.borrow().as_ref() {
+                            let weather_snap = weather_rx_loop.borrow().clone();
+                            sync_live_preview_to_settings_window(
+                                settings_win,
+                                &config,
+                                &todo_list,
+                                weather_snap.as_ref(),
+                                read_system_power_status(),
+                                &widget_timers,
+                                last_sys_stats,
+                                &cached_widget_photos,
+                            );
+                            let mut sample_slot = cached_sample_media.borrow_mut();
+                            apply_media_preview_to_settings(
+                                settings_win,
+                                ui_snap.as_ref(),
+                                &mut sample_slot,
+                            );
+                            apply_update_state_to_settings(settings_win, &update_ui_state);
+                            settings_widgets_active = settings_win.get_active_category() == 3;
+                        } else {
+                            settings_widgets_active = false;
+                        }
+                        sync_widget_stats_gating(
+                            &config,
+                            island_widgets_active,
+                            settings_widgets_active,
+                            &mut sys_stats_reader,
+                            &mut last_sys_stats,
+                            &widget_stats_timer,
+                            &mut widget_stats_timer_running,
+                            &app_weak,
+                            &settings_cell,
+                            &loop_msg_tx,
+                        );
                     }
                     TrayUiMessage::CloseSettings => {
+                        settings_widgets_active = false;
+                        sync_widget_stats_gating(
+                            &config,
+                            island_widgets_active,
+                            settings_widgets_active,
+                            &mut sys_stats_reader,
+                            &mut last_sys_stats,
+                            &widget_stats_timer,
+                            &mut widget_stats_timer_running,
+                            &app_weak,
+                            &settings_cell,
+                            &loop_msg_tx,
+                        );
                         if transparency_save_pending {
                             transparency_save_timer.stop();
                             transparency_save_pending = false;
@@ -974,6 +1230,20 @@ fn run_app(paths: AppPaths) -> Result<(), UiError> {
                     }
                     TrayUiMessage::DropSettings(gen) => {
                         if gen == settings_generation {
+                            settings_widgets_active = false;
+                            *cached_sample_media.borrow_mut() = None;
+                            sync_widget_stats_gating(
+                                &config,
+                                island_widgets_active,
+                                settings_widgets_active,
+                                &mut sys_stats_reader,
+                                &mut last_sys_stats,
+                                &widget_stats_timer,
+                                &mut widget_stats_timer_running,
+                                &app_weak,
+                                &settings_cell,
+                                &loop_msg_tx,
+                            );
                             let dropped = settings_cell.borrow_mut().take();
                             drop(dropped);
                         }
@@ -1224,6 +1494,7 @@ fn run_app(paths: AppPaths) -> Result<(), UiError> {
                             &config,
                             hwnd_for_loop.load(Ordering::Relaxed),
                             &controller_for_settings,
+                            &gpu_reset_cb_loop,
                         );
                     }
                     TrayUiMessage::SettingsSetCornerStyle(idx) => {
@@ -1253,6 +1524,7 @@ fn run_app(paths: AppPaths) -> Result<(), UiError> {
                             &config,
                             hwnd_for_loop.load(Ordering::Relaxed),
                             &controller_for_settings,
+                            &gpu_reset_cb_loop,
                         );
                     }
                     TrayUiMessage::SettingsSetSurface(idx) => {
@@ -1280,6 +1552,7 @@ fn run_app(paths: AppPaths) -> Result<(), UiError> {
                             &config,
                             hwnd_for_loop.load(Ordering::Relaxed),
                             &controller_for_settings,
+                            &gpu_reset_cb_loop,
                         );
                     }
                     TrayUiMessage::SettingsSetLiquidTransparency(pct) => {
@@ -1301,6 +1574,7 @@ fn run_app(paths: AppPaths) -> Result<(), UiError> {
                                     &config,
                                     hwnd_for_loop.load(Ordering::Relaxed),
                                     &controller_for_settings,
+                                    &gpu_reset_cb_loop,
                                 );
                             }
                         }
@@ -1413,6 +1687,7 @@ fn run_app(paths: AppPaths) -> Result<(), UiError> {
                             &config,
                             hwnd_for_loop.load(Ordering::Relaxed),
                             &controller_for_settings,
+                            &gpu_reset_cb_loop,
                         );
                     }
                     TrayUiMessage::SettingsSetIdleFont(idx) => {
@@ -1652,6 +1927,541 @@ fn run_app(paths: AppPaths) -> Result<(), UiError> {
                             .await;
                         });
                     }
+                    TrayUiMessage::WidgetsTabVisibilityChanged(active) => {
+                        let became_visible = active && !island_widgets_active;
+                        island_widgets_active = active;
+                        if became_visible {
+                            if let Some(ui) = app_weak.upgrade() {
+                                apply_clock_snapshot_to_island(&ui);
+                                apply_widget_slots_to_island(
+                                    &ui,
+                                    &config,
+                                    &widget_timers,
+                                    &cached_widget_photos,
+                                );
+                                apply_power_to_island(&ui, read_system_power_status());
+                            }
+                            maybe_trigger_lazy_weather(
+                                &config,
+                                &weather_rx_loop,
+                                &mut last_lazy_weather_fetch,
+                                &event_tx_for_widgets,
+                                &rt_handle_for_loop,
+                            );
+                        }
+                        sync_widget_stats_gating(
+                            &config,
+                            island_widgets_active,
+                            settings_widgets_active,
+                            &mut sys_stats_reader,
+                            &mut last_sys_stats,
+                            &widget_stats_timer,
+                            &mut widget_stats_timer_running,
+                            &app_weak,
+                            &settings_cell,
+                            &loop_msg_tx,
+                        );
+                    }
+                    TrayUiMessage::SettingsCategoryChanged(category) => {
+                        let is_widgets = category == 3 && settings_cell.borrow().is_some();
+                        let entered_widgets = is_widgets && !settings_widgets_active;
+                        settings_widgets_active = is_widgets;
+                        if category == 1 {
+                            let ui_snap = app_weak.upgrade();
+                            if let Some(settings_win) = settings_cell.borrow().as_ref() {
+                                apply_clock_snapshot_to_settings(settings_win);
+                                let weather_snap = weather_rx_loop.borrow().clone();
+                                apply_weather_to_settings(
+                                    settings_win,
+                                    weather_snap.as_ref(),
+                                    &config,
+                                );
+                                let mut sample_slot = cached_sample_media.borrow_mut();
+                                apply_media_preview_to_settings(
+                                    settings_win,
+                                    ui_snap.as_ref(),
+                                    &mut sample_slot,
+                                );
+                            }
+                        } else if category == 2 {
+                            if let Some(settings_win) = settings_cell.borrow().as_ref() {
+                                apply_clock_snapshot_to_settings(settings_win);
+                            }
+                        } else if entered_widgets {
+                            if let Some(settings_win) = settings_cell.borrow().as_ref() {
+                                apply_clock_snapshot_to_settings(settings_win);
+                                apply_widget_slots_to_settings(
+                                    settings_win,
+                                    &config,
+                                    &widget_timers,
+                                    &cached_widget_photos,
+                                );
+                                apply_power_to_settings(settings_win, read_system_power_status());
+                                let weather_snap = weather_rx_loop.borrow().clone();
+                                apply_weather_to_settings(
+                                    settings_win,
+                                    weather_snap.as_ref(),
+                                    &config,
+                                );
+                            }
+                            maybe_trigger_lazy_weather(
+                                &config,
+                                &weather_rx_loop,
+                                &mut last_lazy_weather_fetch,
+                                &event_tx_for_widgets,
+                                &rt_handle_for_loop,
+                            );
+                        }
+                        sync_widget_stats_gating(
+                            &config,
+                            island_widgets_active,
+                            settings_widgets_active,
+                            &mut sys_stats_reader,
+                            &mut last_sys_stats,
+                            &widget_stats_timer,
+                            &mut widget_stats_timer_running,
+                            &app_weak,
+                            &settings_cell,
+                            &loop_msg_tx,
+                        );
+                    }
+                    TrayUiMessage::PowerStatusChanged => {
+                        if island_widgets_active || settings_widgets_active {
+                            let power = read_system_power_status();
+                            if island_widgets_active {
+                                if let Some(ui) = app_weak.upgrade() {
+                                    apply_power_to_island(&ui, power);
+                                }
+                            }
+                            if settings_widgets_active {
+                                if let Some(settings_win) = settings_cell.borrow().as_ref() {
+                                    apply_power_to_settings(settings_win, power);
+                                }
+                            }
+                        }
+                    }
+                    TrayUiMessage::WidgetTodoAdd(text) => {
+                        if todo_list.add(&text).is_some() {
+                            if let Err(err) = todo_list.save(&tray_paths.todos_path) {
+                                warn!(error = %err, "failed to save local To-Do list");
+                            }
+                            if let Some(ui) = app_weak.upgrade() {
+                                apply_todo_list_to_island(&ui, &todo_list);
+                            }
+                            if let Some(settings_win) = settings_cell.borrow().as_ref() {
+                                apply_todo_list_to_settings(settings_win, &todo_list);
+                            }
+                        }
+                    }
+                    TrayUiMessage::WidgetTodoToggle(id) => {
+                        if todo_list.toggle(id) {
+                            if let Err(err) = todo_list.save(&tray_paths.todos_path) {
+                                warn!(error = %err, "failed to save local To-Do list");
+                            }
+                            if let Some(ui) = app_weak.upgrade() {
+                                apply_todo_list_to_island(&ui, &todo_list);
+                            }
+                            if let Some(settings_win) = settings_cell.borrow().as_ref() {
+                                apply_todo_list_to_settings(settings_win, &todo_list);
+                            }
+                        }
+                    }
+                    TrayUiMessage::WidgetTodoDelete(id) => {
+                        if todo_list.remove(id) {
+                            if let Err(err) = todo_list.save(&tray_paths.todos_path) {
+                                warn!(error = %err, "failed to save local To-Do list");
+                            }
+                            if let Some(ui) = app_weak.upgrade() {
+                                apply_todo_list_to_island(&ui, &todo_list);
+                            }
+                            if let Some(settings_win) = settings_cell.borrow().as_ref() {
+                                apply_todo_list_to_settings(settings_win, &todo_list);
+                            }
+                        }
+                    }
+                    TrayUiMessage::WidgetTimerToggle(slot) => {
+                        if let Some(timer) = widget_timers.get_mut(slot) {
+                            timer.toggle_start_pause(Instant::now());
+                            sync_widget_timers_runtime(
+                                &config,
+                                &widget_timers,
+                                &cached_widget_photos,
+                                &widget_timer_tick,
+                                &mut widget_timer_tick_running,
+                                &app_weak,
+                                &settings_cell,
+                                &loop_msg_tx,
+                            );
+                        }
+                    }
+                    TrayUiMessage::WidgetTimerReset(slot) => {
+                        if let Some(timer) = widget_timers.get_mut(slot) {
+                            timer.reset();
+                            sync_widget_timers_runtime(
+                                &config,
+                                &widget_timers,
+                                &cached_widget_photos,
+                                &widget_timer_tick,
+                                &mut widget_timer_tick_running,
+                                &app_weak,
+                                &settings_cell,
+                                &loop_msg_tx,
+                            );
+                        }
+                    }
+                    TrayUiMessage::WidgetTimerAddSecs { slot, secs } => {
+                        if let Some(timer) = widget_timers.get_mut(slot) {
+                            timer.add_seconds(secs, Instant::now());
+                            sync_widget_timers_runtime(
+                                &config,
+                                &widget_timers,
+                                &cached_widget_photos,
+                                &widget_timer_tick,
+                                &mut widget_timer_tick_running,
+                                &app_weak,
+                                &settings_cell,
+                                &loop_msg_tx,
+                            );
+                        }
+                    }
+                    TrayUiMessage::WidgetTimerTick => {
+                        let now = Instant::now();
+                        let mut any_finished = false;
+                        for timer in &mut widget_timers {
+                            if timer.tick(now) {
+                                any_finished = true;
+                            }
+                        }
+                        if any_finished {
+                            play_synthesized_timer_alarm();
+                        }
+                        sync_widget_timers_runtime(
+                            &config,
+                            &widget_timers,
+                            &cached_widget_photos,
+                            &widget_timer_tick,
+                            &mut widget_timer_tick_running,
+                            &app_weak,
+                            &settings_cell,
+                            &loop_msg_tx,
+                        );
+                    }
+                    TrayUiMessage::WidgetStatsTick => {
+                        if config.has_system_stats_widget()
+                            && (island_widgets_active || settings_widgets_active)
+                        {
+                            last_sys_stats = sys_stats_reader.sample();
+                            if let Some(ui) = app_weak.upgrade() {
+                                apply_sys_stats_to_island(&ui, last_sys_stats);
+                            }
+                            if let Some(settings_win) = settings_cell.borrow().as_ref() {
+                                apply_sys_stats_to_settings(settings_win, last_sys_stats);
+                            }
+                        } else {
+                            sync_widget_stats_gating(
+                                &config,
+                                island_widgets_active,
+                                settings_widgets_active,
+                                &mut sys_stats_reader,
+                                &mut last_sys_stats,
+                                &widget_stats_timer,
+                                &mut widget_stats_timer_running,
+                                &app_weak,
+                                &settings_cell,
+                                &loop_msg_tx,
+                            );
+                        }
+                    }
+                    TrayUiMessage::PickWidgetPhoto(slot) => {
+                        if slot < WIDGET_SLOT_COUNT {
+                            let tx_pick = loop_msg_tx.clone();
+                            rt_handle_for_loop.spawn_blocking(move || {
+                                if let Some(selected) = pick_image_file_dialog(0) {
+                                    let _ = tx_pick.send(TrayUiMessage::WidgetPhotoPicked {
+                                        slot,
+                                        path: selected,
+                                    });
+                                }
+                            });
+                        }
+                    }
+                    TrayUiMessage::WidgetPhotoPicked { slot, path } => {
+                        if slot < WIDGET_SLOT_COUNT {
+                            if let Some(img) = load_widget_photo_image(&path) {
+                                let path_str = path.to_string_lossy().into_owned();
+                                config.widget_slots[slot].photo_path = Some(path_str);
+                                config.sanitize();
+                                save_and_broadcast_config(&config, &tray_paths, &tray_cmd_tx);
+                                cached_widget_photos[slot] = Some(img);
+                                sync_widget_slots_to_all(
+                                    &app_weak,
+                                    &settings_cell,
+                                    &config,
+                                    &widget_timers,
+                                    &cached_widget_photos,
+                                );
+                            } else {
+                                warn!(path = %path.display(), "selected widget photo could not be decoded");
+                            }
+                        }
+                    }
+                    TrayUiMessage::ClearWidgetPhoto(slot) => {
+                        if slot < WIDGET_SLOT_COUNT
+                            && (config.widget_slots[slot].photo_path.is_some()
+                                || cached_widget_photos[slot].is_some())
+                        {
+                            config.widget_slots[slot].photo_path = None;
+                            cached_widget_photos[slot] = None;
+                            save_and_broadcast_config(&config, &tray_paths, &tray_cmd_tx);
+                            sync_widget_slots_to_all(
+                                &app_weak,
+                                &settings_cell,
+                                &config,
+                                &widget_timers,
+                                &cached_widget_photos,
+                            );
+                        }
+                    }
+                    TrayUiMessage::SyncSettingsPreviewClock => {
+                        if let Some(settings_win) = settings_cell.borrow().as_ref() {
+                            apply_clock_snapshot_to_settings(settings_win);
+                        }
+                        sync_widget_slots_to_all(
+                            &app_weak,
+                            &settings_cell,
+                            &config,
+                            &widget_timers,
+                            &cached_widget_photos,
+                        );
+                    }
+                    TrayUiMessage::SyncSettingsPreviewWeather => {
+                        if let Some(settings_win) = settings_cell.borrow().as_ref() {
+                            let weather_snap = weather_rx_loop.borrow().clone();
+                            apply_weather_to_settings(
+                                settings_win,
+                                weather_snap.as_ref(),
+                                &config,
+                            );
+                        }
+                    }
+                    TrayUiMessage::SettingsSetWidgetSlot { slot, kind_idx } => {
+                        if slot < WIDGET_SLOT_COUNT {
+                            let next_kind = WidgetKind::from_index(kind_idx);
+                            if config.widget_slots[slot].kind != next_kind {
+                                config.widget_slots[slot].kind = next_kind;
+                                // Evict decoded photo buffer immediately when leaving `Photo` so
+                                // RAM is returned without waiting for app restart.
+                                if next_kind != WidgetKind::Photo {
+                                    cached_widget_photos[slot] = None;
+                                } else if cached_widget_photos[slot].is_none() {
+                                    cached_widget_photos[slot] = config.widget_slots[slot]
+                                        .photo_path
+                                        .as_deref()
+                                        .and_then(|p| load_widget_photo_image(Path::new(p)));
+                                }
+                                save_and_broadcast_config(&config, &tray_paths, &tray_cmd_tx);
+                                sync_widget_slots_to_all(
+                                    &app_weak,
+                                    &settings_cell,
+                                    &config,
+                                    &widget_timers,
+                                    &cached_widget_photos,
+                                );
+                                if next_kind == WidgetKind::Weather
+                                    && (island_widgets_active || settings_widgets_active)
+                                {
+                                    maybe_trigger_lazy_weather(
+                                        &config,
+                                        &weather_rx_loop,
+                                        &mut last_lazy_weather_fetch,
+                                        &event_tx_for_widgets,
+                                        &rt_handle_for_loop,
+                                    );
+                                }
+                                sync_widget_stats_gating(
+                                    &config,
+                                    island_widgets_active,
+                                    settings_widgets_active,
+                                    &mut sys_stats_reader,
+                                    &mut last_sys_stats,
+                                    &widget_stats_timer,
+                                    &mut widget_stats_timer_running,
+                                    &app_weak,
+                                    &settings_cell,
+                                    &loop_msg_tx,
+                                );
+                            }
+                        }
+                    }
+                    TrayUiMessage::SettingsSetWorldClockPreset { slot, preset_idx } => {
+                        if slot < WIDGET_SLOT_COUNT {
+                            if let Some(preset) = WORLD_CLOCK_PRESETS.get(preset_idx) {
+                                let slot_cfg = &mut config.widget_slots[slot];
+                                if slot_cfg.world_clock_label != preset.label
+                                    || slot_cfg.world_clock_offset_minutes != preset.offset_minutes
+                                {
+                                    slot_cfg.world_clock_label = preset.label.to_owned();
+                                    slot_cfg.world_clock_offset_minutes = preset.offset_minutes;
+                                    config.sanitize();
+                                    save_and_broadcast_config(&config, &tray_paths, &tray_cmd_tx);
+                                    sync_widget_slots_to_all(
+                                        &app_weak,
+                                        &settings_cell,
+                                        &config,
+                                        &widget_timers,
+                                        &cached_widget_photos,
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    TrayUiMessage::SettingsSetWidgetTimerDefault { slot, secs } => {
+                        if slot < WIDGET_SLOT_COUNT {
+                            let clamped = clamp_widget_timer_secs(secs);
+                            if config.widget_slots[slot].timer_default_seconds != clamped {
+                                config.widget_slots[slot].timer_default_seconds = clamped;
+                                save_and_broadcast_config(&config, &tray_paths, &tray_cmd_tx);
+                                widget_timers[slot].set_default_secs(clamped);
+                                sync_widget_timers_runtime(
+                                    &config,
+                                    &widget_timers,
+                                    &cached_widget_photos,
+                                    &widget_timer_tick,
+                                    &mut widget_timer_tick_running,
+                                    &app_weak,
+                                    &settings_cell,
+                                    &loop_msg_tx,
+                                );
+                            }
+                        }
+                    }
+                    TrayUiMessage::CheckForUpdates => {
+                        if !update_ui_state.is_busy() {
+                            update_ui_state.status = 1;
+                            update_ui_state.status_text = "Denetleniyor...".to_owned();
+                            if let Some(settings_win) = settings_cell.borrow().as_ref() {
+                                apply_update_state_to_settings(settings_win, &update_ui_state);
+                            }
+                            let tx = loop_msg_tx.clone();
+                            rt_handle_for_loop.spawn_blocking(move || {
+                                let outcome = check_latest_release(env!("CARGO_PKG_VERSION"));
+                                let _ = tx.send(TrayUiMessage::UpdateCheckCompleted(outcome));
+                            });
+                        }
+                    }
+                    TrayUiMessage::UpdateCheckCompleted(outcome) => {
+                        match outcome {
+                            UpdateCheckOutcome::UpToDate { latest } => {
+                                update_ui_state.status = 2;
+                                update_ui_state.status_text = "Güncelsiniz".to_owned();
+                                if let Some(rel) = latest {
+                                    update_ui_state.latest_tag = rel.tag_name.clone();
+                                    update_ui_state.notes_title =
+                                        format!("Sürüm Notları · {}", rel.tag_name);
+                                    update_ui_state.release_notes = if rel.body.trim().is_empty() {
+                                        current_version_summary().to_owned()
+                                    } else {
+                                        rel.body.clone()
+                                    };
+                                    update_ui_state.release = Some(rel);
+                                } else {
+                                    update_ui_state.release = None;
+                                }
+                            }
+                            UpdateCheckOutcome::UpdateAvailable(rel) => {
+                                update_ui_state.status = 3;
+                                update_ui_state.status_text =
+                                    format!("Yeni sürüm mevcut: {}", rel.tag_name);
+                                update_ui_state.latest_tag = rel.tag_name.clone();
+                                update_ui_state.notes_title =
+                                    format!("Sürüm Notları · {}", rel.tag_name);
+                                update_ui_state.release_notes = if rel.body.trim().is_empty() {
+                                    "Bu sürüm için sürüm notu eklenmemiş.".to_owned()
+                                } else {
+                                    rel.body.clone()
+                                };
+                                update_ui_state.release = Some(rel);
+                            }
+                            UpdateCheckOutcome::Failed(err_msg) => {
+                                update_ui_state.status = 5;
+                                update_ui_state.status_text = err_msg;
+                            }
+                        }
+                        if let Some(settings_win) = settings_cell.borrow().as_ref() {
+                            apply_update_state_to_settings(settings_win, &update_ui_state);
+                        }
+                    }
+                    TrayUiMessage::InstallLatestUpdate => {
+                        if !update_ui_state.is_busy() {
+                            if let Some(rel) = update_ui_state.release.clone() {
+                                if rel.installer_url.is_some() {
+                                    update_ui_state.status = 4;
+                                    update_ui_state.status_text =
+                                        "İndiriliyor ve doğrulanıyor...".to_owned();
+                                    if let Some(settings_win) = settings_cell.borrow().as_ref() {
+                                        apply_update_state_to_settings(
+                                            settings_win,
+                                            &update_ui_state,
+                                        );
+                                    }
+                                    let tx = loop_msg_tx.clone();
+                                    rt_handle_for_loop.spawn_blocking(move || {
+                                        match download_and_verify_installer(
+                                            &rel,
+                                            env!("CARGO_PKG_VERSION"),
+                                        ) {
+                                            Ok(path) => {
+                                                let _ = tx.send(
+                                                    TrayUiMessage::UpdateInstallerReady(path),
+                                                );
+                                            }
+                                            Err(err) => {
+                                                let _ = tx.send(
+                                                    TrayUiMessage::UpdateInstallFailed(err),
+                                                );
+                                            }
+                                        }
+                                    });
+                                }
+                            }
+                        }
+                    }
+                    TrayUiMessage::UpdateInstallerReady(installer_path) => {
+                        match launch_silent_installer(&installer_path) {
+                            Ok(()) => {
+                                info!(path = %installer_path.display(), "launched verified silent installer; exiting VeilX for update");
+                                let _ = slint::quit_event_loop();
+                            }
+                            Err(err) => {
+                                update_ui_state.status = 5;
+                                update_ui_state.status_text = err;
+                                if let Some(settings_win) = settings_cell.borrow().as_ref() {
+                                    apply_update_state_to_settings(settings_win, &update_ui_state);
+                                }
+                            }
+                        }
+                    }
+                    TrayUiMessage::UpdateInstallFailed(err) => {
+                        update_ui_state.status = 5;
+                        update_ui_state.status_text = err;
+                        if let Some(settings_win) = settings_cell.borrow().as_ref() {
+                            apply_update_state_to_settings(settings_win, &update_ui_state);
+                        }
+                    }
+                    TrayUiMessage::OpenReleasePage => {
+                        let url = update_ui_state
+                            .release
+                            .as_ref()
+                            .map(|r| r.html_url.as_str())
+                            .filter(|u| is_allowed_release_page_url(u))
+                            .unwrap_or(GITHUB_RELEASES_PAGE_URL)
+                            .to_owned();
+                        rt_handle_for_loop.spawn_blocking(move || {
+                            if let Err(err) = launch_target_path(Path::new(&url)) {
+                                warn!(url = %url, error = %err, "failed to open GitHub releases page");
+                            }
+                        });
+                    }
                     TrayUiMessage::LauncherSlotClicked(slot) => {
                         let assigned = config
                             .launcher_slots
@@ -1706,6 +2516,7 @@ fn run_app(paths: AppPaths) -> Result<(), UiError> {
     let tray_tx_for_state = tray_msg_tx.clone();
     let hwnd_for_state = Arc::clone(&island_hwnd);
     let state_bridge = runtime.spawn(async move {
+        let mut was_widgets = false;
         while state_rx_ui.changed().await.is_ok() {
             let next_state = state_rx_ui.borrow_and_update().clone();
             lock_anim(&anim_for_state).set_island_state(&next_state);
@@ -1715,11 +2526,17 @@ fn run_app(paths: AppPaths) -> Result<(), UiError> {
             let controller = controller_for_state.clone();
             let hwnd_ref = Arc::clone(&hwnd_for_state);
             let sync_tx = tray_tx_for_state.clone();
+            let is_widgets = matches!(next_state, IslandState::Expanded(ActiveTab::Widgets));
+            let widgets_changed = is_widgets != was_widgets;
+            was_widgets = is_widgets;
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(ui) = weak.upgrade() {
                     apply_state_to_ui(&ui, &controller, hwnd_ref.as_ref(), &next_state);
                 }
                 let _ = sync_tx.send(TrayUiMessage::SyncLiquidBackdrop);
+                if widgets_changed {
+                    let _ = sync_tx.send(TrayUiMessage::WidgetsTabVisibilityChanged(is_widgets));
+                }
             });
         }
     });
@@ -1861,54 +2678,77 @@ fn run_app(paths: AppPaths) -> Result<(), UiError> {
         }
     });
 
-    // Bridge Open-Meteo weather observations into the Collapsed pill readout.
+    // Bridge Open-Meteo weather observations into the Collapsed pill readout and Settings preview.
     let app_weak_weather = app.as_weak();
+    let tray_tx_weather = tray_msg_tx.clone();
     let weather_bridge = runtime.spawn(async move {
         let initial_weather = weather_rx_ui.borrow_and_update().clone();
         let weak_init = app_weak_weather.clone();
+        let tx_init = tray_tx_weather.clone();
         let _ = slint::invoke_from_event_loop(move || {
             if let Some(ui) = weak_init.upgrade() {
                 apply_weather_to_island(&ui, initial_weather.as_ref());
             }
+            let _ = tx_init.send(TrayUiMessage::SyncSettingsPreviewWeather);
         });
 
         while weather_rx_ui.changed().await.is_ok() {
             let next_weather = weather_rx_ui.borrow_and_update().clone();
             let weak = app_weak_weather.clone();
+            let tx_upd = tray_tx_weather.clone();
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(ui) = weak.upgrade() {
                     apply_weather_to_island(&ui, next_weather.as_ref());
                 }
+                let _ = tx_upd.send(TrayUiMessage::SyncSettingsPreviewWeather);
             });
         }
     });
 
-    // Zero-CPU minute-aligned idle clock bridge: sleeps passively when idle clock is disabled,
-    // and wakes strictly once per minute at `:00` when `Clock` or `ClockAndWeather` is active.
+    // Zero-CPU minute-aligned clock bridge: sleeps passively when both the idle clock pill and
+    // the Widgets tab are inactive, and wakes strictly once per minute at `:00` when needed.
     let app_weak_clock = app.as_weak();
+    let tray_tx_clock = tray_msg_tx.clone();
     let clock_bridge = runtime.spawn(async move {
+        let clock_needed = |cfg: &AppConfig, state: &IslandState| {
+            cfg.appearance.idle_display.shows_clock()
+                || matches!(state, IslandState::Expanded(ActiveTab::Widgets))
+        };
+
         loop {
-            while !config_rx_clock
-                .borrow_and_update()
-                .appearance
-                .idle_display
-                .shows_clock()
-            {
-                if config_rx_clock.changed().await.is_err() {
-                    return;
+            while !clock_needed(
+                &config_rx_clock.borrow_and_update(),
+                &state_rx_clock.borrow_and_update(),
+            ) {
+                tokio::select! {
+                    res = config_rx_clock.changed() => {
+                        if res.is_err() {
+                            return;
+                        }
+                    }
+                    res = state_rx_clock.changed() => {
+                        if res.is_err() {
+                            return;
+                        }
+                    }
                 }
             }
 
-            let now = Local::now();
-            let hhmm = now.format("%H:%M").to_string();
+            let now_local = Local::now();
+            let hhmm = now_local.format("%H:%M").to_string();
+            let weekday = turkish_weekday_short(now_local.weekday().num_days_from_monday());
             let weak = app_weak_clock.clone();
+            let tx_clk = tray_tx_clock.clone();
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(ui) = weak.upgrade() {
-                    ui.set_idle_clock_text(SharedString::from(hhmm));
+                    ui.set_idle_clock_text(SharedString::from(hhmm.as_str()));
+                    ui.set_widget_local_time(SharedString::from(hhmm));
+                    ui.set_widget_weekday_short(SharedString::from(weekday));
                 }
+                let _ = tx_clk.send(TrayUiMessage::SyncSettingsPreviewClock);
             });
 
-            let sleep_for = duration_until_next_minute(now.second(), now.nanosecond());
+            let sleep_for = duration_until_next_minute(now_local.second(), now_local.nanosecond());
             let sleep = tokio::time::sleep(sleep_for);
             tokio::pin!(sleep);
 
@@ -1918,12 +2758,16 @@ fn run_app(paths: AppPaths) -> Result<(), UiError> {
                         if changed.is_err() {
                             return;
                         }
-                        if !config_rx_clock
-                            .borrow_and_update()
-                            .appearance
-                            .idle_display
-                            .shows_clock()
-                        {
+                        break;
+                    }
+                    changed = state_rx_clock.changed() => {
+                        if changed.is_err() {
+                            return;
+                        }
+                        if !clock_needed(
+                            &config_rx_clock.borrow_and_update(),
+                            &state_rx_clock.borrow_and_update(),
+                        ) {
                             break;
                         }
                     }
@@ -2161,6 +3005,7 @@ fn run_app(paths: AppPaths) -> Result<(), UiError> {
     }
     drop(settings_window.borrow_mut().take());
     drop(liquid_backdrop.borrow_mut().take());
+    drop(gpu_reset_watcher.take());
     signal_task.abort();
     state_bridge.abort();
     monitor_bridge.abort();
@@ -2191,8 +3036,12 @@ fn run_app(paths: AppPaths) -> Result<(), UiError> {
     });
 
     loop_result?;
+    if *restart_after_tdr.borrow() {
+        info!("VeilX tearing down cleanly for TDR self-restart");
+        return Ok(AppExitAction::RestartAfterTdr);
+    }
     info!("VeilX exited cleanly");
-    Ok(())
+    Ok(AppExitAction::Normal)
 }
 
 async fn attach_native_window(
@@ -2454,6 +3303,503 @@ const fn tab_to_index(tab: ActiveTab) -> i32 {
         ActiveTab::Deck => 3,
         ActiveTab::Timer => 4,
         ActiveTab::Launcher => 5,
+        ActiveTab::Widgets => 6,
+    }
+}
+
+fn world_clock_preset_index_for_slot(slot: &WidgetSlotConfig) -> i32 {
+    WORLD_CLOCK_PRESETS
+        .iter()
+        .position(|p| {
+            p.label.eq_ignore_ascii_case(slot.world_clock_label.trim())
+                && p.offset_minutes == slot.world_clock_offset_minutes
+        })
+        .and_then(|idx| i32::try_from(idx).ok())
+        .unwrap_or(0)
+}
+
+fn build_widget_slot_state(
+    slot_cfg: &WidgetSlotConfig,
+    timer: &WidgetTimerRuntime,
+    photo: Option<&slint::Image>,
+    utc_hour: u32,
+    utc_min: u32,
+) -> WidgetSlotState {
+    let world_hhmm = format_world_clock_hhmm(utc_hour, utc_min, slot_cfg.world_clock_offset_minutes);
+    let world_offset = format_world_clock_offset(slot_cfg.world_clock_offset_minutes);
+    let photo_name = slot_cfg
+        .photo_path
+        .as_deref()
+        .and_then(|p| Path::new(p).file_name())
+        .map(|n| middle_truncate_filename(&n.to_string_lossy(), 20))
+        .unwrap_or_default();
+    let (photo_image, photo_has_image) = match photo {
+        Some(img) => (img.clone(), true),
+        None => (slint::Image::default(), false),
+    };
+    WidgetSlotState {
+        kind: slot_cfg.kind.to_index(),
+        world_label: SharedString::from(slot_cfg.world_clock_label.as_str()),
+        world_time: SharedString::from(world_hhmm),
+        world_offset: SharedString::from(world_offset),
+        world_preset: world_clock_preset_index_for_slot(slot_cfg),
+        timer_text: SharedString::from(format_mm_ss(timer.remaining_secs())),
+        timer_running: timer.is_running(),
+        timer_finished: timer.is_finished(),
+        timer_progress: timer.progress(),
+        timer_default_secs: i32::try_from(slot_cfg.timer_default_seconds).unwrap_or(300),
+        photo_image,
+        photo_has_image,
+        photo_name: SharedString::from(photo_name),
+    }
+}
+
+fn apply_widget_slots_to_island(
+    app: &IslandWindow,
+    config: &AppConfig,
+    timers: &[WidgetTimerRuntime; WIDGET_SLOT_COUNT],
+    photos: &[Option<slint::Image>; WIDGET_SLOT_COUNT],
+) {
+    let now_utc = Utc::now();
+    let (h, m) = (now_utc.hour(), now_utc.minute());
+    app.set_widget_slot_0(build_widget_slot_state(&config.widget_slots[0], &timers[0], photos[0].as_ref(), h, m));
+    app.set_widget_slot_1(build_widget_slot_state(&config.widget_slots[1], &timers[1], photos[1].as_ref(), h, m));
+    app.set_widget_slot_2(build_widget_slot_state(&config.widget_slots[2], &timers[2], photos[2].as_ref(), h, m));
+    app.set_widget_slot_3(build_widget_slot_state(&config.widget_slots[3], &timers[3], photos[3].as_ref(), h, m));
+}
+
+fn apply_widget_slots_to_settings(
+    win: &SettingsWindow,
+    config: &AppConfig,
+    timers: &[WidgetTimerRuntime; WIDGET_SLOT_COUNT],
+    photos: &[Option<slint::Image>; WIDGET_SLOT_COUNT],
+) {
+    let now_utc = Utc::now();
+    let (h, m) = (now_utc.hour(), now_utc.minute());
+    win.set_widget_slot_0(build_widget_slot_state(&config.widget_slots[0], &timers[0], photos[0].as_ref(), h, m));
+    win.set_widget_slot_1(build_widget_slot_state(&config.widget_slots[1], &timers[1], photos[1].as_ref(), h, m));
+    win.set_widget_slot_2(build_widget_slot_state(&config.widget_slots[2], &timers[2], photos[2].as_ref(), h, m));
+    win.set_widget_slot_3(build_widget_slot_state(&config.widget_slots[3], &timers[3], photos[3].as_ref(), h, m));
+}
+
+fn sync_widget_slots_to_all(
+    app_weak: &Weak<IslandWindow>,
+    settings_cell: &Rc<RefCell<Option<SettingsWindow>>>,
+    config: &AppConfig,
+    timers: &[WidgetTimerRuntime; WIDGET_SLOT_COUNT],
+    photos: &[Option<slint::Image>; WIDGET_SLOT_COUNT],
+) {
+    if let Some(ui) = app_weak.upgrade() {
+        apply_widget_slots_to_island(&ui, config, timers, photos);
+    }
+    if let Some(settings_win) = settings_cell.borrow().as_ref() {
+        apply_widget_slots_to_settings(settings_win, config, timers, photos);
+    }
+}
+
+fn apply_clock_snapshot_to_island(app: &IslandWindow) {
+    let now_local = Local::now();
+    let hhmm = now_local.format("%H:%M").to_string();
+    let weekday = turkish_weekday_short(now_local.weekday().num_days_from_monday());
+    app.set_idle_clock_text(SharedString::from(hhmm.as_str()));
+    app.set_widget_local_time(SharedString::from(hhmm));
+    app.set_widget_weekday_short(SharedString::from(weekday));
+}
+
+fn apply_todo_list_to_island(app: &IslandWindow, list: &TodoList) {
+    let mapped: Vec<TodoItemData> = list
+        .items()
+        .iter()
+        .map(|item| TodoItemData {
+            id: i32::try_from(item.id).unwrap_or(i32::MAX),
+            text: SharedString::from(item.text.as_str()),
+            done: item.done,
+        })
+        .collect();
+    app.set_todo_items(ModelRc::from(Rc::new(VecModel::from(mapped))));
+    app.set_todo_remaining(i32::try_from(list.remaining_count()).unwrap_or(0));
+}
+
+fn apply_power_to_island(app: &IslandWindow, power: SystemPowerInfo) {
+    app.set_battery_has_battery(power.has_battery);
+    app.set_battery_percent(i32::from(power.percent));
+    app.set_battery_charging(power.charging);
+    if power.has_battery {
+        app.set_battery_percent_text(SharedString::from(format!("%{}", power.percent)));
+        let sub = if power.charging {
+            if power.percent >= 100 {
+                "Tam dolu · Adaptörde"
+            } else {
+                "Şarj oluyor"
+            }
+        } else if power.percent <= 15 {
+            "Düşük pil"
+        } else {
+            "Pilde çalışıyor"
+        };
+        app.set_battery_sub_text(SharedString::from(sub));
+    } else {
+        app.set_battery_percent_text(SharedString::from("AC Güç"));
+        app.set_battery_sub_text(SharedString::from("Adaptöre bağlı · %100"));
+    }
+}
+
+fn apply_clock_snapshot_to_settings(win: &SettingsWindow) {
+    let now_local = Local::now();
+    let hhmm = now_local.format("%H:%M").to_string();
+    let weekday = turkish_weekday_short(now_local.weekday().num_days_from_monday());
+    win.set_widget_local_time(SharedString::from(hhmm));
+    win.set_widget_weekday_short(SharedString::from(weekday));
+}
+
+fn apply_todo_list_to_settings(win: &SettingsWindow, list: &TodoList) {
+    let mapped: Vec<TodoItemData> = list
+        .items()
+        .iter()
+        .map(|item| TodoItemData {
+            id: i32::try_from(item.id).unwrap_or(i32::MAX),
+            text: SharedString::from(item.text.as_str()),
+            done: item.done,
+        })
+        .collect();
+    win.set_todo_items(ModelRc::from(Rc::new(VecModel::from(mapped))));
+    win.set_todo_remaining(i32::try_from(list.remaining_count()).unwrap_or(0));
+}
+
+fn apply_power_to_settings(win: &SettingsWindow, power: SystemPowerInfo) {
+    win.set_battery_has_battery(power.has_battery);
+    win.set_battery_percent(i32::from(power.percent));
+    win.set_battery_charging(power.charging);
+    if power.has_battery {
+        win.set_battery_percent_text(SharedString::from(format!("%{}", power.percent)));
+        let sub = if power.charging {
+            if power.percent >= 100 {
+                "Tam dolu · Adaptörde"
+            } else {
+                "Şarj oluyor"
+            }
+        } else if power.percent <= 15 {
+            "Düşük pil"
+        } else {
+            "Pilde çalışıyor"
+        };
+        win.set_battery_sub_text(SharedString::from(sub));
+    } else {
+        win.set_battery_percent_text(SharedString::from("AC Güç"));
+        win.set_battery_sub_text(SharedString::from("Adaptöre bağlı · %100"));
+    }
+}
+
+fn apply_weather_to_settings(
+    win: &SettingsWindow,
+    weather: Option<&WeatherSnapshot>,
+    config: &AppConfig,
+) {
+    match weather {
+        Some(snap) => {
+            win.set_weather_available(true);
+            win.set_weather_temp_text(SharedString::from(format!("{}°", snap.temp_c)));
+            win.set_weather_kind(weather_kind_to_index(snap.kind));
+            win.set_weather_city_text(SharedString::from(snap.city.as_str()));
+            win.set_weather_condition_text(SharedString::from(snap.kind.label_tr()));
+            let hl = match (snap.high_c, snap.low_c) {
+                (Some(hi), Some(lo)) => format!("Y: {hi}°  D: {lo}°"),
+                _ => String::new(),
+            };
+            win.set_weather_high_low_text(SharedString::from(hl));
+        }
+        None => {
+            win.set_weather_available(false);
+            win.set_weather_temp_text(SharedString::from("--°"));
+            win.set_weather_kind(weather_kind_to_index(WeatherKind::Cloudy));
+            win.set_weather_city_text(SharedString::from(config.appearance.weather_city.as_str()));
+            win.set_weather_condition_text(SharedString::from("Bekleniyor"));
+            win.set_weather_high_low_text(SharedString::from(""));
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn sync_widget_timers_runtime(
+    config: &AppConfig,
+    timers: &[WidgetTimerRuntime; WIDGET_SLOT_COUNT],
+    photos: &[Option<slint::Image>; WIDGET_SLOT_COUNT],
+    tick_timer: &Timer,
+    tick_running: &mut bool,
+    app_weak: &Weak<IslandWindow>,
+    settings_cell: &Rc<RefCell<Option<SettingsWindow>>>,
+    ui_msg_tx: &mpsc::UnboundedSender<TrayUiMessage>,
+) {
+    sync_widget_slots_to_all(app_weak, settings_cell, config, timers, photos);
+    if timers.iter().any(WidgetTimerRuntime::is_running) {
+        if !*tick_running {
+            let tx = ui_msg_tx.clone();
+            tick_timer.start(TimerMode::Repeated, Duration::from_millis(500), move || {
+                let _ = tx.send(TrayUiMessage::WidgetTimerTick);
+            });
+            *tick_running = true;
+        }
+    } else if *tick_running {
+        tick_timer.stop();
+        *tick_running = false;
+    }
+}
+
+fn apply_sys_stats_to_island(app: &IslandWindow, stats: SystemStatsSnapshot) {
+    app.set_widget_sys_cpu_percent(i32::from(stats.cpu_percent));
+    app.set_widget_sys_ram_percent(i32::from(stats.ram_percent));
+    app.set_widget_sys_cpu_text(SharedString::from(format!("{}%", stats.cpu_percent)));
+    app.set_widget_sys_ram_text(SharedString::from(format!("{}%", stats.ram_percent)));
+}
+
+fn apply_sys_stats_to_settings(win: &SettingsWindow, stats: SystemStatsSnapshot) {
+    win.set_widget_sys_cpu_percent(i32::from(stats.cpu_percent));
+    win.set_widget_sys_ram_percent(i32::from(stats.ram_percent));
+    win.set_widget_sys_cpu_text(SharedString::from(format!("{}%", stats.cpu_percent)));
+    win.set_widget_sys_ram_text(SharedString::from(format!("{}%", stats.ram_percent)));
+}
+
+#[allow(clippy::too_many_arguments)]
+fn sync_widget_stats_gating(
+    config: &AppConfig,
+    island_widgets_active: bool,
+    settings_widgets_active: bool,
+    reader: &mut SystemStatsReader,
+    last_stats: &mut SystemStatsSnapshot,
+    stats_timer: &Timer,
+    timer_running: &mut bool,
+    app_weak: &Weak<IslandWindow>,
+    settings_cell: &Rc<RefCell<Option<SettingsWindow>>>,
+    ui_msg_tx: &mpsc::UnboundedSender<TrayUiMessage>,
+) {
+    let needed = config.has_system_stats_widget()
+        && (island_widgets_active || settings_widgets_active);
+    if needed {
+        if !*timer_running {
+            *last_stats = reader.sample();
+            if let Some(ui) = app_weak.upgrade() {
+                apply_sys_stats_to_island(&ui, *last_stats);
+            }
+            if let Some(settings_win) = settings_cell.borrow().as_ref() {
+                apply_sys_stats_to_settings(settings_win, *last_stats);
+            }
+            let tx = ui_msg_tx.clone();
+            stats_timer.start(TimerMode::Repeated, Duration::from_secs(1), move || {
+                let _ = tx.send(TrayUiMessage::WidgetStatsTick);
+            });
+            *timer_running = true;
+        }
+    } else if *timer_running {
+        stats_timer.stop();
+        reader.reset();
+        *timer_running = false;
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn sync_live_preview_to_settings_window(
+    win: &SettingsWindow,
+    config: &AppConfig,
+    todo_list: &TodoList,
+    weather: Option<&WeatherSnapshot>,
+    power: SystemPowerInfo,
+    widget_timers: &[WidgetTimerRuntime; WIDGET_SLOT_COUNT],
+    sys_stats: SystemStatsSnapshot,
+    photos: &[Option<slint::Image>; WIDGET_SLOT_COUNT],
+) {
+    apply_clock_snapshot_to_settings(win);
+    apply_todo_list_to_settings(win, todo_list);
+    apply_weather_to_settings(win, weather, config);
+    apply_power_to_settings(win, power);
+    apply_sys_stats_to_settings(win, sys_stats);
+    apply_widget_slots_to_settings(win, config, widget_timers, photos);
+}
+
+const CURRENT_RELEASE_SUMMARY: &str = concat!(
+    "VeilX v",
+    env!("CARGO_PKG_VERSION"),
+    "\n\n",
+    "• 2×2 modüler ve slot bazlı Widget sistemi (Saat/Dünya Saati, Hava, Görevler, Pil, Sayaç, Win32 CPU/RAM, Fotoğraf)\n",
+    "• Ayarlar içi 1:1 canlı ada önizlemesi (Görünüm, GameStrip, Widget'lar)\n",
+    "• İsteğe bağlı GitHub Releases güncelleme denetleyici ve SHA-256 doğrulamalı kurulum\n",
+    "• GPU TDR otomatik kurtarma ve DWM şeffaf pencere çerçeve koruması"
+);
+
+fn current_version_summary() -> &'static str {
+    CURRENT_RELEASE_SUMMARY
+}
+
+struct UpdateUiState {
+    status: i32,
+    status_text: String,
+    latest_tag: String,
+    notes_title: String,
+    release_notes: String,
+    release: Option<ReleaseInfo>,
+}
+
+impl Default for UpdateUiState {
+    fn default() -> Self {
+        Self {
+            status: 0,
+            status_text: "Henüz kontrol edilmedi".to_owned(),
+            latest_tag: String::new(),
+            notes_title: concat!("Sürüm Notları · v", env!("CARGO_PKG_VERSION")).to_owned(),
+            release_notes: current_version_summary().to_owned(),
+            release: None,
+        }
+    }
+}
+
+impl UpdateUiState {
+    fn is_busy(&self) -> bool {
+        self.status == 1 || self.status == 4
+    }
+}
+
+fn apply_update_state_to_settings(win: &SettingsWindow, state: &UpdateUiState) {
+    win.set_update_status(state.status);
+    win.set_update_status_text(SharedString::from(state.status_text.as_str()));
+    win.set_update_latest_tag(SharedString::from(state.latest_tag.as_str()));
+    win.set_update_has_installer(
+        state
+            .release
+            .as_ref()
+            .and_then(|r| r.installer_url.as_ref())
+            .is_some(),
+    );
+    win.set_update_notes_title(SharedString::from(state.notes_title.as_str()));
+    win.set_update_release_notes(SharedString::from(state.release_notes.as_str()));
+}
+
+/// Lazily constructed procedural album cover + ambient backdrop for `SettingsWindow` when no
+/// live SMTC media is active. Dropped cleanly on `DropSettings` to retain 0 idle RAM/VRAM.
+struct CachedSampleMedia {
+    cover: slint::Image,
+    ambient: Option<slint::Image>,
+    left_ear: slint::Color,
+    right_ear: slint::Color,
+    accent_rgb: [u8; 3],
+}
+
+impl CachedSampleMedia {
+    fn generate() -> Self {
+        let sample = generate_sample_preview_media_art();
+        let cover = sample.cover.into_slint_image();
+        let (ambient, left_ear, right_ear) = match sample.ambient {
+            Some(bd) => (
+                Some(bd.texture.into_slint_image()),
+                accent_rgba_to_slint_color(bd.left_ear_rgb, 1.0),
+                accent_rgba_to_slint_color(bd.right_ear_rgb, 1.0),
+            ),
+            None => (
+                None,
+                slint::Color::from_argb_u8(255, 0, 0, 0),
+                slint::Color::from_argb_u8(255, 0, 0, 0),
+            ),
+        };
+        Self {
+            cover,
+            ambient,
+            left_ear,
+            right_ear,
+            accent_rgb: sample.accent_rgb,
+        }
+    }
+}
+
+fn resolve_preview_album_rgb(
+    app: Option<&IslandWindow>,
+    live_album_rgb: [u8; 3],
+    sample: Option<&CachedSampleMedia>,
+) -> [u8; 3] {
+    let has_live_cover = app.is_some_and(|ui| ui.get_has_media() && ui.get_has_media_cover());
+    if has_live_cover {
+        live_album_rgb
+    } else if let Some(s) = sample {
+        s.accent_rgb
+    } else {
+        live_album_rgb
+    }
+}
+
+fn apply_media_preview_to_settings(
+    win: &SettingsWindow,
+    app: Option<&IslandWindow>,
+    sample_cache: &mut Option<CachedSampleMedia>,
+) {
+    if let Some(ui) = app {
+        win.set_preview_audio_volume(ui.get_audio_volume());
+        win.set_preview_audio_muted(ui.get_audio_muted());
+
+        if ui.get_has_media() {
+            win.set_preview_media_title(ui.get_media_title());
+            win.set_preview_media_artist(ui.get_media_artist());
+            win.set_preview_media_playing(ui.get_media_playing());
+            win.set_preview_media_progress(ui.get_media_progress());
+            win.set_preview_media_elapsed_text(ui.get_media_elapsed_text());
+            win.set_preview_media_remaining_text(ui.get_media_remaining_text());
+
+            if ui.get_has_media_cover() {
+                win.set_preview_media_cover(ui.get_media_cover());
+                win.set_preview_has_media_cover(true);
+                win.set_preview_media_ambient_art(ui.get_media_ambient_art());
+                win.set_preview_has_media_ambient_art(ui.get_has_media_ambient_art());
+                win.set_preview_media_ambient_left_ear(ui.get_media_ambient_left_ear());
+                win.set_preview_media_ambient_right_ear(ui.get_media_ambient_right_ear());
+                return;
+            }
+        }
+    }
+
+    let sample = sample_cache.get_or_insert_with(CachedSampleMedia::generate);
+    if !app.is_some_and(|ui| ui.get_has_media()) {
+        win.set_preview_media_title(SharedString::from("Midnight Horizon"));
+        win.set_preview_media_artist(SharedString::from("VeilX Studio"));
+        win.set_preview_media_playing(true);
+        win.set_preview_media_progress(0.58);
+        win.set_preview_media_elapsed_text(SharedString::from("1:42"));
+        win.set_preview_media_remaining_text(SharedString::from("-1:14"));
+    }
+    win.set_preview_media_cover(sample.cover.clone());
+    win.set_preview_has_media_cover(true);
+    if let Some(ambient) = sample.ambient.as_ref() {
+        win.set_preview_media_ambient_art(ambient.clone());
+        win.set_preview_has_media_ambient_art(true);
+    } else {
+        win.set_preview_has_media_ambient_art(false);
+    }
+    win.set_preview_media_ambient_left_ear(sample.left_ear);
+    win.set_preview_media_ambient_right_ear(sample.right_ear);
+}
+
+fn maybe_trigger_lazy_weather(
+    config: &AppConfig,
+    weather_rx: &watch::Receiver<Option<WeatherSnapshot>>,
+    last_lazy_fetch: &mut Option<Instant>,
+    event_tx: &mpsc::Sender<IslandEvent>,
+    rt_handle: &tokio::runtime::Handle,
+) {
+    if !config.has_weather_widget() || config.appearance.idle_display.shows_weather() {
+        return;
+    }
+    let missing_weather = weather_rx.borrow().is_none();
+    let stale = last_lazy_fetch.is_none_or(|ts| ts.elapsed() >= Duration::from_secs(30 * 60));
+    if missing_weather || stale {
+        *last_lazy_fetch = Some(Instant::now());
+        let city = config.appearance.weather_city.clone();
+        let coords = config
+            .appearance
+            .weather_lat
+            .zip(config.appearance.weather_lon);
+        let ev_tx = event_tx.clone();
+        rt_handle.spawn(async move {
+            if let Ok(Some(snap)) =
+                tokio::task::spawn_blocking(move || fetch_weather_once(&city, coords)).await
+            {
+                let _ = ev_tx.send(IslandEvent::WeatherUpdated(Some(snap))).await;
+            }
+        });
     }
 }
 
@@ -2486,6 +3832,9 @@ fn apply_config_to_island(app: &IslandWindow, config: &AppConfig, album_rgb: [u8
     app.set_show_ram(config.game_strip_metrics.show_ram);
     app.set_show_network(config.game_strip_metrics.show_network);
     app.set_show_clock(config.game_strip_metrics.show_clock);
+    if !app.get_weather_available() {
+        app.set_weather_city_text(SharedString::from(config.appearance.weather_city.as_str()));
+    }
 }
 
 fn sync_liquid_backdrop(
@@ -2493,6 +3842,7 @@ fn sync_liquid_backdrop(
     config: &AppConfig,
     slint_hwnd: isize,
     controller: &ExternalOverlayController,
+    gpu_reset_cb: &Arc<dyn Fn(&'static str) + Send + Sync>,
 ) {
     let is_liquid = config.appearance.surface.is_liquid();
     if !is_liquid {
@@ -2514,7 +3864,8 @@ fn sync_liquid_backdrop(
     let mut slot = backdrop_cell.borrow_mut();
     if slot.is_none() {
         match LiquidBackdropWindow::new() {
-            Ok(win) => {
+            Ok(mut win) => {
+                win.set_device_lost_callback(Arc::clone(gpu_reset_cb));
                 *slot = Some(win);
             }
             Err(err) => {
@@ -2538,11 +3889,20 @@ fn apply_weather_to_island(app: &IslandWindow, weather: Option<&WeatherSnapshot>
             app.set_weather_available(true);
             app.set_weather_temp_text(SharedString::from(format!("{}°", snap.temp_c)));
             app.set_weather_kind(weather_kind_to_index(snap.kind));
+            app.set_weather_city_text(SharedString::from(snap.city.as_str()));
+            app.set_weather_condition_text(SharedString::from(snap.kind.label_tr()));
+            let hl = match (snap.high_c, snap.low_c) {
+                (Some(hi), Some(lo)) => format!("Y: {hi}°  D: {lo}°"),
+                _ => String::new(),
+            };
+            app.set_weather_high_low_text(SharedString::from(hl));
         }
         None => {
             app.set_weather_available(false);
             app.set_weather_temp_text(SharedString::from("--°"));
             app.set_weather_kind(weather_kind_to_index(WeatherKind::Cloudy));
+            app.set_weather_condition_text(SharedString::from("Bekleniyor"));
+            app.set_weather_high_low_text(SharedString::from(""));
         }
     }
 }
@@ -2552,14 +3912,19 @@ fn sync_config_to_settings_window(
     config: &AppConfig,
     active_hotkey: Option<&str>,
     monitors: &[MonitorInfo],
-    _album_rgb: [u8; 3],
+    album_rgb: [u8; 3],
     custom_hex: &str,
     sync_hsv_sliders: bool,
 ) {
     let palette = config.appearance.surface.palette();
+    let (preview_accent_rgb, preview_accent_alpha) = resolve_accent_rgba(config, album_rgb);
     win.set_surface_bg(accent_rgba_to_slint_color(palette.bg_rgb, 1.0));
     win.set_surface_card_bg(accent_rgba_to_slint_color(palette.card_rgb, 1.0));
     win.set_surface_border(rgba_u8_to_slint_color(palette.border_rgba));
+    win.set_preview_accent_color(accent_rgba_to_slint_color(
+        preview_accent_rgb,
+        preview_accent_alpha,
+    ));
     win.set_surface_theme(surface_theme_to_index(config.appearance.surface));
     win.set_liquid_transparency(i32::from(config.appearance.liquid_transparency));
     win.set_app_version(SharedString::from(concat!("v", env!("CARGO_PKG_VERSION"))));
@@ -2849,6 +4214,79 @@ fn open_or_focus_settings_window(
         });
     }
     {
+        let tx = ui_msg_tx.clone();
+        win.on_category_changed(move |cat| {
+            let _ = tx.send(TrayUiMessage::SettingsCategoryChanged(cat));
+        });
+    }
+    {
+        let tx = ui_msg_tx.clone();
+        win.on_set_widget_slot(move |slot, kind_idx| {
+            if let Ok(slot_idx) = usize::try_from(slot) {
+                let _ = tx.send(TrayUiMessage::SettingsSetWidgetSlot {
+                    slot: slot_idx,
+                    kind_idx,
+                });
+            }
+        });
+    }
+    {
+        let tx = ui_msg_tx.clone();
+        win.on_set_world_clock_preset(move |slot, preset_idx| {
+            if let (Ok(slot_idx), Ok(idx)) = (usize::try_from(slot), usize::try_from(preset_idx)) {
+                let _ = tx.send(TrayUiMessage::SettingsSetWorldClockPreset {
+                    slot: slot_idx,
+                    preset_idx: idx,
+                });
+            }
+        });
+    }
+    {
+        let tx = ui_msg_tx.clone();
+        win.on_set_widget_timer_default(move |slot, secs| {
+            if let (Ok(slot_idx), Ok(sec_u32)) = (usize::try_from(slot), u32::try_from(secs)) {
+                let _ = tx.send(TrayUiMessage::SettingsSetWidgetTimerDefault {
+                    slot: slot_idx,
+                    secs: sec_u32,
+                });
+            }
+        });
+    }
+    {
+        let tx = ui_msg_tx.clone();
+        win.on_pick_widget_photo(move |slot| {
+            if let Ok(slot_idx) = usize::try_from(slot) {
+                let _ = tx.send(TrayUiMessage::PickWidgetPhoto(slot_idx));
+            }
+        });
+    }
+    {
+        let tx = ui_msg_tx.clone();
+        win.on_clear_widget_photo(move |slot| {
+            if let Ok(slot_idx) = usize::try_from(slot) {
+                let _ = tx.send(TrayUiMessage::ClearWidgetPhoto(slot_idx));
+            }
+        });
+    }
+    {
+        let tx = ui_msg_tx.clone();
+        win.on_check_for_updates(move || {
+            let _ = tx.send(TrayUiMessage::CheckForUpdates);
+        });
+    }
+    {
+        let tx = ui_msg_tx.clone();
+        win.on_install_update(move || {
+            let _ = tx.send(TrayUiMessage::InstallLatestUpdate);
+        });
+    }
+    {
+        let tx = ui_msg_tx.clone();
+        win.on_open_release_page(move || {
+            let _ = tx.send(TrayUiMessage::OpenReleasePage);
+        });
+    }
+    {
         let tx = ui_msg_tx;
         win.on_open_config(move || {
             let _ = tx.send(TrayUiMessage::SettingsOpenConfig);
@@ -3097,6 +4535,11 @@ fn apply_state_to_ui(
 ) {
     if !matches!(state, IslandState::Expanded(ActiveTab::Timer)) && app.get_timer_editing() {
         app.set_timer_editing(false);
+        set_window_keyboard_focusable(island_hwnd.load(Ordering::Acquire), false);
+    }
+    if !matches!(state, IslandState::Expanded(ActiveTab::Widgets)) && app.get_todo_adding() {
+        app.set_todo_adding(false);
+        app.set_todo_draft(SharedString::from(""));
         set_window_keyboard_focusable(island_hwnd.load(Ordering::Acquire), false);
     }
     match state {
@@ -3619,12 +5062,22 @@ fn wire_ui_callbacks(
                 3 => ActiveTab::Deck,
                 4 => ActiveTab::Timer,
                 5 => ActiveTab::Launcher,
+                6 => ActiveTab::Widgets,
                 _ => ActiveTab::Media,
             };
             if tab != ActiveTab::Timer {
                 if let Some(ui) = weak.upgrade() {
                     if ui.get_timer_editing() {
                         ui.set_timer_editing(false);
+                        set_window_keyboard_focusable(hwnd_ref.load(Ordering::Acquire), false);
+                    }
+                }
+            }
+            if tab != ActiveTab::Widgets {
+                if let Some(ui) = weak.upgrade() {
+                    if ui.get_todo_adding() {
+                        ui.set_todo_adding(false);
+                        ui.set_todo_draft(SharedString::from(""));
                         set_window_keyboard_focusable(hwnd_ref.load(Ordering::Acquire), false);
                     }
                 }
@@ -3971,6 +5424,69 @@ fn wire_ui_callbacks(
         });
     }
     {
+        let hwnd_ref = Arc::clone(&island_hwnd);
+        app.on_widget_todo_adding_changed(move |editing| {
+            set_window_keyboard_focusable(hwnd_ref.load(Ordering::Acquire), editing);
+        });
+    }
+    {
+        let tray_tx = tray_msg_tx.clone();
+        app.on_widget_todo_add(move |text| {
+            let _ = tray_tx.send(TrayUiMessage::WidgetTodoAdd(text.to_string()));
+        });
+    }
+    {
+        let tray_tx = tray_msg_tx.clone();
+        app.on_widget_todo_toggle(move |id| {
+            if let Ok(item_id) = u64::try_from(id) {
+                let _ = tray_tx.send(TrayUiMessage::WidgetTodoToggle(item_id));
+            }
+        });
+    }
+    {
+        let tray_tx = tray_msg_tx.clone();
+        app.on_widget_todo_delete(move |id| {
+            if let Ok(item_id) = u64::try_from(id) {
+                let _ = tray_tx.send(TrayUiMessage::WidgetTodoDelete(item_id));
+            }
+        });
+    }
+    {
+        let tray_tx = tray_msg_tx.clone();
+        app.on_widget_timer_toggle(move |slot| {
+            if let Ok(slot_idx) = usize::try_from(slot) {
+                let _ = tray_tx.send(TrayUiMessage::WidgetTimerToggle(slot_idx));
+            }
+        });
+    }
+    {
+        let tray_tx = tray_msg_tx.clone();
+        app.on_widget_timer_reset(move |slot| {
+            if let Ok(slot_idx) = usize::try_from(slot) {
+                let _ = tray_tx.send(TrayUiMessage::WidgetTimerReset(slot_idx));
+            }
+        });
+    }
+    {
+        let tray_tx = tray_msg_tx.clone();
+        app.on_widget_timer_add_secs(move |slot, secs| {
+            if let (Ok(slot_idx), Ok(sec_u32)) = (usize::try_from(slot), u32::try_from(secs)) {
+                let _ = tray_tx.send(TrayUiMessage::WidgetTimerAddSecs {
+                    slot: slot_idx,
+                    secs: sec_u32,
+                });
+            }
+        });
+    }
+    {
+        let tray_tx = tray_msg_tx;
+        app.on_widget_photo_pick_requested(move |slot| {
+            if let Ok(slot_idx) = usize::try_from(slot) {
+                let _ = tray_tx.send(TrayUiMessage::PickWidgetPhoto(slot_idx));
+            }
+        });
+    }
+    {
         app.on_deck_stop(move || {
             let _ = cmd_tx.try_send(IslandCommand::DeckStop);
         });
@@ -4186,5 +5702,22 @@ mod tests {
         assert_eq!(darken_color_header_rgb([0, 0, 0]), [16, 16, 18]);
         assert_eq!(darken_color_header_rgb([255, 100, 50]), [51, 20, 18]);
         assert_eq!(format_card_body_text("  hello world  "), "hello world");
+    }
+
+    #[test]
+    fn tdr_restart_cooldown_blocks_loops_and_allows_after_30s() {
+        // Fresh process with no prior restart -> allowed.
+        assert!(is_tdr_restart_allowed(1_000, None, false, 5));
+
+        // Process launched via `--recovered-tdr` less than 30s ago -> blocked.
+        assert!(!is_tdr_restart_allowed(1_010, None, true, 10));
+        assert!(!is_tdr_restart_allowed(1_029, None, true, 29));
+        // After 30s uptime with no recent stamp -> allowed again.
+        assert!(is_tdr_restart_allowed(1_030, None, true, 30));
+
+        // Stamp recorded less than 30s ago -> blocked even without flag.
+        assert!(!is_tdr_restart_allowed(1_029, Some(1_000), false, 120));
+        // Stamp >= 30s old -> allowed.
+        assert!(is_tdr_restart_allowed(1_030, Some(1_000), false, 120));
     }
 }

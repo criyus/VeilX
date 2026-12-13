@@ -3,18 +3,20 @@ use std::mem::size_of;
 
 use veil_core::MonitorInfo;
 use tracing::{debug, warn};
+use windows::core::BOOL;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
-    DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
-    DWM_WINDOW_CORNER_PREFERENCE,
+    DwmSetWindowAttribute, DWMWCP_ROUND, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE,
+    DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWM_WINDOW_CORNER_PREFERENCE,
 };
 use windows::Win32::Graphics::Gdi::ScreenToClient;
 use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
     GetClientRect, GetWindowLongPtrW, GetWindowRect, SetForegroundWindow, SetWindowLongPtrW,
-    SetWindowPos, GWL_EXSTYLE, HTCAPTION, HWND_TOPMOST, SWP_FRAMECHANGED, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WM_NCDESTROY, WM_NCHITTEST, WS_EX_APPWINDOW,
+    SetWindowPos, GWL_EXSTYLE, HTCAPTION, HWND_TOPMOST, PBT_APMRESUMEAUTOMATIC,
+    PBT_APMRESUMESUSPEND, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+    WM_DWMCOMPOSITIONCHANGED, WM_NCDESTROY, WM_NCHITTEST, WM_POWERBROADCAST, WS_EX_APPWINDOW,
     WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
 };
 
@@ -149,6 +151,20 @@ unsafe extern "system" fn frameless_drag_subclass_proc(
                 return LRESULT(HTCAPTION as isize);
             }
         }
+    } else if msg == WM_DWMCOMPOSITIONCHANGED {
+        // SAFETY: Forwards DWM composition notification first, then re-applies rounded corners
+        // and `DWMWA_BORDER_COLOR = DWMWA_COLOR_NONE` so the gray Win11 border stays disabled.
+        let result = unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) };
+        apply_rounded_window_corners(hwnd.0 as isize);
+        return result;
+    } else if msg == WM_POWERBROADCAST
+        && (wparam.0 == PBT_APMRESUMEAUTOMATIC as usize
+            || wparam.0 == PBT_APMRESUMESUSPEND as usize)
+    {
+        // SAFETY: Forwards power resume first, then re-applies borderless rounded DWM attributes.
+        let result = unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) };
+        apply_rounded_window_corners(hwnd.0 as isize);
+        return result;
     } else if msg == WM_NCDESTROY {
         // SAFETY: Unregisters this exact subclass callback & ID during window teardown before
         // forwarding `WM_NCDESTROY` down the subclass chain.
@@ -225,17 +241,31 @@ pub fn center_window_on_monitor(hwnd: isize, monitor: &MonitorInfo) {
     );
 }
 
-/// Applies native Windows 11 rounded corners (`DWMWCP_ROUND`) to an external window (`hwnd`).
+/// Applies native Windows 11 rounded corners (`DWMWCP_ROUND`), dark titlebar immersion, and
+/// removes Windows 11's default bright-gray outer border (`DWMWA_BORDER_COLOR = DWMWA_COLOR_NONE`)
+/// on an external window (`hwnd`).
 ///
-/// Silently ignored on Windows 10 or older builds where `DWMWA_WINDOW_CORNER_PREFERENCE`
-/// is unsupported.
+/// Silently ignored on Windows 10 or older builds where these DWM attributes are unsupported.
 pub fn apply_rounded_window_corners(hwnd: isize) {
     if hwnd == 0 {
         return;
     }
     let hwnd_win = HWND(hwnd as *mut c_void);
-    let preference: DWM_WINDOW_CORNER_PREFERENCE = DWMWCP_ROUND;
 
+    let dark_mode = BOOL::from(true);
+    let dark_size = u32::try_from(size_of::<BOOL>()).unwrap_or(4);
+    // SAFETY: `hwnd_win` is a non-null HWND owned by our application and `dark_mode` is valid stack storage.
+    let _ = unsafe {
+        DwmSetWindowAttribute(
+            hwnd_win,
+            DWMWA_USE_IMMERSIVE_DARK_MODE,
+            (&raw const dark_mode).cast::<c_void>(),
+            dark_size,
+        )
+    };
+
+    let preference: DWM_WINDOW_CORNER_PREFERENCE = DWMWCP_ROUND;
+    let pref_size = u32::try_from(size_of::<DWM_WINDOW_CORNER_PREFERENCE>()).unwrap_or(4);
     // SAFETY: `hwnd_win` is a non-null HWND owned by our application, `preference` is a valid
     // stack-allocated `DWM_WINDOW_CORNER_PREFERENCE`, and its exact byte size is passed to
     // `DwmSetWindowAttribute`. Any error (such as `E_INVALIDARG` on Windows 10) is discarded.
@@ -244,7 +274,20 @@ pub fn apply_rounded_window_corners(hwnd: isize) {
             hwnd_win,
             DWMWA_WINDOW_CORNER_PREFERENCE,
             (&raw const preference).cast::<c_void>(),
-            size_of::<DWM_WINDOW_CORNER_PREFERENCE>() as u32,
+            pref_size,
+        )
+    };
+
+    let border_none: u32 = DWMWA_COLOR_NONE;
+    let border_size = u32::try_from(size_of::<u32>()).unwrap_or(4);
+    // SAFETY: `hwnd_win` is our valid HWND and `border_none` (`0xFFFFFFFE`) disables the default
+    // Windows 11 light-gray outer window border. Unsupported OS builds are silently ignored.
+    let _ = unsafe {
+        DwmSetWindowAttribute(
+            hwnd_win,
+            DWMWA_BORDER_COLOR,
+            (&raw const border_none).cast::<c_void>(),
+            border_size,
         )
     };
 }

@@ -1,7 +1,9 @@
 import { Palette } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { CloseIcon, ExternalLinkIcon } from "icons.slint";
+import { CloseIcon, ExternalLinkIcon, ChevronDownIcon, CheckIcon } from "icons.slint";
 import { VeilIconButton, VeilPillButton, VeilToggle, VeilSlider, VeilDivider } from "components.slint";
+import { TodoItemData, WidgetSlotState } from "widgets.slint";
+import { IslandPreviewBanner } from "island_preview.slint";
 
 export struct MonitorOptionData {
     id: string,
@@ -394,18 +396,473 @@ component DarkScrollTrack inherits Rectangle {
     }
 }
 
+component WidgetSlotCard inherits Rectangle {
+    in property <string> slot-label;
+    in property <WidgetSlotState> slot;
+    in property <bool> row-has-sub: false;
+    in property <color> card-bg: #0e0e11;
+    in property <color> border-col: #ffffff14;
+    callback kind-picked(int);
+    callback world-clock-picked(int);
+    callback timer-default-picked(int);
+    callback photo-pick-clicked();
+    callback photo-clear-clicked();
+
+    property <bool> has-sub: root.slot.kind == 0 || root.slot.kind == 4 || root.slot.kind == 6;
+
+    property <string> kind-label: root.slot.kind == 0 ? "Saat"
+        : root.slot.kind == 1 ? "Görevler"
+        : root.slot.kind == 2 ? "Hava"
+        : root.slot.kind == 3 ? "Pil"
+        : root.slot.kind == 4 ? "Sayaç"
+        : root.slot.kind == 5 ? "Sistem"
+        : root.slot.kind == 6 ? "Fotoğraf"
+        : "Boş";
+
+    property <string> world-city-label: root.slot.world-preset == 0 ? "Tokyo (+9)"
+        : root.slot.world-preset == 1 ? "Londra (0)"
+        : root.slot.world-preset == 2 ? "New York (-5)"
+        : root.slot.world-preset == 3 ? "Paris (+1)"
+        : root.slot.world-preset == 4 ? "Dubai (+4)"
+        : root.slot.world-preset == 5 ? "Seul (+9)"
+        : root.slot.world-preset == 6 ? "Sidney (+10)"
+        : "LA (-8)";
+
+    property <string> timer-duration-label: root.slot.timer-default-secs == 60 ? "1 dk"
+        : root.slot.timer-default-secs == 180 ? "3 dk"
+        : root.slot.timer-default-secs == 300 ? "5 dk"
+        : root.slot.timer-default-secs == 600 ? "10 dk"
+        : root.slot.timer-default-secs == 900 ? "15 dk"
+        : root.slot.timer-default-secs == 1500 ? "25 dk"
+        : (Math.round(root.slot.timer-default-secs / 60) + " dk");
+
+    border-radius: 12px;
+    background: root.card-bg;
+    border-width: 1px;
+    border-color: #ffffff14;
+    animate background, border-color { duration: 150ms; easing: ease-out; }
+
+    VerticalLayout {
+        padding-top: 10px;
+        padding-bottom: 10px;
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 6px;
+        alignment: start;
+
+        Text {
+            height: 14px;
+            text: root.slot-label;
+            color: #8e8e98;
+            font-size: 11px;
+            font-weight: 500;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+
+        // Primary widget type dropdown trigger + dark PopupWindow
+        kind-box := Rectangle {
+            height: 30px;
+            border-radius: 8px;
+            background: kind-ta.pressed
+                ? #ffffff18
+                : (kind-ta.has-hover ? #ffffff10 : #ffffff08);
+            border-width: 1px;
+            border-color: kind-ta.has-hover ? #ffffff2c : root.border-col;
+            animate background, border-color { duration: 120ms; easing: ease-out; }
+
+            HorizontalLayout {
+                padding-left: 10px;
+                padding-right: 9px;
+                alignment: space-between;
+
+                Text {
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                    text: root.kind-label;
+                    color: #f4f4f6;
+                    font-size: 12.5px;
+                    font-weight: 500;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+
+                ChevronDownIcon {
+                    width: 13px;
+                    height: 13px;
+                    y: (parent.height - self.height) / 2;
+                    icon-color: kind-ta.has-hover ? #f4f4f6 : #8e8e98;
+                }
+            }
+
+            kind-ta := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { kind-menu.show(); }
+            }
+
+            kind-menu := PopupWindow {
+                x: 0px;
+                y: kind-box.height + 4px;
+                width: kind-box.width;
+                close-policy: PopupClosePolicy.close-on-click-outside;
+
+                Rectangle {
+                    width: 100%;
+                    border-radius: 10px;
+                    background: #141418;
+                    border-width: 1px;
+                    border-color: #ffffff14;
+                    drop-shadow-blur: 14px;
+                    drop-shadow-offset-y: 4px;
+                    drop-shadow-color: #00000099;
+
+                    VerticalLayout {
+                        padding: 4px;
+                        spacing: 2px;
+
+                        for opt in [
+                            { id: 0, label: "Saat" },
+                            { id: 1, label: "Görevler" },
+                            { id: 2, label: "Hava" },
+                            { id: 3, label: "Pil" },
+                            { id: 4, label: "Sayaç" },
+                            { id: 5, label: "Sistem" },
+                            { id: 6, label: "Fotoğraf" },
+                            { id: 7, label: "Boş" },
+                        ]: Rectangle {
+                            property <bool> is-current: root.slot.kind == opt.id;
+                            height: 27px;
+                            border-radius: 6px;
+                            background: is-current
+                                ? #ffffff1c
+                                : (kopt-ta.has-hover ? #ffffff10 : transparent);
+                            animate background { duration: 100ms; easing: ease-out; }
+
+                            HorizontalLayout {
+                                padding-left: 10px;
+                                padding-right: 9px;
+                                alignment: space-between;
+
+                                Text {
+                                    text: opt.label;
+                                    color: is-current ? #ffffff : (kopt-ta.has-hover ? #f4f4f6 : #d4d4d8);
+                                    font-size: 12px;
+                                    font-weight: is-current ? 600 : 400;
+                                    vertical-alignment: center;
+                                }
+
+                                if is-current: CheckIcon {
+                                    width: 12px;
+                                    height: 12px;
+                                    y: (parent.height - self.height) / 2;
+                                    icon-color: #ffffff;
+                                }
+                            }
+
+                            kopt-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    root.kind-picked(opt.id);
+                                    kind-menu.close();
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Inline control for Saat (0): per-slot World Clock city dropdown
+        if root.slot.kind == 0: city-box := Rectangle {
+            height: 28px;
+            border-radius: 7px;
+            background: city-ta.pressed
+                ? #ffffff16
+                : (city-ta.has-hover ? #ffffff0e : #ffffff05);
+            border-width: 1px;
+            border-color: city-ta.has-hover ? #ffffff26 : #ffffff12;
+            animate background, border-color { duration: 120ms; easing: ease-out; }
+
+            HorizontalLayout {
+                padding-left: 10px;
+                padding-right: 9px;
+                alignment: space-between;
+
+                Text {
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                    text: root.world-city-label;
+                    color: #d4d4d8;
+                    font-size: 11.5px;
+                    font-weight: 400;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+
+                ChevronDownIcon {
+                    width: 12px;
+                    height: 12px;
+                    y: (parent.height - self.height) / 2;
+                    icon-color: city-ta.has-hover ? #f4f4f6 : #8e8e98;
+                }
+            }
+
+            city-ta := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { city-menu.show(); }
+            }
+
+            city-menu := PopupWindow {
+                x: 0px;
+                y: city-box.height + 4px;
+                width: city-box.width;
+                close-policy: PopupClosePolicy.close-on-click-outside;
+
+                Rectangle {
+                    width: 100%;
+                    border-radius: 10px;
+                    background: #141418;
+                    border-width: 1px;
+                    border-color: #ffffff14;
+                    drop-shadow-blur: 14px;
+                    drop-shadow-offset-y: 4px;
+                    drop-shadow-color: #00000099;
+
+                    VerticalLayout {
+                        padding: 4px;
+                        spacing: 2px;
+
+                        for city in [
+                            { id: 0, label: "Tokyo (+9)" },
+                            { id: 1, label: "Londra (0)" },
+                            { id: 2, label: "New York (-5)" },
+                            { id: 3, label: "Paris (+1)" },
+                            { id: 4, label: "Dubai (+4)" },
+                            { id: 5, label: "Seul (+9)" },
+                            { id: 6, label: "Sidney (+10)" },
+                            { id: 7, label: "LA (-8)" },
+                        ]: Rectangle {
+                            property <bool> is-current: root.slot.world-preset == city.id;
+                            height: 26px;
+                            border-radius: 6px;
+                            background: is-current
+                                ? #ffffff1c
+                                : (copt-ta.has-hover ? #ffffff10 : transparent);
+                            animate background { duration: 100ms; easing: ease-out; }
+
+                            HorizontalLayout {
+                                padding-left: 10px;
+                                padding-right: 9px;
+                                alignment: space-between;
+
+                                Text {
+                                    text: city.label;
+                                    color: is-current ? #ffffff : (copt-ta.has-hover ? #f4f4f6 : #d4d4d8);
+                                    font-size: 11.5px;
+                                    font-weight: is-current ? 600 : 400;
+                                    vertical-alignment: center;
+                                }
+
+                                if is-current: CheckIcon {
+                                    width: 11px;
+                                    height: 11px;
+                                    y: (parent.height - self.height) / 2;
+                                    icon-color: #ffffff;
+                                }
+                            }
+
+                            copt-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    root.world-clock-picked(city.id);
+                                    city-menu.close();
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Inline control for Sayaç (4): per-slot default countdown duration dropdown
+        if root.slot.kind == 4: timer-box := Rectangle {
+            height: 28px;
+            border-radius: 7px;
+            background: timer-ta.pressed
+                ? #ffffff16
+                : (timer-ta.has-hover ? #ffffff0e : #ffffff05);
+            border-width: 1px;
+            border-color: timer-ta.has-hover ? #ffffff26 : #ffffff12;
+            animate background, border-color { duration: 120ms; easing: ease-out; }
+
+            HorizontalLayout {
+                padding-left: 10px;
+                padding-right: 9px;
+                alignment: space-between;
+
+                Text {
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                    text: "Süre · " + root.timer-duration-label;
+                    color: #d4d4d8;
+                    font-size: 11.5px;
+                    font-weight: 400;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+
+                ChevronDownIcon {
+                    width: 12px;
+                    height: 12px;
+                    y: (parent.height - self.height) / 2;
+                    icon-color: timer-ta.has-hover ? #f4f4f6 : #8e8e98;
+                }
+            }
+
+            timer-ta := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { timer-menu.show(); }
+            }
+
+            timer-menu := PopupWindow {
+                x: 0px;
+                y: timer-box.height + 4px;
+                width: timer-box.width;
+                close-policy: PopupClosePolicy.close-on-click-outside;
+
+                Rectangle {
+                    width: 100%;
+                    border-radius: 10px;
+                    background: #141418;
+                    border-width: 1px;
+                    border-color: #ffffff14;
+                    drop-shadow-blur: 14px;
+                    drop-shadow-offset-y: 4px;
+                    drop-shadow-color: #00000099;
+
+                    VerticalLayout {
+                        padding: 4px;
+                        spacing: 2px;
+
+                        for dur in [
+                            { secs: 60, label: "1 dk" },
+                            { secs: 180, label: "3 dk" },
+                            { secs: 300, label: "5 dk" },
+                            { secs: 600, label: "10 dk" },
+                            { secs: 900, label: "15 dk" },
+                            { secs: 1500, label: "25 dk" },
+                        ]: Rectangle {
+                            property <bool> is-current: root.slot.timer-default-secs == dur.secs;
+                            height: 26px;
+                            border-radius: 6px;
+                            background: is-current
+                                ? #ffffff1c
+                                : (topt-ta.has-hover ? #ffffff10 : transparent);
+                            animate background { duration: 100ms; easing: ease-out; }
+
+                            HorizontalLayout {
+                                padding-left: 10px;
+                                padding-right: 9px;
+                                alignment: space-between;
+
+                                Text {
+                                    text: dur.label;
+                                    color: is-current ? #ffffff : (topt-ta.has-hover ? #f4f4f6 : #d4d4d8);
+                                    font-size: 11.5px;
+                                    font-weight: is-current ? 600 : 400;
+                                    vertical-alignment: center;
+                                }
+
+                                if is-current: CheckIcon {
+                                    width: 11px;
+                                    height: 11px;
+                                    y: (parent.height - self.height) / 2;
+                                    icon-color: #ffffff;
+                                }
+                            }
+
+                            topt-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    root.timer-default-picked(dur.secs);
+                                    timer-menu.close();
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Inline control for Fotoğraf (6): compact picker + elided filename + 28x28 × button
+        if root.slot.kind == 6: HorizontalLayout {
+            height: 28px;
+            spacing: 6px;
+            alignment: start;
+
+            VeilPillButton {
+                horizontal-stretch: 0;
+                label: "Fotoğraf Seç";
+                primary: true;
+                height: 28px;
+                font-sz: 11px;
+                pad-h: 10px;
+                clicked => { root.photo-pick-clicked(); }
+            }
+
+            Text {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                text: root.slot.photo-name != "" ? root.slot.photo-name : "Görsel yok";
+                color: #8e8e98;
+                font-size: 11px;
+                horizontal-alignment: left;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+
+            if root.slot.photo-has-image: clear-photo-btn := VeilIconButton {
+                horizontal-stretch: 0;
+                width: 28px;
+                height: 28px;
+                corner-radius: 7px;
+                bg: #ffffff0c;
+                hover-bg: #ef444432;
+                pressed-bg: #ef444448;
+                clicked => { root.photo-clear-clicked(); }
+
+                CloseIcon {
+                    width: 11px;
+                    height: 11px;
+                    icon-color: clear-photo-btn.hovered ? #fca5a5 : #a1a1aa;
+                }
+            }
+        }
+
+        // Subtle filler when sibling card in the same row has an inline sub-control
+        if !root.has-sub && root.row-has-sub: Text {
+            height: 28px;
+            text: "Ek ayar gerekmez";
+            color: #5a5a64;
+            font-size: 11px;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+}
+
 export component SettingsWindow inherits Window {
     title: "VeilX · Ayarlar";
     no-frame: true;
     background: root.surface-bg;
     default-font-family: Theme.font-sans;
 
-    preferred-width: 680px;
-    min-width: 680px;
-    max-width: 680px;
-    preferred-height: 460px;
-    min-height: 460px;
-    max-height: 460px;
+    preferred-width: 780px;
+    min-width: 780px;
+    max-width: 780px;
+    preferred-height: 680px;
+    min-height: 680px;
+    max-height: 680px;
 
     init => {
         Palette.color-scheme = ColorScheme.dark;
@@ -415,10 +872,21 @@ export component SettingsWindow inherits Window {
     in property <color> surface-bg: #000000;
     in property <color> surface-card-bg: #0e0e11;
     in property <color> surface-border: #ffffff12;
-    in property <string> app-version: "v0.2.0";
+    in property <string> app-version: "v0.3.0";
 
-    // 0 = Genel, 1 = Görünüm, 2 = GameStrip
+    // On-demand GitHub Releases updater state
+    // 0 = idle, 1 = checking, 2 = up-to-date, 3 = update available, 4 = downloading, 5 = error
+    in property <int> update-status: 0;
+    in property <string> update-status-text: "Henüz kontrol edilmedi";
+    in property <string> update-latest-tag: "";
+    in property <bool> update-has-installer: false;
+    in property <string> update-notes-title: "Sürüm Notları";
+    in property <string> update-release-notes: "";
+
+    // 0 = Genel, 1 = Görünüm, 2 = GameStrip, 3 = Widget'lar
     in-out property <int> active-category: 0;
+    property <bool> show-preview-banner: root.active-category == 1 || root.active-category == 2 || root.active-category == 3;
+    property <length> preview-banner-h: root.active-category == 2 ? 92px : 252px;
 
     // Genel
     in property <bool> autostart: false;
@@ -463,8 +931,51 @@ export component SettingsWindow inherits Window {
     in property <[string]> game-processes: [];
     in-out property <string> new-game-input: "";
 
+    // Per-slot Widget'lar state (0=Saat, 1=Görevler, 2=Hava, 3=Pil, 4=Sayaç, 5=Sistem, 6=Fotoğraf, 7=Boş)
+    in property <WidgetSlotState> widget-slot-0;
+    in property <WidgetSlotState> widget-slot-1;
+    in property <WidgetSlotState> widget-slot-2;
+    in property <WidgetSlotState> widget-slot-3;
+
+    // Isolated live-preview state synced into SettingsWindow's single shared IslandPreviewBanner
+    in property <color> preview-accent-color: #ffffff;
+    in property <string> preview-media-title: "Midnight Horizon";
+    in property <string> preview-media-artist: "VeilX Studio";
+    in property <bool> preview-media-playing: true;
+    in property <image> preview-media-cover;
+    in property <bool> preview-has-media-cover: false;
+    in property <image> preview-media-ambient-art;
+    in property <bool> preview-has-media-ambient-art: false;
+    in property <color> preview-media-ambient-left-ear: #000000;
+    in property <color> preview-media-ambient-right-ear: #000000;
+    in property <float> preview-media-progress: 0.58;
+    in property <string> preview-media-elapsed-text: "1:42";
+    in property <string> preview-media-remaining-text: "-1:14";
+    in property <float> preview-audio-volume: 0.68;
+    in property <bool> preview-audio-muted: false;
+    in property <string> widget-local-time: "00:00";
+    in property <string> widget-weekday-short: "Pzt";
+    in property <[TodoItemData]> todo-items: [];
+    in property <int> todo-remaining: 0;
+    in property <bool> weather-available: false;
+    in property <string> weather-temp-text: "--°";
+    in property <int> weather-kind: 2;
+    in property <string> weather-city-text: "Istanbul";
+    in property <string> weather-condition-text: "Bekleniyor";
+    in property <string> weather-high-low-text: "";
+    in property <bool> battery-has-battery: false;
+    in property <int> battery-percent: 100;
+    in property <bool> battery-charging: false;
+    in property <string> battery-percent-text: "AC Güç";
+    in property <string> battery-sub-text: "Adaptöre bağlı · %100";
+    in property <int> widget-sys-cpu-percent: 0;
+    in property <int> widget-sys-ram-percent: 0;
+    in property <string> widget-sys-cpu-text: "%0";
+    in property <string> widget-sys-ram-text: "%0";
+
     // Window chrome callbacks
     callback close-requested();
+    callback category-changed(int);
 
     // Genel callbacks
     callback toggle-autostart();
@@ -494,14 +1005,23 @@ export component SettingsWindow inherits Window {
     callback toggle-metric-clock();
     callback add-game-process(string);
     callback remove-game-process(string);
+    callback set-widget-slot(int, int);
+    callback set-world-clock-preset(int, int);
+    callback set-widget-timer-default(int, int);
+    callback pick-widget-photo(int);
+    callback clear-widget-photo(int);
+    callback check-for-updates();
+    callback install-update();
+    callback open-release-page();
     callback open-config();
 
-    // Outer dynamic borderless container (Windows 11 DWMWCP_ROUND provides soft native shadow)
+    // Outer dynamic container (DWMWA_BORDER_COLOR = NONE removes Win11 gray border; subtle 1px inner rim defines edge)
     Rectangle {
         width: 100%;
         height: 100%;
         background: root.surface-bg;
-        border-width: 0px;
+        border-width: 1px;
+        border-color: #ffffff14;
         border-radius: 8px;
         clip: true;
         animate background { duration: 180ms; easing: ease-out; }
@@ -603,7 +1123,10 @@ export component SettingsWindow inherits Window {
                         label: "Genel";
                         active: root.active-category == 0;
                         card-bg: root.surface-card-bg;
-                        clicked => { root.active-category = 0; }
+                        clicked => {
+                            root.active-category = 0;
+                            root.category-changed(0);
+                        }
                     }
 
                     Rectangle {
@@ -619,20 +1142,53 @@ export component SettingsWindow inherits Window {
                         label: "Görünüm";
                         active: root.active-category == 1;
                         card-bg: root.surface-card-bg;
-                        clicked => { root.active-category = 1; }
+                        clicked => {
+                            root.active-category = 1;
+                            root.category-changed(1);
+                        }
                     }
 
                     SidebarItem {
                         label: "GameStrip";
                         active: root.active-category == 2;
                         card-bg: root.surface-card-bg;
-                        clicked => { root.active-category = 2; }
+                        clicked => {
+                            root.active-category = 2;
+                            root.category-changed(2);
+                        }
+                    }
+
+                    SidebarItem {
+                        label: "Widget'lar";
+                        active: root.active-category == 3;
+                        card-bg: root.surface-card-bg;
+                        clicked => {
+                            root.active-category = 3;
+                            root.category-changed(3);
+                        }
                     }
                 }
 
                 Rectangle {
                     vertical-stretch: 1;
                     background: transparent;
+                }
+
+                // Bottom sidebar entry: Updates & About (right above By Criyus footer)
+                VerticalLayout {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    padding-bottom: 8px;
+
+                    SidebarItem {
+                        label: "Güncellemeler";
+                        active: root.active-category == 4;
+                        card-bg: root.surface-card-bg;
+                        clicked => {
+                            root.active-category = 4;
+                            root.category-changed(4);
+                        }
+                    }
                 }
 
                 // Subtle footer top divider
@@ -680,6 +1236,70 @@ export component SettingsWindow inherits Window {
             }
         }
 
+        // === SHARED 1:1 ISOLATED LIVE ISLAND PREVIEW BANNER (Görünüm, GameStrip, Widget'lar) ===
+        if root.show-preview-banner: IslandPreviewBanner {
+            x: 180px;
+            y: 50px;
+            width: parent.width - 196px;
+            height: root.preview-banner-h;
+            preview-mode: root.active-category == 2 ? 1 : (root.active-category == 3 ? 2 : 0);
+            corner-style: root.corner-style;
+            top-margin-px: root.top-margin-px;
+            is-liquid: root.is-liquid;
+            liquid-transparency: root.liquid-transparency;
+            accent-mode: root.is-liquid ? 0 : root.accent-mode;
+            surface-bg: root.surface-bg;
+            surface-card-bg: root.surface-card-bg;
+            surface-border: root.surface-border;
+            accent-color: root.preview-accent-color;
+            idle-display: root.idle-display;
+            idle-font: root.idle-font;
+            media-title: root.preview-media-title;
+            media-artist: root.preview-media-artist;
+            media-playing: root.preview-media-playing;
+            media-cover: root.preview-media-cover;
+            has-media-cover: root.preview-has-media-cover;
+            media-ambient-art: root.preview-media-ambient-art;
+            has-media-ambient-art: root.preview-has-media-ambient-art;
+            media-ambient-left-ear: root.preview-media-ambient-left-ear;
+            media-ambient-right-ear: root.preview-media-ambient-right-ear;
+            media-progress: root.preview-media-progress;
+            media-elapsed-text: root.preview-media-elapsed-text;
+            media-remaining-text: root.preview-media-remaining-text;
+            audio-volume: root.preview-audio-volume;
+            audio-muted: root.preview-audio-muted;
+            game-strip-enabled: root.game-strip-enabled;
+            show-fps: root.show-fps;
+            show-cpu: root.show-cpu;
+            show-gpu: root.show-gpu;
+            show-ram: root.show-ram;
+            show-network: root.show-network;
+            show-clock: root.show-clock;
+            slot-0: root.widget-slot-0;
+            slot-1: root.widget-slot-1;
+            slot-2: root.widget-slot-2;
+            slot-3: root.widget-slot-3;
+            local-time: root.widget-local-time;
+            weekday-short: root.widget-weekday-short;
+            todo-items: root.todo-items;
+            todo-remaining: root.todo-remaining;
+            weather-available: root.weather-available;
+            weather-temp: root.weather-temp-text;
+            weather-kind: root.weather-kind;
+            weather-city: root.weather-city-text;
+            weather-condition: root.weather-condition-text;
+            weather-high-low: root.weather-high-low-text;
+            battery-has-battery: root.battery-has-battery;
+            battery-percent: root.battery-percent;
+            battery-charging: root.battery-charging;
+            battery-percent-text: root.battery-percent-text;
+            battery-sub-text: root.battery-sub-text;
+            sys-cpu-percent: root.widget-sys-cpu-percent;
+            sys-ram-percent: root.widget-sys-ram-percent;
+            sys-cpu-text: root.widget-sys-cpu-text;
+            sys-ram-text: root.widget-sys-ram-text;
+        }
+
         // === RIGHT FLAT SCROLLABLE CONTENT AREA ===
         // --- CATEGORY 0: GENEL ---
         if root.active-category == 0: Rectangle {
@@ -706,9 +1326,10 @@ export component SettingsWindow inherits Window {
 
                     Text {
                         text: "Genel";
-                        color: #f4f4f5;
-                        font-size: 16px;
-                        font-weight: 700;
+                        color: #f4f4f6;
+                        font-family: Theme.font-display;
+                        font-size: 20px;
+                        font-weight: 600;
                     }
 
                     VeilDivider { divider-color: root.surface-border; }
@@ -723,14 +1344,15 @@ export component SettingsWindow inherits Window {
 
                             Text {
                                 text: "Windows ile Başlat";
-                                color: #f4f4f5;
+                                color: #f4f4f6;
                                 font-size: 13.5px;
-                                font-weight: 600;
+                                font-weight: 500;
                             }
                             Text {
                                 text: "Oturum açıldığında VeilX otomatik olarak arka planda başlar";
-                                color: #a1a1aa;
-                                font-size: 11.5px;
+                                color: #8e8e98;
+                                font-size: 12px;
+                                font-weight: 400;
                             }
                         }
 
@@ -753,14 +1375,15 @@ export component SettingsWindow inherits Window {
 
                             Text {
                                 text: "Tam Ekranda Gizle";
-                                color: #f4f4f5;
+                                color: #f4f4f6;
                                 font-size: 13.5px;
-                                font-weight: 600;
+                                font-weight: 500;
                             }
                             Text {
                                 text: "Tam ekran video veya uygulamalarda adayı otomatik gizler";
-                                color: #a1a1aa;
-                                font-size: 11.5px;
+                                color: #8e8e98;
+                                font-size: 12px;
+                                font-weight: 400;
                             }
                         }
 
@@ -782,14 +1405,15 @@ export component SettingsWindow inherits Window {
 
                             Text {
                                 text: "Monitör";
-                                color: #f4f4f5;
+                                color: #f4f4f6;
                                 font-size: 13.5px;
-                                font-weight: 600;
+                                font-weight: 500;
                             }
                             Text {
                                 text: "Adanın sabitleneceği ekranı veya aktif pencere takibini seçin";
-                                color: #a1a1aa;
-                                font-size: 11.5px;
+                                color: #8e8e98;
+                                font-size: 12px;
+                                font-weight: 400;
                             }
                         }
 
@@ -797,7 +1421,7 @@ export component SettingsWindow inherits Window {
                             spacing: 4px;
 
                             for opt in root.monitor-options: Rectangle {
-                                height: 30px;
+                                height: 32px;
                                 border-radius: 8px;
                                 background: opt.selected
                                     ? root.surface-card-bg
@@ -813,10 +1437,9 @@ export component SettingsWindow inherits Window {
 
                                     Text {
                                         text: opt.label;
-                                        color: opt.selected ? #f4f4f5 : #a1a1aa;
-                                        font-family: Theme.font-mono;
-                                        font-size: 11px;
-                                        font-weight: opt.selected ? 600 : 500;
+                                        color: opt.selected ? #f4f4f6 : #a1a1aa;
+                                        font-size: 12.5px;
+                                        font-weight: opt.selected ? 500 : 400;
                                         vertical-alignment: center;
                                         overflow: elide;
                                     }
@@ -852,14 +1475,15 @@ export component SettingsWindow inherits Window {
 
                                 Text {
                                     text: "Mikrofon Kısayolu";
-                                    color: #f4f4f5;
+                                    color: #f4f4f6;
                                     font-size: 13.5px;
-                                    font-weight: 600;
+                                    font-weight: 500;
                                 }
                                 Text {
                                     text: "Global mikrofon susturma kısayolunu seçin";
-                                    color: #a1a1aa;
-                                    font-size: 11.5px;
+                                    color: #8e8e98;
+                                    font-size: 12px;
+                                    font-weight: 400;
                                 }
                             }
 
@@ -936,12 +1560,12 @@ export component SettingsWindow inherits Window {
             }
         }
 
-        // --- CATEGORY 1: GÖRÜNÜM ---
+        // --- CATEGORY 1: GÖRÜNÜM (controls below shared 252px IslandPreviewBanner) ---
         if root.active-category == 1: Rectangle {
             x: 164px;
-            y: 38px;
+            y: 310px;
             width: parent.width - 164px;
-            height: parent.height - 38px;
+            height: parent.height - 310px;
             background: root.surface-bg;
             clip: true;
             animate background { duration: 180ms; easing: ease-out; }
@@ -949,21 +1573,23 @@ export component SettingsWindow inherits Window {
             gorunum-flick := Flickable {
                 width: 100%;
                 height: 100%;
+                content-width: self.width;
                 content-height: gorunum-col.preferred-height;
 
                 gorunum-col := VerticalLayout {
                     width: parent.width;
                     padding-left: 20px;
                     padding-right: 22px;
-                    padding-top: 16px;
+                    padding-top: 8px;
                     padding-bottom: 18px;
                     spacing: 14px;
 
                     Text {
                         text: "Görünüm";
-                        color: #f4f4f5;
-                        font-size: 16px;
-                        font-weight: 700;
+                        color: #f4f4f6;
+                        font-family: Theme.font-display;
+                        font-size: 20px;
+                        font-weight: 600;
                     }
 
                     VeilDivider { divider-color: root.surface-border; }
@@ -977,14 +1603,15 @@ export component SettingsWindow inherits Window {
 
                             Text {
                                 text: "Şekil";
-                                color: #f4f4f5;
+                                color: #f4f4f6;
                                 font-size: 13.5px;
-                                font-weight: 600;
+                                font-weight: 500;
                             }
                             Text {
                                 text: "Yüzen ada hapı veya ekran üst kenarına oturan çentik görünümü";
-                                color: #a1a1aa;
-                                font-size: 11.5px;
+                                color: #8e8e98;
+                                font-size: 12px;
+                                font-weight: 400;
                             }
                         }
 
@@ -1046,14 +1673,15 @@ export component SettingsWindow inherits Window {
 
                             Text {
                                 text: "Yüzey";
-                                color: #f4f4f5;
+                                color: #f4f4f6;
                                 font-size: 13.5px;
-                                font-weight: 600;
+                                font-weight: 500;
                             }
                             Text {
                                 text: "Adanın rengi. Yumuşak temaların her biri kendi vurgusunu ve kenarını getirir.";
-                                color: #a1a1aa;
-                                font-size: 11.5px;
+                                color: #8e8e98;
+                                font-size: 12px;
+                                font-weight: 400;
                             }
                         }
 
@@ -1125,14 +1753,15 @@ export component SettingsWindow inherits Window {
 
                             Text {
                                 text: "Boşta Görünüm";
-                                color: #f4f4f5;
+                                color: #f4f4f6;
                                 font-size: 13.5px;
-                                font-weight: 600;
+                                font-weight: 500;
                             }
                             Text {
                                 text: "Ada kapalıyken görüntülenecek saat ve canlı Open-Meteo hava durumu";
-                                color: #a1a1aa;
-                                font-size: 11.5px;
+                                color: #8e8e98;
+                                font-size: 12px;
+                                font-weight: 400;
                             }
                         }
 
@@ -1280,16 +1909,17 @@ export component SettingsWindow inherits Window {
 
                             Text {
                                 text: "Vurgu Rengi";
-                                color: #f4f4f5;
+                                color: #f4f4f6;
                                 font-size: 13.5px;
-                                font-weight: 600;
+                                font-weight: 500;
                             }
                             Text {
                                 text: root.is-liquid
                                     ? "Liquid yüzeyde vurgu rengi Monokrom olarak kilitlenir"
                                     : "Zaman çubuğu, ekolayzır ve göstergelerde kullanılacak vurgu stili";
-                                color: #a1a1aa;
-                                font-size: 11.5px;
+                                color: #8e8e98;
+                                font-size: 12px;
+                                font-weight: 400;
                             }
                         }
 
@@ -1497,12 +2127,12 @@ export component SettingsWindow inherits Window {
             }
         }
 
-        // --- CATEGORY 2: GAMESTRIP ---
+        // --- CATEGORY 2: GAMESTRIP (controls below shared 92px IslandPreviewBanner) ---
         if root.active-category == 2: Rectangle {
             x: 164px;
-            y: 38px;
+            y: 150px;
             width: parent.width - 164px;
-            height: parent.height - 38px;
+            height: parent.height - 150px;
             background: root.surface-bg;
             clip: true;
             animate background { duration: 180ms; easing: ease-out; }
@@ -1510,21 +2140,23 @@ export component SettingsWindow inherits Window {
             gamestrip-flick := Flickable {
                 width: 100%;
                 height: 100%;
+                content-width: self.width;
                 content-height: gamestrip-col.preferred-height;
 
                 gamestrip-col := VerticalLayout {
                     width: parent.width;
                     padding-left: 20px;
                     padding-right: 22px;
-                    padding-top: 16px;
+                    padding-top: 8px;
                     padding-bottom: 18px;
                     spacing: 14px;
 
                     Text {
                         text: "GameStrip";
-                        color: #f4f4f5;
-                        font-size: 16px;
-                        font-weight: 700;
+                        color: #f4f4f6;
+                        font-family: Theme.font-display;
+                        font-size: 20px;
+                        font-weight: 600;
                     }
 
                     VeilDivider { divider-color: root.surface-border; }
@@ -1539,14 +2171,15 @@ export component SettingsWindow inherits Window {
 
                             Text {
                                 text: "Oyunlarda GameStrip";
-                                color: #f4f4f5;
+                                color: #f4f4f6;
                                 font-size: 13.5px;
-                                font-weight: 600;
+                                font-weight: 500;
                             }
                             Text {
                                 text: "Borderless Windowed oyunlarda tıklama geçiren telemetri şeridi gösterir";
-                                color: #a1a1aa;
-                                font-size: 11.5px;
+                                color: #8e8e98;
+                                font-size: 12px;
+                                font-weight: 400;
                             }
                         }
 
@@ -1568,14 +2201,15 @@ export component SettingsWindow inherits Window {
 
                             Text {
                                 text: "Gösterilen Metrikler";
-                                color: #f4f4f5;
+                                color: #f4f4f6;
                                 font-size: 13.5px;
-                                font-weight: 600;
+                                font-weight: 500;
                             }
                             Text {
                                 text: "Şerit üzerinde görünecek sistem sayaçlarını seçin";
-                                color: #a1a1aa;
-                                font-size: 11.5px;
+                                color: #8e8e98;
+                                font-size: 12px;
+                                font-weight: 400;
                             }
                         }
 
@@ -1598,10 +2232,9 @@ export component SettingsWindow inherits Window {
 
                                     Text {
                                         text: "FPS";
-                                        color: #f4f4f5;
-                                        font-family: Theme.font-mono;
-                                        font-size: 11.5px;
-                                        font-weight: 600;
+                                        color: #f4f4f6;
+                                        font-size: 12.5px;
+                                        font-weight: 500;
                                         vertical-alignment: center;
                                     }
 
@@ -1629,10 +2262,9 @@ export component SettingsWindow inherits Window {
 
                                     Text {
                                         text: "CPU";
-                                        color: #f4f4f5;
-                                        font-family: Theme.font-mono;
-                                        font-size: 11.5px;
-                                        font-weight: 600;
+                                        color: #f4f4f6;
+                                        font-size: 12.5px;
+                                        font-weight: 500;
                                         vertical-alignment: center;
                                     }
 
@@ -1664,10 +2296,9 @@ export component SettingsWindow inherits Window {
 
                                     Text {
                                         text: "GPU";
-                                        color: #f4f4f5;
-                                        font-family: Theme.font-mono;
-                                        font-size: 11.5px;
-                                        font-weight: 600;
+                                        color: #f4f4f6;
+                                        font-size: 12.5px;
+                                        font-weight: 500;
                                         vertical-alignment: center;
                                     }
 
@@ -1695,10 +2326,9 @@ export component SettingsWindow inherits Window {
 
                                     Text {
                                         text: "RAM";
-                                        color: #f4f4f5;
-                                        font-family: Theme.font-mono;
-                                        font-size: 11.5px;
-                                        font-weight: 600;
+                                        color: #f4f4f6;
+                                        font-size: 12.5px;
+                                        font-weight: 500;
                                         vertical-alignment: center;
                                     }
 
@@ -1730,9 +2360,9 @@ export component SettingsWindow inherits Window {
 
                                     Text {
                                         text: "Ağ";
-                                        color: #f4f4f5;
-                                        font-size: 11.5px;
-                                        font-weight: 600;
+                                        color: #f4f4f6;
+                                        font-size: 12.5px;
+                                        font-weight: 500;
                                         vertical-alignment: center;
                                     }
 
@@ -1760,9 +2390,9 @@ export component SettingsWindow inherits Window {
 
                                     Text {
                                         text: "Saat";
-                                        color: #f4f4f5;
-                                        font-size: 11.5px;
-                                        font-weight: 600;
+                                        color: #f4f4f6;
+                                        font-size: 12.5px;
+                                        font-weight: 500;
                                         vertical-alignment: center;
                                     }
 
@@ -1790,14 +2420,15 @@ export component SettingsWindow inherits Window {
 
                                 Text {
                                     text: "Özel Oyunlar";
-                                    color: #f4f4f5;
+                                    color: #f4f4f6;
                                     font-size: 13.5px;
-                                    font-weight: 600;
+                                    font-weight: 500;
                                 }
                                 Text {
                                     text: "Otomatik algılanmayan oyunların çalıştırılabilir dosya adını ekleyin";
-                                    color: #a1a1aa;
-                                    font-size: 11.5px;
+                                    color: #8e8e98;
+                                    font-size: 12px;
+                                    font-weight: 400;
                                 }
                             }
 
@@ -1908,6 +2539,406 @@ export component SettingsWindow inherits Window {
                 content-height: gamestrip-flick.content-height;
                 viewport-height: gamestrip-flick.height;
                 content-y: gamestrip-flick.content-y;
+            }
+        }
+
+        // === CATEGORY 3: WIDGET'LAR (4-Slot Controls below shared 252px IslandPreviewBanner) ===
+        if root.active-category == 3: Rectangle {
+            x: 164px;
+            y: 310px;
+            width: parent.width - 164px;
+            height: parent.height - 310px;
+            background: transparent;
+
+            // Scrollable slot & widget configuration cards below the shared live preview
+            widgets-flick := Flickable {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                height: parent.height;
+                content-width: self.width;
+                content-height: widgets-content.preferred-height;
+
+                widgets-content := VerticalLayout {
+                    width: parent.width;
+                    padding-left: 16px;
+                    padding-right: 16px;
+                    padding-top: 8px;
+                    padding-bottom: 20px;
+                    spacing: 10px;
+                    alignment: start;
+
+                    Text {
+                        text: "Widget'lar";
+                        color: #f4f4f6;
+                        font-family: Theme.font-display;
+                        font-size: 20px;
+                        font-weight: 600;
+                    }
+
+                    VeilDivider { divider-color: root.surface-border; }
+
+                    // 4 independent dock-mirrored per-slot cards in a strict 50/50 2x2 grid
+                    // aligned pixel-for-pixel with IslandPreviewBanner above.
+                    VerticalLayout {
+                        spacing: 10px;
+
+                        Rectangle {
+                            property <bool> row-has-sub: (root.widget-slot-0.kind == 0 || root.widget-slot-0.kind == 4 || root.widget-slot-0.kind == 6)
+                                || (root.widget-slot-1.kind == 0 || root.widget-slot-1.kind == 4 || root.widget-slot-1.kind == 6);
+                            width: 100%;
+                            height: self.row-has-sub ? 104px : 70px;
+                            background: transparent;
+
+                            WidgetSlotCard {
+                                x: 0px;
+                                y: 0px;
+                                width: (parent.width - 10px) / 2;
+                                height: parent.height;
+                                row-has-sub: parent.row-has-sub;
+                                slot-label: "Sol Üst";
+                                slot: root.widget-slot-0;
+                                card-bg: root.surface-card-bg;
+                                border-col: root.surface-border;
+                                kind-picked(id) => { root.set-widget-slot(0, id); }
+                                world-clock-picked(preset) => { root.set-world-clock-preset(0, preset); }
+                                timer-default-picked(secs) => { root.set-widget-timer-default(0, secs); }
+                                photo-pick-clicked => { root.pick-widget-photo(0); }
+                                photo-clear-clicked => { root.clear-widget-photo(0); }
+                            }
+
+                            WidgetSlotCard {
+                                x: (parent.width + 10px) / 2;
+                                y: 0px;
+                                width: (parent.width - 10px) / 2;
+                                height: parent.height;
+                                row-has-sub: parent.row-has-sub;
+                                slot-label: "Sağ Üst";
+                                slot: root.widget-slot-1;
+                                card-bg: root.surface-card-bg;
+                                border-col: root.surface-border;
+                                kind-picked(id) => { root.set-widget-slot(1, id); }
+                                world-clock-picked(preset) => { root.set-world-clock-preset(1, preset); }
+                                timer-default-picked(secs) => { root.set-widget-timer-default(1, secs); }
+                                photo-pick-clicked => { root.pick-widget-photo(1); }
+                                photo-clear-clicked => { root.clear-widget-photo(1); }
+                            }
+                        }
+
+                        Rectangle {
+                            property <bool> row-has-sub: (root.widget-slot-2.kind == 0 || root.widget-slot-2.kind == 4 || root.widget-slot-2.kind == 6)
+                                || (root.widget-slot-3.kind == 0 || root.widget-slot-3.kind == 4 || root.widget-slot-3.kind == 6);
+                            width: 100%;
+                            height: self.row-has-sub ? 104px : 70px;
+                            background: transparent;
+
+                            WidgetSlotCard {
+                                x: 0px;
+                                y: 0px;
+                                width: (parent.width - 10px) / 2;
+                                height: parent.height;
+                                row-has-sub: parent.row-has-sub;
+                                slot-label: "Sol Alt";
+                                slot: root.widget-slot-2;
+                                card-bg: root.surface-card-bg;
+                                border-col: root.surface-border;
+                                kind-picked(id) => { root.set-widget-slot(2, id); }
+                                world-clock-picked(preset) => { root.set-world-clock-preset(2, preset); }
+                                timer-default-picked(secs) => { root.set-widget-timer-default(2, secs); }
+                                photo-pick-clicked => { root.pick-widget-photo(2); }
+                                photo-clear-clicked => { root.clear-widget-photo(2); }
+                            }
+
+                            WidgetSlotCard {
+                                x: (parent.width + 10px) / 2;
+                                y: 0px;
+                                width: (parent.width - 10px) / 2;
+                                height: parent.height;
+                                row-has-sub: parent.row-has-sub;
+                                slot-label: "Sağ Alt";
+                                slot: root.widget-slot-3;
+                                card-bg: root.surface-card-bg;
+                                border-col: root.surface-border;
+                                kind-picked(id) => { root.set-widget-slot(3, id); }
+                                world-clock-picked(preset) => { root.set-world-clock-preset(3, preset); }
+                                timer-default-picked(secs) => { root.set-widget-timer-default(3, secs); }
+                                photo-pick-clicked => { root.pick-widget-photo(3); }
+                                photo-clear-clicked => { root.clear-widget-photo(3); }
+                            }
+                        }
+                    }
+                }
+            }
+
+            DarkScrollTrack {
+                x: parent.width - 7px;
+                y: 0px;
+                height: parent.height;
+                content-height: widgets-flick.content-height;
+                viewport-height: widgets-flick.height;
+                content-y: widgets-flick.content-y;
+            }
+        }
+
+        // === CATEGORY 4: GÜNCELLEMELER & HAKKINDA (Preview Banner Hidden) ===
+        if root.active-category == 4: Rectangle {
+            x: 164px;
+            y: 38px;
+            width: parent.width - 164px;
+            height: parent.height - 38px;
+            background: transparent;
+
+            VerticalLayout {
+                width: parent.width;
+                height: parent.height;
+                padding-left: 20px;
+                padding-right: 20px;
+                padding-top: 16px;
+                padding-bottom: 18px;
+                spacing: 12px;
+
+                // Centered Hero About Card
+                Rectangle {
+                    border-radius: 12px;
+                    background: root.surface-card-bg;
+                    border-width: 1px;
+                    border-color: #ffffff14;
+                    animate background { duration: 150ms; easing: ease-out; }
+
+                    VerticalLayout {
+                        padding-top: 16px;
+                        padding-bottom: 16px;
+                        padding-left: 16px;
+                        padding-right: 16px;
+                        spacing: 6px;
+                        alignment: center;
+
+                        HorizontalLayout {
+                            alignment: center;
+
+                            Rectangle {
+                                width: 52px;
+                                height: 52px;
+                                border-radius: 14px;
+                                clip: true;
+                                background: #000000;
+                                border-width: 1px;
+                                border-color: #ffffff1f;
+
+                                Image {
+                                    width: 100%;
+                                    height: 100%;
+                                    source: @image-url("../assets/veilx-logo.png");
+                                    image-fit: cover;
+                                }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            alignment: center;
+                            spacing: 8px;
+
+                            Text {
+                                text: "VeilX";
+                                color: #f4f4f6;
+                                font-family: Theme.font-display;
+                                font-size: 20px;
+                                font-weight: 700;
+                                vertical-alignment: center;
+                            }
+
+                            Rectangle {
+                                height: 22px;
+                                y: (parent.height - self.height) / 2;
+                                border-radius: 6px;
+                                background: #ffffff14;
+                                border-width: 1px;
+                                border-color: #ffffff22;
+
+                                HorizontalLayout {
+                                    padding-left: 8px;
+                                    padding-right: 8px;
+
+                                    Text {
+                                        text: root.app-version;
+                                        color: #f4f4f6;
+                                        font-family: Theme.font-mono;
+                                        font-size: 11px;
+                                        font-weight: 600;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+                        }
+
+                        Text {
+                            text: "By Criyus · Windows için hafif, modüler masaüstü overlay";
+                            color: #8e8e98;
+                            font-size: 11.5px;
+                            horizontal-alignment: center;
+                        }
+                    }
+                }
+
+                // Status & Action Card
+                Rectangle {
+                    border-radius: 12px;
+                    background: root.surface-card-bg;
+                    border-width: 1px;
+                    border-color: #ffffff14;
+                    animate background { duration: 150ms; easing: ease-out; }
+
+                    VerticalLayout {
+                        padding: 14px;
+                        spacing: 10px;
+
+                        HorizontalLayout {
+                            spacing: 10px;
+                            alignment: space-between;
+
+                            Text {
+                                text: "Güncelleme Durumu";
+                                color: #f4f4f6;
+                                font-size: 13px;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                            }
+
+                            Rectangle {
+                                height: 24px;
+                                border-radius: 7px;
+                                background: root.update-status == 2 ? #22c55e22
+                                    : root.update-status == 3 ? #ffffff22
+                                    : root.update-status == 5 ? #ef444424
+                                    : #ffffff10;
+                                border-width: 1px;
+                                border-color: root.update-status == 2 ? #22c55e44
+                                    : root.update-status == 3 ? #ffffff38
+                                    : root.update-status == 5 ? #ef444444
+                                    : #ffffff18;
+
+                                HorizontalLayout {
+                                    padding-left: 10px;
+                                    padding-right: 10px;
+
+                                    Text {
+                                        text: root.update-status-text;
+                                        color: root.update-status == 2 ? #86efac
+                                            : root.update-status == 3 ? #ffffff
+                                            : root.update-status == 5 ? #fca5a5
+                                            : #d4d4d8;
+                                        font-size: 11.5px;
+                                        font-weight: 500;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: start;
+
+                            VeilPillButton {
+                                label: root.update-status == 1 ? "Denetleniyor..." : "Güncellemeleri Denetle";
+                                primary: root.update-status != 3;
+                                height: 32px;
+                                font-sz: 12px;
+                                pad-h: 14px;
+                                clicked => {
+                                    if root.update-status != 1 && root.update-status != 4 {
+                                        root.check-for-updates();
+                                    }
+                                }
+                            }
+
+                            if (root.update-status == 3 || root.update-status == 4) && root.update-has-installer: VeilPillButton {
+                                label: root.update-status == 4 ? "İndiriliyor..." : "İndir ve Kur";
+                                primary: true;
+                                height: 32px;
+                                font-sz: 12px;
+                                pad-h: 14px;
+                                clicked => {
+                                    if root.update-status == 3 {
+                                        root.install-update();
+                                    }
+                                }
+                            }
+
+                            if root.update-status == 2 || root.update-status == 3 || root.update-status == 4 || root.update-status == 5: VeilPillButton {
+                                label: "GitHub'da Aç";
+                                primary: false;
+                                height: 32px;
+                                font-sz: 12px;
+                                pad-h: 12px;
+                                clicked => { root.open-release-page(); }
+                            }
+                        }
+                    }
+                }
+
+                // Scrollable Release Notes Card
+                Rectangle {
+                    vertical-stretch: 1;
+                    border-radius: 12px;
+                    background: root.surface-card-bg;
+                    border-width: 1px;
+                    border-color: #ffffff14;
+                    clip: true;
+                    animate background { duration: 150ms; easing: ease-out; }
+
+                    VerticalLayout {
+                        width: 100%;
+                        height: 100%;
+                        padding-top: 12px;
+                        padding-bottom: 12px;
+                        padding-left: 14px;
+                        padding-right: 14px;
+                        spacing: 8px;
+
+                        Text {
+                            text: root.update-notes-title;
+                            color: #a1a1aa;
+                            font-size: 11.5px;
+                            font-weight: 600;
+                        }
+
+                        VeilDivider { divider-color: root.surface-border; }
+
+                        Rectangle {
+                            vertical-stretch: 1;
+                            background: transparent;
+
+                            notes-flick := Flickable {
+                                x: 0px;
+                                y: 0px;
+                                width: parent.width - 10px;
+                                height: parent.height;
+                                content-width: self.width;
+                                content-height: notes-body.preferred-height + 8px;
+
+                                notes-body := Text {
+                                    x: 0px;
+                                    y: 0px;
+                                    width: parent.width;
+                                    text: root.update-release-notes;
+                                    color: #d4d4d8;
+                                    font-size: 12px;
+                                    wrap: word-wrap;
+                                }
+                            }
+
+                            DarkScrollTrack {
+                                x: parent.width - 5px;
+                                y: 0px;
+                                height: parent.height;
+                                content-height: notes-flick.content-height;
+                                viewport-height: notes-flick.height;
+                                content-y: notes-flick.content-y;
+                            }
+                        }
+                    }
+                }
             }
         }
     }

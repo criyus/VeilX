@@ -1,0 +1,455 @@
+// VeilX — Shared 1:1 Isolated Live Island Preview Banner (`IslandPreviewBanner`)
+// Renders the EXACT shared Slint components from `island_views.slint` and `widgets.slint`
+// (`IslandCollapsedView`, `IslandTopNavBar`, `IslandMediaView`, `IslandGameStripView`,
+// `WidgetGrid`, `NotchEarLeft`, `NotchEarRight`) once at the top of `SettingsWindow`
+// across `Görünüm`, `GameStrip`, and `Widget'lar` tabs.
+// Zero Win32 D3D11/DXGI overhead, zero idle timers, strictly isolated from desktop island.
+
+import { Theme } from "theme.slint";
+import { TodoItemData, WidgetGrid, WidgetSlotState } from "widgets.slint";
+import {
+    NotchEarLeft,
+    NotchEarRight,
+    IslandCollapsedView,
+    IslandTopNavBar,
+    IslandMediaView,
+    IslandGameStripView,
+} from "island_views.slint";
+
+export component IslandPreviewBanner inherits Rectangle {
+    // 0 = Görünüm (Kapalı / Açık toggle), 1 = GameStrip (480x26), 2 = Widget'lar (440x195 WidgetGrid)
+    in property <int> preview-mode: 0;
+    in-out property <bool> expanded: false;
+
+    // Appearance & surface theme
+    in property <int> corner-style: 1; // 0 = Ada, 1 = Çentik
+    in property <int> top-margin-px: 3;
+    in property <bool> is-liquid: false;
+    in property <int> liquid-transparency: 60;
+    in property <int> accent-mode: 1; // 0 = Monokrom, 1 = Albüm, 2 = Özel
+    in property <color> surface-bg: #000000;
+    in property <color> surface-card-bg: #0e0e11;
+    in property <color> surface-border: #ffffff12;
+    in property <color> accent-color: #ffffff;
+    in property <int> idle-display: 0; // 0=Sade, 1=Saat, 2=Hava, 3=İkisi
+    in property <int> idle-font: 0; // 0=Modern, 1=Mono, 2=Keskin
+
+    // Media preview state (live SMTC when active, rich procedural cover + ambient fallback when idle)
+    in property <string> media-title: "Midnight Horizon";
+    in property <string> media-artist: "VeilX Studio";
+    in property <bool> media-playing: true;
+    in property <image> media-cover;
+    in property <bool> has-media-cover: false;
+    in property <image> media-ambient-art;
+    in property <bool> has-media-ambient-art: false;
+    in property <color> media-ambient-left-ear: #000000;
+    in property <color> media-ambient-right-ear: #000000;
+    in property <float> media-progress: 0.58;
+    in property <string> media-elapsed-text: "1:42";
+    in property <string> media-remaining-text: "-1:14";
+    in property <float> audio-volume: 0.68;
+    in property <bool> audio-muted: false;
+
+    // GameStrip preview settings
+    in property <bool> game-strip-enabled: true;
+    in property <bool> show-fps: true;
+    in property <bool> show-cpu: true;
+    in property <bool> show-gpu: true;
+    in property <bool> show-ram: true;
+    in property <bool> show-network: true;
+    in property <bool> show-clock: true;
+
+    // Per-slot widget states & shared live preview data
+    in property <WidgetSlotState> slot-0;
+    in property <WidgetSlotState> slot-1;
+    in property <WidgetSlotState> slot-2;
+    in property <WidgetSlotState> slot-3;
+    in property <string> local-time: "00:00";
+    in property <string> weekday-short: "Pzt";
+    in property <[TodoItemData]> todo-items: [];
+    in property <int> todo-remaining: 0;
+    in property <bool> weather-available: false;
+    in property <string> weather-temp: "--°";
+    in property <int> weather-kind: 2;
+    in property <string> weather-city: "Istanbul";
+    in property <string> weather-condition: "Bekleniyor";
+    in property <string> weather-high-low: "";
+    in property <bool> battery-has-battery: false;
+    in property <int> battery-percent: 100;
+    in property <bool> battery-charging: false;
+    in property <string> battery-percent-text: "AC Güç";
+    in property <string> battery-sub-text: "Adaptöre bağlı · %100";
+    in property <int> sys-cpu-percent: 0;
+    in property <int> sys-ram-percent: 0;
+    in property <string> sys-cpu-text: "0%";
+    in property <string> sys-ram-text: "0%";
+
+    property <bool> is-notch: root.corner-style == 1;
+    property <bool> is-gamestrip: root.preview-mode == 1;
+    property <bool> is-widgets: root.preview-mode == 2;
+    property <bool> show-expanded: (root.preview-mode == 0 && root.expanded) || root.is-widgets;
+    property <bool> show-media-ambient: root.preview-mode == 0
+        && root.expanded
+        && !root.is-liquid
+        && root.accent-mode == 1
+        && root.has-media-ambient-art;
+    property <string> idle-font-family: root.idle-font == 1
+        ? "Cascadia Mono"
+        : (root.idle-font == 2 ? "Bahnschrift" : "Segoe UI Variable Display");
+
+    // Exact 1:1 radii matching `IslandWindow` (`island.slint`)
+    property <length> resolved-radius: root.is-gamestrip
+        ? (root.is-notch ? 12px : 13px)
+        : root.show-expanded
+        ? (root.is-notch ? 22px : 24px)
+        : (root.is-notch ? 18px : 16px);
+    property <length> resolved-top-radius: root.is-notch ? 0px : root.resolved-radius;
+    property <length> resolved-bottom-radius: root.resolved-radius;
+
+    // Pure Slint Liquid Glass simulation (0% = dense smoked glass, 100% = clear glass; zero D3D11)
+    property <float> liquid-t: clamp(root.liquid-transparency / 100.0, 0.0, 1.0);
+    property <float> liquid-fill-alpha: 0.84 - self.liquid-t * 0.68;
+    property <float> liquid-border-alpha: 0.22 + self.liquid-t * 0.28;
+    property <float> liquid-sheen-alpha: 0.08 + self.liquid-t * 0.16;
+
+    property <color> shell-bg: root.is-liquid
+        ? (root.is-gamestrip ? #0d0f14e6 : #101522.with-alpha(self.liquid-fill-alpha))
+        : root.surface-bg;
+    property <color> shell-border: root.is-liquid && !root.is-gamestrip
+        ? #ffffff.with-alpha(self.liquid-border-alpha)
+        : transparent;
+    property <color> ear-left-fill: root.is-liquid
+        ? (root.is-gamestrip ? #0d0f14e6 : #101522.with-alpha(self.liquid-fill-alpha))
+        : (root.show-media-ambient ? root.media-ambient-left-ear : root.surface-bg);
+    property <color> ear-right-fill: root.is-liquid
+        ? (root.is-gamestrip ? #0d0f14e6 : #101522.with-alpha(self.liquid-fill-alpha))
+        : (root.show-media-ambient ? root.media-ambient-right-ear : root.surface-bg);
+    property <color> inner-card-bg: root.is-liquid
+        ? #ffffff.with-alpha(0.08 + self.liquid-t * 0.06)
+        : root.surface-card-bg;
+    property <color> inner-card-border: root.is-liquid
+        ? #ffffff.with-alpha(0.16 + self.liquid-t * 0.14)
+        : root.surface-border;
+
+    border-radius: 14px;
+    clip: true;
+    border-width: 1px;
+    border-color: root.surface-border;
+    // Soft dark abstract wallpaper gradient so both solid dark surfaces and Liquid glass stand out
+    background: @linear-gradient(135deg, #101526 0%, #1c132b 52%, #0e1e2b 100%);
+
+    // Abstract ambient glows behind the simulated island (pure Slint, zero external textures)
+    Rectangle {
+        x: -36px;
+        y: -48px;
+        width: 260px;
+        height: 220px;
+        background: @radial-gradient(circle, #38bdf82e 0%, #38bdf800 70%);
+    }
+
+    Rectangle {
+        x: parent.width - 230px;
+        y: 34px;
+        width: 260px;
+        height: 220px;
+        background: @radial-gradient(circle, #c084fc2b 0%, #c084fc00 70%);
+    }
+
+    Rectangle {
+        x: (parent.width - 280px) / 2;
+        y: -58px;
+        width: 280px;
+        height: 185px;
+        background: @radial-gradient(circle, #2dd4bf22 0%, #2dd4bf00 70%);
+    }
+
+    // Simulated 1:1 Island / Notch shell (exact widths: 126/164, 440x195, 480x26)
+    shell := Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: root.is-notch
+            ? 0px
+            : (root.show-expanded
+                ? clamp(root.top-margin-px, 0, 14) * 1px
+                : (root.is-gamestrip
+                    ? (6px + clamp(root.top-margin-px, 0, 14) * 1px)
+                    : (10px + root.top-margin-px * 1px)));
+        width: root.is-gamestrip
+            ? 480px
+            : (root.show-expanded
+                ? 440px
+                : (root.idle-display == 3 ? 164px : 126px));
+        height: root.is-gamestrip
+            ? 26px
+            : (root.show-expanded ? 195px : 32px);
+        border-top-left-radius: root.resolved-top-radius;
+        border-top-right-radius: root.resolved-top-radius;
+        border-bottom-left-radius: root.resolved-bottom-radius;
+        border-bottom-right-radius: root.resolved-bottom-radius;
+        background: root.shell-bg;
+        border-width: (root.is-liquid && !root.is-gamestrip) ? 1px : 0px;
+        border-color: root.shell-border;
+        opacity: (root.is-gamestrip && !root.game-strip-enabled) ? 0.36 : 1.0;
+        drop-shadow-blur: root.is-liquid ? 0px : (root.is-notch ? 10px : 16px);
+        drop-shadow-offset-y: root.is-liquid ? 0px : (root.is-notch ? 2px : 4px);
+        drop-shadow-color: root.is-liquid ? transparent : (root.is-notch ? #00000066 : #00000088);
+
+        animate width, height, y, border-top-left-radius, border-top-right-radius, border-bottom-left-radius, border-bottom-right-radius {
+            duration: 180ms;
+            easing: ease-out;
+        }
+        animate background, border-color, opacity {
+            duration: 150ms;
+            easing: ease-out;
+        }
+
+        // Inner clipping container keeps content bounded to shell radii without clipping outer shadow
+        Rectangle {
+            width: 100%;
+            height: 100%;
+            border-top-left-radius: parent.border-top-left-radius;
+            border-top-right-radius: parent.border-top-right-radius;
+            border-bottom-left-radius: parent.border-bottom-left-radius;
+            border-bottom-right-radius: parent.border-bottom-right-radius;
+            clip: true;
+
+            // Pure Slint specular glass highlight when Liquid is active
+            if root.is-liquid && !root.is-gamestrip: Rectangle {
+                width: 100%;
+                height: 100%;
+                background: @linear-gradient(
+                    180deg,
+                    #ffffff.with-alpha(root.liquid-sheen-alpha) 0%,
+                    #ffffff00 48%,
+                    #ffffff.with-alpha(root.liquid-sheen-alpha * 0.35) 100%
+                );
+            }
+
+            // === 1:1 COLLAPSED VIEW (Görünüm -> Kapalı) ===
+            if root.preview-mode == 0 && !root.expanded: IslandCollapsedView {
+                idle-display: root.idle-display;
+                idle-font-family: root.idle-font-family;
+                idle-clock-text: root.local-time;
+                weather-available: root.weather-available;
+                weather-kind: root.weather-kind;
+                weather-temp-text: root.weather-temp;
+                mic-muted: false;
+                mic-available: true;
+            }
+
+            // === 1:1 EXPANDED VIEW (Görünüm -> Açık OR Widget'lar) ===
+            if root.show-expanded: Rectangle {
+                width: 440px;
+                height: 195px;
+                x: (parent.width - self.width) / 2;
+                y: 0px;
+                background: transparent;
+
+                // Exact 1:1 anisotropic horizontal-band ambient album backdrop in Media + AlbumArt mode
+                if root.show-media-ambient: Image {
+                    x: 0px;
+                    y: 0px;
+                    width: 100%;
+                    height: 100%;
+                    source: root.media-ambient-art;
+                    image-fit: fill;
+                    image-rendering: smooth;
+                }
+
+                // Exact 1:1 top navigation bar
+                IslandTopNavBar {
+                    x: 0px;
+                    y: 8px;
+                    active-tab: root.is-widgets ? 6 : 0;
+                    interactive: false;
+                    accent-color: root.accent-color;
+                    mic-available: true;
+                    mic-muted: false;
+                }
+
+                // Exact 1:1 Media Tab 0 content (Görünüm -> Açık)
+                if root.preview-mode == 0: IslandMediaView {
+                    x: 18px;
+                    y: 44px;
+                    interactive: false;
+                    is-liquid: root.is-liquid;
+                    surface-bg: root.surface-bg;
+                    surface-card-bg: root.inner-card-bg;
+                    accent-color: root.accent-color;
+                    has-media: true;
+                    media-title: root.media-title;
+                    media-artist: root.media-artist;
+                    media-playing: root.media-playing;
+                    media-cover: root.media-cover;
+                    has-media-cover: root.has-media-cover;
+                    media-progress: root.media-progress;
+                    media-duration-ms: 176000;
+                    media-elapsed-text: root.media-elapsed-text;
+                    media-remaining-text: root.media-remaining-text;
+                    audio-volume: root.audio-volume;
+                    audio-muted: root.audio-muted;
+                }
+
+                // Exact 1:1 Widgets Tab 6 content (Widget'lar)
+                if root.is-widgets: WidgetGrid {
+                    x: 16px;
+                    y: 42px;
+                    interactive: false;
+                    is-liquid: root.is-liquid;
+                    card-bg: root.inner-card-bg;
+                    card-border: root.inner-card-border;
+                    accent-color: root.accent-color;
+                    slot-0: root.slot-0;
+                    slot-1: root.slot-1;
+                    slot-2: root.slot-2;
+                    slot-3: root.slot-3;
+                    local-time: root.local-time;
+                    weekday-short: root.weekday-short;
+                    todo-items: root.todo-items;
+                    todo-remaining: root.todo-remaining;
+                    weather-available: root.weather-available;
+                    weather-temp: root.weather-temp;
+                    weather-kind: root.weather-kind;
+                    weather-city: root.weather-city;
+                    weather-condition: root.weather-condition;
+                    weather-high-low: root.weather-high-low;
+                    battery-has-battery: root.battery-has-battery;
+                    battery-percent: root.battery-percent;
+                    battery-charging: root.battery-charging;
+                    battery-percent-text: root.battery-percent-text;
+                    battery-sub-text: root.battery-sub-text;
+                    sys-cpu-percent: root.sys-cpu-percent;
+                    sys-ram-percent: root.sys-ram-percent;
+                    sys-cpu-text: root.sys-cpu-text;
+                    sys-ram-text: root.sys-ram-text;
+                }
+            }
+
+            // === 1:1 GAME STRIP VIEW (GameStrip tab) ===
+            if root.is-gamestrip: IslandGameStripView {
+                x: (parent.width - self.width) / 2;
+                y: 0px;
+                show-fps: root.show-fps;
+                show-cpu: root.show-cpu;
+                show-gpu: root.show-gpu;
+                show-ram: root.show-ram;
+                show-network: root.show-network;
+                show-clock: root.show-clock;
+                stats-has-fps: true;
+                stats-fps-text: "144";
+                stats-cpu-text: "32%";
+                stats-has-cpu-temp: true;
+                stats-cpu-temp-text: "61°C";
+                stats-has-gpu: true;
+                stats-gpu-text: "78%";
+                stats-gpu-temp-text: "68°C";
+                stats-gpu-hot: false;
+                stats-ram-text: "54%";
+                stats-net-text: "12.4 Mbps";
+                stats-clock-text: root.local-time;
+                mic-muted: false;
+                mic-available: true;
+            }
+        }
+    }
+
+    // Exact 1:1 concave Mac-notch left & right ear curves painted flush with shell
+    if root.is-notch: NotchEarLeft {
+        x: shell.x - 12px;
+        y: 0px;
+        ear-fill: root.ear-left-fill;
+        opacity: (root.is-gamestrip && !root.game-strip-enabled) ? 0.36 : 1.0;
+    }
+
+    if root.is-notch: NotchEarRight {
+        x: shell.x + shell.width - 1px;
+        y: 0px;
+        ear-fill: root.ear-right-fill;
+        opacity: (root.is-gamestrip && !root.game-strip-enabled) ? 0.36 : 1.0;
+    }
+
+    // Dedicated bottom-right Kapalı / Açık segmented toggle (Görünüm tab only, cleanly separated below card)
+    if root.preview-mode == 0: Rectangle {
+        x: parent.width - 114px;
+        y: parent.height - 32px;
+        width: 104px;
+        height: 24px;
+        border-radius: 12px;
+        background: #09090bd9;
+        border-width: 1px;
+        border-color: #ffffff26;
+
+        HorizontalLayout {
+            padding: 2px;
+            spacing: 2px;
+
+            Rectangle {
+                horizontal-stretch: 1;
+                height: 20px;
+                border-radius: 10px;
+                background: !root.expanded
+                    ? #eaeaea
+                    : (closed-ta.has-hover ? #ffffff1a : transparent);
+                animate background { duration: 110ms; easing: ease-out; }
+
+                Text {
+                    text: "Kapalı";
+                    color: !root.expanded ? #09090b : #d4d4d8;
+                    font-size: 10px;
+                    font-weight: !root.expanded ? 700 : 500;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+
+                closed-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.expanded = false; }
+                }
+            }
+
+            Rectangle {
+                horizontal-stretch: 1;
+                height: 20px;
+                border-radius: 10px;
+                background: root.expanded
+                    ? #eaeaea
+                    : (open-ta.has-hover ? #ffffff1a : transparent);
+                animate background { duration: 110ms; easing: ease-out; }
+
+                Text {
+                    text: "Açık";
+                    color: root.expanded ? #09090b : #d4d4d8;
+                    font-size: 10px;
+                    font-weight: root.expanded ? 700 : 500;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+
+                open-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.expanded = true; }
+                }
+            }
+        }
+    }
+
+    // Discreet bottom-right status badge in GameStrip and Widget'lar modes (cleanly below card)
+    if root.preview-mode != 0: Rectangle {
+        x: parent.width - (root.is-gamestrip && !root.game-strip-enabled ? 92px : 72px);
+        y: parent.height - 26px;
+        width: root.is-gamestrip && !root.game-strip-enabled ? 82px : 62px;
+        height: 18px;
+        border-radius: 7px;
+        background: #09090bcc;
+        border-width: 1px;
+        border-color: #ffffff22;
+
+        Text {
+            text: root.is-gamestrip && !root.game-strip-enabled ? "Devre Dışı" : "Önizleme";
+            color: root.is-gamestrip && !root.game-strip-enabled ? #fca5a5 : #d4d4d8;
+            font-size: 9.5px;
+            font-weight: 600;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+}
