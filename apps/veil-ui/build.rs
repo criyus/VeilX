@@ -8,7 +8,7 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     #[cfg(windows)]
     {
-        let pkg_version = std::env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "0.2.0".to_owned());
+        let pkg_version = std::env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "0.4.0".to_owned());
         let win_version = to_windows_quad_version(&pkg_version);
         let mut res = winresource::WindowsResource::new();
         if Path::new("assets/veilx.ico").exists() {
@@ -27,7 +27,7 @@ fn main() -> Result<(), Box<dyn Error>> {
 
 #[cfg(windows)]
 fn to_windows_quad_version(semver: &str) -> String {
-    let core = semver.split(['-', '+']).next().unwrap_or("0.2.0");
+    let core = semver.split(['-', '+']).next().unwrap_or("0.4.0");
     let mut parts: Vec<&str> = core.split('.').take(4).collect();
     while parts.len() < 4 {
         parts.push("0");

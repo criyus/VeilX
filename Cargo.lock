@@ -5474,7 +5474,7 @@ checksum = "accd4ea62f7bb7a82fe23066fb0957d48ef677f6eeb8215f372f52e48bb32426"
 
 [[package]]
 name = "veil-audio"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "thiserror 2.0.21",
  "tokio",
@@ -5486,7 +5486,7 @@ dependencies = [
 
 [[package]]
 name = "veil-clipboard"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "hex",
  "image",
@@ -5501,9 +5501,10 @@ dependencies = [
 
 [[package]]
 name = "veil-core"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "serde",
+ "serde_json",
  "thiserror 2.0.21",
  "tokio",
  "toml",
@@ -5512,7 +5513,7 @@ dependencies = [
 
 [[package]]
 name = "veil-deck"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "axum",
  "hex",
@@ -5532,7 +5533,7 @@ dependencies = [
 
 [[package]]
 name = "veil-shelf"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "rand 0.10.4",
  "thiserror 2.0.21",
@@ -5546,7 +5547,7 @@ dependencies = [
 
 [[package]]
 name = "veil-smtc"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "sha2",
  "thiserror 2.0.21",
@@ -5559,7 +5560,7 @@ dependencies = [
 
 [[package]]
 name = "veil-stats"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "chrono",
  "hex",
@@ -5577,7 +5578,7 @@ dependencies = [
 
 [[package]]
 name = "veil-ui"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "chrono",
  "directories",
@@ -5606,7 +5607,7 @@ dependencies = [
 
 [[package]]
 name = "veil-win32"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "thiserror 2.0.21",
  "tokio",

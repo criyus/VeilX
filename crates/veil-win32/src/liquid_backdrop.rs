@@ -85,7 +85,8 @@ const BACKOFF_WARN_COOLDOWN: Duration = Duration::from_secs(30);
 
 static BACKDROP_CLASS_REGISTERED: OnceLock<bool> = OnceLock::new();
 
-/// Physical-pixel geometry describing the active island shell for the Liquid Glass shader.
+/// Physical-pixel geometry describing the active island shell and fixed overlay canvas
+/// for the Liquid Glass shader.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LiquidShellGeometry {
     /// Physical desktop X coordinate of the main shell body (excluding concave notch ears).
@@ -102,13 +103,22 @@ pub struct LiquidShellGeometry {
     pub is_notch: bool,
     /// Physical concave ear radius when `is_notch` is `true` (`0.0` in `Ada` mode).
     pub ear_radius: f32,
+    /// Physical desktop X coordinate of the fixed overlay canvas (`GetWindowRect(slint_hwnd)`).
+    pub canvas_x: i32,
+    /// Physical desktop Y coordinate of the fixed overlay canvas.
+    pub canvas_y: i32,
+    /// Physical width of the fixed overlay canvas (sized once per monitor/DPI, never on hover).
+    pub canvas_w: i32,
+    /// Physical height of the fixed overlay canvas (sized once per monitor/DPI, never on hover).
+    pub canvas_h: i32,
 }
 
 /// 16-byte-aligned constant buffer mirroring `cbuffer LiquidParams : register(b0)` offset-for-offset:
 /// - Register `c0` (`0..16`):  `rect_size.xy`, `pad`, `corner_radius`
 /// - Register `c1` (`16..32`): `is_notch`, `ear_radius`, `tex_size.xy`
 /// - Register `c2` (`32..48`): `src_offset.xy`, `uv_min.xy`
-/// - Register `c3` (`48..64`): `uv_max.xy`, `transparency`, `_pad`
+/// - Register `c3` (`48..64`): `uv_max.xy`, `transparency`, `_pad0`
+/// - Register `c4` (`64..80`): `shell_origin.xy`, `_pad1.xy`
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 struct LiquidConstants {
@@ -122,10 +132,12 @@ struct LiquidConstants {
     uv_min: [f32; 2],
     uv_max: [f32; 2],
     transparency: f32,
-    _pad: [f32; 1],
+    _pad0: f32,
+    shell_origin: [f32; 2],
+    _pad1: [f32; 2],
 }
 
-const _: () = assert!(size_of::<LiquidConstants>() == 64);
+const _: () = assert!(size_of::<LiquidConstants>() == 80);
 const _: () = assert!(size_of::<LiquidConstants>().is_multiple_of(16));
 
 const LIQUID_SHADER_HLSL: &str = r#"
@@ -145,6 +157,8 @@ cbuffer LiquidParams : register(b0) {
     float2 uv_max;         // c3.xy (offset 48..56)
     float  transparency;   // c3.z  (offset 56..60)
     float  _pad0;          // c3.w  (offset 60..64)
+    float2 shell_origin;   // c4.xy (offset 64..72)
+    float2 _pad1;          // c4.zw (offset 72..80)
 };
 
 struct VSOut {
@@ -247,7 +261,7 @@ float2 px_to_uv(float2 sample_px) {
 // Pass 3: Single-rim optical Liquid Glass composite blending blurred center (`InputTex`)
 // with sharp raw desktop refraction (`SharpSrcTex`) along the outer 22px curved lens bezel.
 float4 ps_liquid(VSOut input) : SV_Target {
-    float2 p = input.pos.xy;
+    float2 p = input.pos.xy - shell_origin;
     float d = shape_sdf(p);
 
     // Smooth anti-aliased coverage for premultiplied alpha output.
@@ -256,8 +270,8 @@ float4 ps_liquid(VSOut input) : SV_Target {
         return float4(0.0, 0.0, 0.0, 0.0);
     }
 
-    // 1:1 physical pixel coordinate inside `blur_v_tex` and `src_tex`.
-    float2 base_px = p + src_offset;
+    // 1:1 physical pixel coordinate inside `blur_v_tex` and `src_tex` (fixed canvas anchored).
+    float2 base_px = input.pos.xy + src_offset;
 
     // Convex glass bezel refraction concentrated along the outer 22px rim.
     float dist = max(-d, 0.0);
@@ -344,10 +358,14 @@ struct RenderTargetState {
     shutdown: bool,
     dirty: bool,
     transparency: f32,
-    win_x: i32,
-    win_y: i32,
-    win_w: i32,
-    win_h: i32,
+    canvas_x: i32,
+    canvas_y: i32,
+    canvas_w: i32,
+    canvas_h: i32,
+    shell_x: i32,
+    shell_y: i32,
+    shell_w: i32,
+    shell_h: i32,
     corner_radius: f32,
     is_notch: bool,
     ear_radius: f32,
@@ -360,10 +378,14 @@ impl Default for RenderTargetState {
             shutdown: false,
             dirty: false,
             transparency: f32::from(DEFAULT_LIQUID_TRANSPARENCY) / 100.0,
-            win_x: 0,
-            win_y: 0,
-            win_w: 1,
-            win_h: 1,
+            canvas_x: 0,
+            canvas_y: 0,
+            canvas_w: 1,
+            canvas_h: 1,
+            shell_x: 0,
+            shell_y: 0,
+            shell_w: 1,
+            shell_h: 1,
             corner_radius: 16.0,
             is_notch: false,
             ear_radius: 0.0,
@@ -891,10 +913,12 @@ struct GpuLiquidEngine {
     has_captured_frame: bool,
     has_rendered_frame: bool,
     blur_valid: bool,
+    canvas_capture_stale: bool,
     static_refresh_attempted: bool,
     suppress_self_present_echo: bool,
     last_self_present_at: Option<Instant>,
-    last_rect: Option<(i32, i32, i32, i32)>,
+    last_canvas_rect: Option<(i32, i32, i32, i32)>,
+    last_shell_rect: Option<(i32, i32, i32, i32)>,
 
     /// Reusable metadata buffers avoiding per-frame heap allocations during DXGI dirty/move filtering.
     dirty_rects_buf: Vec<RECT>,
@@ -1106,10 +1130,12 @@ impl GpuLiquidEngine {
             has_captured_frame: false,
             has_rendered_frame: false,
             blur_valid: false,
+            canvas_capture_stale: false,
             static_refresh_attempted: false,
             suppress_self_present_echo: false,
             last_self_present_at: None,
-            last_rect: None,
+            last_canvas_rect: None,
+            last_shell_rect: None,
             dirty_rects_buf: Vec::with_capacity(32),
             move_rects_buf: Vec::with_capacity(16),
             duplication: initial_dup,
@@ -1538,16 +1564,16 @@ impl GpuLiquidEngine {
 
     /// Blocks up to `timeout_ms` inside DXGI `AcquireNextFrame` (zero `DwmFlush` idle spin),
     /// filters out non-intersecting desktop dirty/move updates with zero heap allocations, and
-    /// copies strictly the island's `(win_x - pad, win_y - pad, win_w + 2*pad, win_h + 2*pad)`
-    /// region directly into `self.src_tex` via `CopySubresourceRegion`.
+    /// copies strictly the fixed overlay canvas's `(canvas_x - pad, canvas_y - pad, canvas_w + 2*pad,
+    /// canvas_h + 2*pad)` region directly into `self.src_tex` via `CopySubresourceRegion`.
     fn capture_island_region(
         &mut self,
         snap: &RenderTargetState,
         timeout_ms: u32,
         force_update: bool,
     ) -> CaptureOutcome {
-        let center_x = snap.win_x.saturating_add(snap.win_w / 2);
-        let center_y = snap.win_y.saturating_add(snap.win_h / 2);
+        let center_x = snap.canvas_x.saturating_add(snap.canvas_w / 2);
+        let center_y = snap.canvas_y.saturating_add(snap.canvas_h / 2);
         match self.ensure_duplication(center_x, center_y) {
             Ok(true) => {}
             Ok(false) => return CaptureOutcome::Unchanged,
@@ -1573,24 +1599,34 @@ impl GpuLiquidEngine {
         match acquire_res {
             Ok(()) => {
                 let mut copied = false;
-                let can_filter_metadata = self.has_rendered_frame && self.has_captured_frame && !force_update;
+                let can_filter_metadata =
+                    self.has_rendered_frame && self.has_captured_frame && !force_update;
                 let should_copy = if !can_filter_metadata {
                     true
                 } else {
-                    let target_local = island_capture_rect_in_output(
-                        snap.win_x,
-                        snap.win_y,
-                        snap.win_w,
-                        snap.win_h,
+                    let shell_target_local = island_capture_rect_in_output(
+                        snap.shell_x,
+                        snap.shell_y,
+                        snap.shell_w,
+                        snap.shell_h,
+                        CAPTURE_PAD_PX,
+                        monitor_rect.left,
+                        monitor_rect.top,
+                    );
+                    let canvas_target_local = island_capture_rect_in_output(
+                        snap.canvas_x,
+                        snap.canvas_y,
+                        snap.canvas_w,
+                        snap.canvas_h,
                         CAPTURE_PAD_PX,
                         monitor_rect.left,
                         monitor_rect.top,
                     );
                     let self_echo_bounds = island_capture_rect_in_output(
-                        snap.win_x,
-                        snap.win_y,
-                        snap.win_w,
-                        snap.win_h,
+                        snap.canvas_x,
+                        snap.canvas_y,
+                        snap.canvas_w,
+                        snap.canvas_h,
                         SELF_ECHO_MARGIN_PX,
                         monitor_rect.left,
                         monitor_rect.top,
@@ -1598,12 +1634,26 @@ impl GpuLiquidEngine {
                     match Self::inspect_frame_metadata(
                         &active.duplication,
                         &frame_info,
-                        target_local,
+                        shell_target_local,
                         self_echo_bounds,
                         &mut self.dirty_rects_buf,
                         &mut self.move_rects_buf,
                     ) {
-                        MetadataHit::NoIntersection => false,
+                        MetadataHit::NoIntersection => {
+                            // Zero GPU work while collapsed, but remember if an external desktop
+                            // update touched the expanded canvas area so the next hover refreshes.
+                            if frame_info.TotalMetadataBufferSize > 0
+                                && classify_metadata_intersection(
+                                    canvas_target_local,
+                                    self_echo_bounds,
+                                    &self.dirty_rects_buf,
+                                    &self.move_rects_buf,
+                                ) == MetadataHit::ExternalIntersection
+                            {
+                                self.canvas_capture_stale = true;
+                            }
+                            false
+                        }
                         MetadataHit::SelfBoundsOnly => {
                             let is_recent_self_echo = self.suppress_self_present_echo
                                 && self
@@ -1629,8 +1679,8 @@ impl GpuLiquidEngine {
                             // SAFETY: Reading texture dimensions from acquired DXGI desktop texture.
                             unsafe { src_desktop.GetDesc(&mut src_desc) };
 
-                            let origin_x = snap.win_x.saturating_sub(CAPTURE_PAD_PX);
-                            let origin_y = snap.win_y.saturating_sub(CAPTURE_PAD_PX);
+                            let origin_x = snap.canvas_x.saturating_sub(CAPTURE_PAD_PX);
+                            let origin_y = snap.canvas_y.saturating_sub(CAPTURE_PAD_PX);
                             self.src_origin_x = origin_x;
                             self.src_origin_y = origin_y;
 
@@ -1695,6 +1745,7 @@ impl GpuLiquidEngine {
                                     self.valid_uv_min = [min_u, min_v];
                                     self.valid_uv_max = [max_u, max_v];
                                     self.has_captured_frame = true;
+                                    self.canvas_capture_stale = false;
                                     self.blur_valid = false;
                                     copied = true;
                                 }
@@ -1741,7 +1792,7 @@ impl GpuLiquidEngine {
 
     fn upload_constants(&self, snap: &RenderTargetState) -> Result<(), EngineFault> {
         let constants = LiquidConstants {
-            rect_size: [snap.win_w.max(1) as f32, snap.win_h.max(1) as f32],
+            rect_size: [snap.shell_w.max(1) as f32, snap.shell_h.max(1) as f32],
             pad: CAPTURE_PAD_PX as f32,
             corner_radius: snap.corner_radius.max(0.0),
             is_notch: u32::from(snap.is_notch),
@@ -1752,13 +1803,18 @@ impl GpuLiquidEngine {
             },
             tex_size: [self.tex_w.max(1) as f32, self.tex_h.max(1) as f32],
             src_offset: [
-                (snap.win_x - self.src_origin_x) as f32,
-                (snap.win_y - self.src_origin_y) as f32,
+                (snap.canvas_x - self.src_origin_x) as f32,
+                (snap.canvas_y - self.src_origin_y) as f32,
             ],
             uv_min: self.valid_uv_min,
             uv_max: self.valid_uv_max,
             transparency: snap.transparency.clamp(0.0, 1.0),
-            _pad: [0.0],
+            _pad0: 0.0,
+            shell_origin: [
+                (snap.shell_x - snap.canvas_x) as f32,
+                (snap.shell_y - snap.canvas_y) as f32,
+            ],
+            _pad1: [0.0, 0.0],
         };
 
         let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
@@ -1932,10 +1988,12 @@ impl GpuLiquidEngine {
         self.has_captured_frame = false;
         self.has_rendered_frame = false;
         self.blur_valid = false;
+        self.canvas_capture_stale = false;
         self.static_refresh_attempted = false;
         self.suppress_self_present_echo = false;
         self.last_self_present_at = None;
-        self.last_rect = None;
+        self.last_canvas_rect = None;
+        self.last_shell_rect = None;
     }
 
     fn teardown(&mut self) {
@@ -1985,8 +2043,8 @@ fn render_thread_main(hwnd_raw: isize, shared: Arc<SharedRenderSync>) {
             }
         };
 
-        let center_x = snap.win_x.saturating_add(snap.win_w / 2);
-        let center_y = snap.win_y.saturating_add(snap.win_h / 2);
+        let center_x = snap.canvas_x.saturating_add(snap.canvas_w / 2);
+        let center_y = snap.canvas_y.saturating_add(snap.canvas_h / 2);
 
         // Lazily create (or rebuild after DEVICE_REMOVED / adapter switch) the D3D11 engine on
         // the exact physical DXGI adapter driving the active island monitor.
@@ -2009,7 +2067,9 @@ fn render_thread_main(hwnd_raw: isize, shared: Arc<SharedRenderSync>) {
             continue;
         };
 
-        let resized = match eng.ensure_swapchain(snap.win_w.max(1) as u32, snap.win_h.max(1) as u32)
+        // Fixed overlay canvas swapchain & textures: allocated ONCE per monitor/DPI, NEVER resized on hover!
+        let resized = match eng
+            .ensure_swapchain(snap.canvas_w.max(1) as u32, snap.canvas_h.max(1) as u32)
         {
             Ok(changed) => changed,
             Err(EngineFault::DeviceLost(msg)) => {
@@ -2032,7 +2092,7 @@ fn render_thread_main(hwnd_raw: isize, shared: Arc<SharedRenderSync>) {
             }
         };
 
-        let tex_reset = match eng.ensure_src_and_blur_textures(snap.win_w, snap.win_h) {
+        let tex_reset = match eng.ensure_src_and_blur_textures(snap.canvas_w, snap.canvas_h) {
             Ok(changed) => changed,
             Err(EngineFault::DeviceLost(msg)) => {
                 let delay = device_backoff.next_delay("ensure_src_and_blur_textures", &msg);
@@ -2054,28 +2114,41 @@ fn render_thread_main(hwnd_raw: isize, shared: Arc<SharedRenderSync>) {
             }
         };
 
-        let current_rect = (snap.win_x, snap.win_y, snap.win_w, snap.win_h);
-        let rect_changed = eng.last_rect != Some(current_rect);
-        if resized || tex_reset || rect_changed || snap.dirty {
+        let current_canvas = (snap.canvas_x, snap.canvas_y, snap.canvas_w, snap.canvas_h);
+        let current_shell = (snap.shell_x, snap.shell_y, snap.shell_w, snap.shell_h);
+        let canvas_changed = eng.last_canvas_rect != Some(current_canvas);
+        let shell_changed = eng.last_shell_rect != Some(current_shell);
+        if resized || tex_reset || canvas_changed || shell_changed || snap.dirty {
             burst_until = Instant::now() + ACTIVE_BURST_WINDOW;
         }
 
-        // If geometry resized/moved onto a larger or different footprint, invalidate the prior crop
-        // and grab a fresh frame; if static desktop times out once, recreate duplication once so
-        // DWM delivers the current desktop pixels immediately without any full-screen copy cache.
-        if rect_changed || tex_reset {
+        // Only invalidate the full canvas texture when the monitor/canvas itself moved or resized.
+        // Hover expand/collapse (`shell_changed` only) reuses the warm swapchain + blur textures
+        // in <0.3 ms with ZERO ResizeBuffers and ZERO DuplicateOutput teardown!
+        let mut need_stale_refresh = false;
+        if canvas_changed || tex_reset {
             eng.has_captured_frame = false;
             eng.has_rendered_frame = false;
             eng.blur_valid = false;
+            eng.canvas_capture_stale = false;
             eng.static_refresh_attempted = false;
             eng.suppress_self_present_echo = false;
-        } else if snap.dirty {
+        } else if shell_changed || snap.dirty {
             eng.has_rendered_frame = false;
             eng.suppress_self_present_echo = false;
+            if shell_changed && eng.canvas_capture_stale {
+                need_stale_refresh = true;
+            }
         }
 
-        let force_capture = resized || tex_reset || rect_changed;
-        let acquire_timeout_ms = if Instant::now() < burst_until {
+        let force_capture = resized || tex_reset || canvas_changed || need_stale_refresh;
+        let acquire_timeout_ms = if (shell_changed || snap.dirty)
+            && eng.has_captured_frame
+            && !force_capture
+        {
+            // Fast-path hover/slider update: non-blocking check so the shell redraws immediately.
+            0
+        } else if Instant::now() < burst_until {
             ACQUIRE_ACTIVE_TIMEOUT_MS
         } else {
             ACQUIRE_IDLE_TIMEOUT_MS
@@ -2111,8 +2184,8 @@ fn render_thread_main(hwnd_raw: isize, shared: Arc<SharedRenderSync>) {
                 }
             };
 
-        // On static desktop after expand/collapse/move, refresh duplication at most once to pull
-        // the current desktop pixels immediately so there is zero black frame and zero retry spin.
+        // On static desktop after initial canvas creation/move, refresh duplication at most once
+        // to pull the current desktop pixels immediately (zero black frame, zero retry spin).
         if !desktop_updated
             && !eng.has_captured_frame
             && !eng.static_refresh_attempted
@@ -2128,17 +2201,17 @@ fn render_thread_main(hwnd_raw: isize, shared: Arc<SharedRenderSync>) {
             }
         }
 
-        // Re-check whether slider transparency or geometry became dirty while waiting in DXGI.
+        // Re-check whether slider transparency or shell geometry became dirty while waiting in DXGI.
         let became_dirty = {
             let mut guard = lock_unpoisoned(&shared.state);
             if guard.shutdown || !guard.visible {
                 continue;
             }
             if guard.dirty
-                && guard.win_x == snap.win_x
-                && guard.win_y == snap.win_y
-                && guard.win_w == snap.win_w
-                && guard.win_h == snap.win_h
+                && guard.canvas_x == snap.canvas_x
+                && guard.canvas_y == snap.canvas_y
+                && guard.canvas_w == snap.canvas_w
+                && guard.canvas_h == snap.canvas_h
             {
                 snap = guard.clone();
                 guard.dirty = false;
@@ -2151,7 +2224,8 @@ fn render_thread_main(hwnd_raw: isize, shared: Arc<SharedRenderSync>) {
         let needs_draw = (desktop_updated
             || resized
             || tex_reset
-            || rect_changed
+            || canvas_changed
+            || shell_changed
             || snap.dirty
             || became_dirty
             || !eng.has_rendered_frame)
@@ -2161,7 +2235,8 @@ fn render_thread_main(hwnd_raw: isize, shared: Arc<SharedRenderSync>) {
             match eng.render_and_present(&snap) {
                 Ok(()) => {
                     device_backoff.reset();
-                    eng.last_rect = Some(current_rect);
+                    eng.last_canvas_rect = Some(current_canvas);
+                    eng.last_shell_rect = Some(current_shell);
                     eng.has_rendered_frame = true;
                 }
                 Err(EngineFault::DeviceLost(msg)) => {
@@ -2198,6 +2273,7 @@ pub struct LiquidBackdropWindow {
     last_slint_hwnd: AtomicIsize,
     last_synced_slint_hwnd: isize,
     last_synced_visible: bool,
+    last_synced_canvas: Option<(i32, i32, i32, i32)>,
     last_synced_geom: Option<(i32, i32, i32, i32, f32, bool, f32)>,
     last_transparency_pct: u8,
 }
@@ -2228,6 +2304,7 @@ impl LiquidBackdropWindow {
             last_slint_hwnd: AtomicIsize::new(0),
             last_synced_slint_hwnd: 0,
             last_synced_visible: false,
+            last_synced_canvas: None,
             last_synced_geom: None,
             last_transparency_pct: DEFAULT_LIQUID_TRANSPARENCY,
         })
@@ -2291,6 +2368,7 @@ impl LiquidBackdropWindow {
                 return;
             }
             self.last_synced_visible = false;
+            self.last_synced_canvas = None;
             self.last_synced_geom = None;
 
             {
@@ -2313,34 +2391,49 @@ impl LiquidBackdropWindow {
         } else {
             0
         };
-        let win_x = geom.x.saturating_sub(ear_pad);
-        let win_y = geom.y;
-        let win_w = geom.width.saturating_add(ear_pad.saturating_mul(2)).max(1);
-        let win_h = geom.height.max(1);
+        let shell_x = geom.x.saturating_sub(ear_pad);
+        let shell_y = geom.y;
+        let shell_w = geom.width.saturating_add(ear_pad.saturating_mul(2)).max(1);
+        let shell_h = geom.height.max(1);
+        let canvas_x = geom.canvas_x.min(shell_x);
+        let canvas_y = geom.canvas_y.min(shell_y);
+        let canvas_right = geom
+            .canvas_x
+            .saturating_add(geom.canvas_w.max(1))
+            .max(shell_x.saturating_add(shell_w));
+        let canvas_bottom = geom
+            .canvas_y
+            .saturating_add(geom.canvas_h.max(1))
+            .max(shell_y.saturating_add(shell_h));
+        let canvas_w = canvas_right.saturating_sub(canvas_x).max(1);
+        let canvas_h = canvas_bottom.saturating_sub(canvas_y).max(1);
         let norm_ear_radius = if geom.is_notch { geom.ear_radius } else { 0.0 };
 
-        let unchanged = self.last_synced_visible
+        let canvas_tuple = (canvas_x, canvas_y, canvas_w, canvas_h);
+        let canvas_unchanged = self.last_synced_visible
             && self.last_synced_slint_hwnd == slint_hwnd
-            && self.last_synced_geom.is_some_and(|prev| {
-                prev.0 == win_x
-                    && prev.1 == win_y
-                    && prev.2 == win_w
-                    && prev.3 == win_h
-                    && (prev.4 - geom.corner_radius).abs() <= 0.25
-                    && prev.5 == geom.is_notch
-                    && (prev.6 - norm_ear_radius).abs() <= 0.25
-            });
-        if unchanged {
+            && self.last_synced_canvas == Some(canvas_tuple);
+        let shell_unchanged = self.last_synced_geom.is_some_and(|prev| {
+            prev.0 == shell_x
+                && prev.1 == shell_y
+                && prev.2 == shell_w
+                && prev.3 == shell_h
+                && (prev.4 - geom.corner_radius).abs() <= 0.25
+                && prev.5 == geom.is_notch
+                && (prev.6 - norm_ear_radius).abs() <= 0.25
+        });
+        if canvas_unchanged && shell_unchanged {
             return;
         }
 
         self.last_synced_slint_hwnd = slint_hwnd;
         self.last_synced_visible = true;
+        self.last_synced_canvas = Some(canvas_tuple);
         self.last_synced_geom = Some((
-            win_x,
-            win_y,
-            win_w,
-            win_h,
+            shell_x,
+            shell_y,
+            shell_w,
+            shell_h,
             geom.corner_radius,
             geom.is_notch,
             norm_ear_radius,
@@ -2350,26 +2443,34 @@ impl LiquidBackdropWindow {
         // DXGI Desktop Duplication captures pure background pixels with zero feedback loop.
         self.set_capture_exclusion(slint_hwnd, true);
 
-        // SAFETY: Places `backdrop_hwnd` directly behind `slint_hwnd` in Z-order without stealing focus.
-        let _ = unsafe {
-            SetWindowPos(
-                self.backdrop_hwnd,
-                Some(HWND(slint_hwnd as *mut c_void)),
-                win_x,
-                win_y,
-                win_w,
-                win_h,
-                SWP_NOACTIVATE | SWP_SHOWWINDOW,
-            )
-        };
+        // Position/size the fixed-canvas backdrop HWND ONLY on initial show, monitor/DPI change,
+        // or HWND change — NEVER on hover expand/collapse so DXGI swapchain resize never stutters.
+        if !canvas_unchanged {
+            // SAFETY: Places `backdrop_hwnd` directly behind `slint_hwnd` in Z-order without stealing focus.
+            let _ = unsafe {
+                SetWindowPos(
+                    self.backdrop_hwnd,
+                    Some(HWND(slint_hwnd as *mut c_void)),
+                    canvas_x,
+                    canvas_y,
+                    canvas_w,
+                    canvas_h,
+                    SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                )
+            };
+        }
 
         {
             let mut guard = lock_unpoisoned(&self.shared.state);
             guard.visible = true;
-            guard.win_x = win_x;
-            guard.win_y = win_y;
-            guard.win_w = win_w;
-            guard.win_h = win_h;
+            guard.canvas_x = canvas_x;
+            guard.canvas_y = canvas_y;
+            guard.canvas_w = canvas_w;
+            guard.canvas_h = canvas_h;
+            guard.shell_x = shell_x;
+            guard.shell_y = shell_y;
+            guard.shell_w = shell_w;
+            guard.shell_h = shell_h;
             guard.corner_radius = geom.corner_radius;
             guard.is_notch = geom.is_notch;
             guard.ear_radius = norm_ear_radius;

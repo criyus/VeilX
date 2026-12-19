@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 
 use veil_core::{ClipboardItem, ShelfItem, UpdateCheckOutcome, WeatherLocationCandidate};
+use veil_stats::{AssistantCallSuccess, AssistantTestResult};
 use thiserror::Error;
 use tray_icon::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
@@ -27,6 +28,12 @@ pub enum GameStripMetricKind {
     Network,
     Clock,
 }
+
+/// Decoded `(width, height, rgba8_pixels)` image payload passed safely across thread boundaries.
+pub type RgbaBuffer = (u32, u32, Vec<u8>);
+
+/// Keyed collection of background-decoded image buffers (`None` marks a negative cache entry).
+pub type NamedRgbaEntries = Vec<(String, Option<RgbaBuffer>)>;
 
 /// Messages sent from menu callbacks, external Settings window, or background FSM events to the STA UI handler.
 #[derive(Debug, Clone)]
@@ -71,8 +78,13 @@ pub enum TrayUiMessage {
     SettingsRemoveGameProcess(String),
     SettingsOpenConfig,
     ClipboardItemsUpdated(Vec<ClipboardItem>),
+    ClipboardThumbsDecoded {
+        images: NamedRgbaEntries,
+        file_images: NamedRgbaEntries,
+    },
     ClipboardSetFilter(i32),
     ShelfItemsUpdated(Vec<ShelfItem>),
+    ShelfThumbsDecoded(NamedRgbaEntries),
     TogglePhoneShare,
     ClosePhoneShare,
     DropPhoneShare(u64),
@@ -81,12 +93,21 @@ pub enum TrayUiMessage {
         slot: usize,
         path: PathBuf,
     },
+    LauncherIconsLoaded(NamedRgbaEntries),
     LauncherSlotRemove(usize),
     LauncherScreenshot,
     LauncherSnip,
     LauncherRecord,
+    ColdStartWarmed {
+        controls: veil_win32::ControlsSnapshot,
+        power: veil_win32::SystemPowerInfo,
+        sys_stats: veil_win32::SystemStatsSnapshot,
+        launcher_icons: NamedRgbaEntries,
+        widget_photos: Vec<(usize, u32, u32, Vec<u8>)>,
+    },
     WidgetsTabVisibilityChanged(bool),
     PowerStatusChanged,
+    PowerInfoLoaded(veil_win32::SystemPowerInfo),
     WidgetTodoAdd(String),
     WidgetTodoToggle(u64),
     WidgetTodoDelete(u64),
@@ -98,6 +119,7 @@ pub enum TrayUiMessage {
     },
     WidgetTimerTick,
     WidgetStatsTick,
+    WidgetStatsLoaded(veil_win32::SystemStatsSnapshot),
     PickWidgetPhoto(usize),
     WidgetPhotoPicked {
         slot: usize,
@@ -125,6 +147,65 @@ pub enum TrayUiMessage {
     UpdateInstallerReady(PathBuf),
     UpdateInstallFailed(String),
     OpenReleasePage,
+    AssistantSubmit(String),
+    AssistantCompleted {
+        request_id: u64,
+        result: Result<AssistantCallSuccess, String>,
+        system_snapshot: Option<(veil_win32::SystemStatsSnapshot, veil_win32::SystemPowerInfo)>,
+        controls_snapshot: Option<veil_win32::ControlsSnapshot>,
+    },
+    ControlsTabVisibilityChanged(bool),
+    ControlsSyncTick,
+    ControlsFastSnapshotLoaded(veil_win32::FastControlsSnapshot),
+    ControlsRadiosLoaded {
+        wifi: Option<bool>,
+        bluetooth: Option<bool>,
+        brightness_fallback: Option<u8>,
+    },
+    ControlsSetBrightness(u8),
+    ControlsBrightnessFailed(String),
+    ControlsSetVolume(u8),
+    ControlsToggleWifi,
+    ControlsToggleBluetooth,
+    ControlsToggleNightLight,
+    ControlsToggleFocus,
+    ControlsSetPowerMode(i32),
+    ControlsActionResult {
+        error: Option<String>,
+        wifi: Option<bool>,
+        bluetooth: Option<bool>,
+        night_light: Option<bool>,
+        focus: Option<bool>,
+        power_mode: Option<veil_core::PowerMode>,
+    },
+    ControlsClearError,
+    AssistantToggleEnabled,
+    AssistantModeChanged(i32),
+    AssistantPresetChanged(i32),
+    AssistantScanModels {
+        base_url: String,
+        api_key: String,
+    },
+    AssistantModelsScanned {
+        scan_id: u64,
+        result: Result<Vec<String>, String>,
+    },
+    AssistantModelFilterChanged(String),
+    AssistantSaveConfig {
+        base_url: String,
+        model: String,
+        api_key: String,
+    },
+    AssistantClearApiKey,
+    AssistantTestConfig {
+        base_url: String,
+        model: String,
+        api_key: String,
+    },
+    AssistantTestCompleted {
+        test_id: u64,
+        result: AssistantTestResult,
+    },
 }
 
 /// Errors emitted while constructing the embedded system tray icon and menu.

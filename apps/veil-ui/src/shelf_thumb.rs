@@ -158,10 +158,30 @@ impl ShelfThumbCache {
         self.entries.len()
     }
 
+    /// Returns `true` when `key` has already been attempted (hit or negative cache).
+    pub fn contains(&self, key: &str) -> bool {
+        self.entries.contains_key(key)
+    }
+
+    /// Returns an already-cached thumbnail without performing any disk I/O.
+    pub fn get_cached(&self, key: &str) -> Option<Image> {
+        self.entries.get(key).and_then(Clone::clone)
+    }
+
+    /// Inserts a thumbnail decoded on a background worker thread (or `None` as a negative cache).
+    pub fn insert_rgba(&mut self, key: String, decoded: Option<(u32, u32, Vec<u8>)>) {
+        let img = decoded.map(|(width, height, rgba)| {
+            let buffer = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&rgba, width, height);
+            Image::from_rgba8(buffer)
+        });
+        self.entries.insert(key, img);
+    }
+
     /// Returns the cached thumbnail for `path` or decodes/scales it from disk once.
     ///
     /// Corrupt, unreadable, or >15 MB images cache `None` so later shelf snapshots
     /// do not re-attempt disk I/O for the same broken file.
+    #[cfg(test)]
     pub fn get_or_load(&mut self, path: &Path) -> Option<Image> {
         let key = path.to_string_lossy().into_owned();
         if let Some(cached) = self.entries.get(&key) {

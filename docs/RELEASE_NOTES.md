@@ -1,36 +1,38 @@
-# VeilX v0.3.0
+# VeilX v0.4.0
 
-Windows 10/11 (x64) için Rust, Slint (`renderer-skia`) ve yerel Win32/Direct3D 11 API'leri ile geliştirilmiş modüler masaüstü overlay aracı — **v0.3.0 özellik sürümü**.
+Windows 10/11 (x64) için Rust, Slint (`renderer-skia`) ve yerel Win32/Direct3D 11 API'leri ile geliştirilmiş modüler masaüstü overlay aracı — **v0.4.0 özellik sürümü**.
 
 ---
 
-## Bu Sürümdeki Yenilikler (`v0.3.0`)
+## Bu Sürümdeki Yenilikler (`v0.4.0`)
 
-- **2×2 Modüler ve Slot Bazlı Widget Sistemi:** Üst sekme çubuğuna eklenen **Widget'lar** sekmesinde her 4 kutu (`Sol Üst`, `Sağ Üst`, `Sol Alt`, `Sağ Alt`) birbirinden bağımsız olarak yapılandırılabilir:
-  - **Saat & Dünya Saati** (slot başına bağımsız şehir/ofset seçimi),
-  - **Hava Durumu** (mevcut konum ve canlı veri paylaşımı),
-  - **Görevler (To-Do)** (yerel kalıcı yapılacaklar listesi),
-  - **Pil Durumu** (`WM_POWERBROADCAST` olay güdümlü, sıfır polling),
-  - **Geri Sayım Sayacı** (slot başına bağımsız süre ve sentezlenmiş alarm tonu; duraklatıldığında `%0` CPU),
-  - **Sistem İstatistikleri** (yalnızca görünürken 1 Hz çalışan hafif Win32 `GetSystemTimes` + `GlobalMemoryStatusEx` CPU/RAM okuyucu),
-  - **Fotoğraf Kartı** (slot başına bağımsız görsel seçimi ve slot değişiminde anında RAM tahliyesi).
-- **1:1 Canlı Ada Önizlemesi & Yenilenmiş Ayarlar Arayüzü:** Ayarlar penceresinde `Görünüm`, `GameStrip` ve `Widget'lar` sekmelerinin üstüne, gerçek masaüstü adasıyla birebir aynı Slint bileşenlerini paylaşan canlı **`IslandPreviewBanner`** eklendi; `Widget'lar` sekmesi 4 bağımsız kartlı 50/50 2×2 ızgaraya, pencere boyutu ve tipografisi modern Windows 11 tasarımına cilalandı.
-- **Uygulama İçi Güncelleme Denetleyici (`Güncellemeler`):** Sol menünün altına eklenen isteğe bağlı (sıfır arka plan yüklü) **Güncellemeler** sekmesi ile GitHub Releases üzerinden yeni sürüm ve sürüm notları denetlenebilir, `SHA256SUMS.txt` bütünlük doğrulamasıyla güvenli sessiz kurulum başlatılabilir.
-- **GPU TDR Otomatik Kurtarma & DWM Çerçeve Koruması:** GPU sürücü sıfırlaması (`Win+Ctrl+Shift+B` / TDR) algılandığında VeilX şeffaf GPU bağlamını temiz şekilde kurtarır (`--recovered-tdr`); `WM_NCCALCSIZE` / `WM_NCACTIVATE` ve `DWMWA_BORDER_COLOR = NONE` sertleştirmesiyle DWM sıfırlamaları sonrası gri pencere çerçevesi veya sahte kapatma butonu geri gelmez.
+- **31 Aksiyonlu Yapay Zekâ Asistanı (Local & Bulut):**
+  - **Yerel sağlayıcılar:** Ollama, LM Studio, llama.cpp ve Özel OpenAI-uyumlu uç noktalar.
+  - **Bulut sağlayıcılar:** OpenAI, Gemini, Groq, Claude, Grok, OpenRouter ve Özel sağlayıcılar.
+  - **Sağlayıcı Bazlı İzolasyon:** Her sağlayıcının API anahtarı Windows Credential Manager'da ayrı hedefte saklanır; model ve endpoint tercihleri sağlayıcı bazında korunur.
+  - **Aramalı Model Seçici & Rust Taraflı Halüsinasyon Kilidi:** Canlı model tarama + filtreleme ve modelin yalnızca gerçekten yürütülen sistem aksiyonlarını raporlamasını sağlayan doğrulama katmanı.
+- **Windows 11 Kontrol Merkezi (`Kontroller` Sekmesi):**
+  - Tek-worker coalescing destekli dikey **Parlaklık** ve **Ses** kaydırıcıları (sıfır takılma).
+  - **Wi-Fi**, **Bluetooth**, **Gece Işığı**, canlı **Odak (Rahatsız Etme)** durumu + tek tıkla bildirim ayarları, **Sesi Kapat**, **Pil** ve 3'lü **Güç Modu** (`Pil | Dengeli | Performans`).
+  - Sekme açıkken 750 ms canlı Windows ↔ Dock senkronu; kapandığında `%0` boşta CPU/GPU.
+- **Resmi Lucide İkon Sistemi & Optik Denge:**
+  - Tüm elle çizilmiş SVG yolları kaldırılarak uygulama genelinde tek tip, ince çizgili ve keskin ISC lisanslı **Lucide Icons** setine geçildi.
+- **Sıfır Takılmalı Hover & Soğuk-Başlangıç Optimizasyonu:**
+  - GPU Liquid Glass sabit tuval swapchain'e geçirildi (`Collapsed ↔ Expanded` geçişlerinde sıfır `SetWindowPos` / `ResizeBuffers`); UI thread'indeki tüm I/O ve küçük resim çözme işlemleri arka plana alındı ve başlangıç sonrası tek seferlik ön ısıtma eklendi.
 
 ---
 
 ## Kurulum & Doğrulama
 
-1. Aşağıdaki **Assets** bölümünden `VeilX-Setup-0.3.0.exe` kurulum paketini (ve isteğe bağlı olarak `SHA256SUMS.txt` dosyasını) indirin.
+1. Aşağıdaki **Assets** bölümünden `VeilX-Setup-0.4.0.exe` kurulum paketini (ve isteğe bağlı olarak `SHA256SUMS.txt` dosyasını) indirin.
 2. Kurulum dosyasının bütünlüğünü PowerShell üzerinden doğrulayın:
 
 ```powershell
-Get-FileHash .\VeilX-Setup-0.3.0.exe -Algorithm SHA256
+Get-FileHash .\VeilX-Setup-0.4.0.exe -Algorithm SHA256
 Get-Content .\SHA256SUMS.txt
 ```
 
-3. `VeilX-Setup-0.3.0.exe` dosyasını çalıştırarak yönetici izni gerektirmeden kullanıcı dizinine (`%LOCALAPPDATA%\Programs\VeilX`) kurun.
+3. `VeilX-Setup-0.4.0.exe` dosyasını çalıştırarak yönetici izni gerektirmeden kullanıcı dizinine (`%LOCALAPPDATA%\Programs\VeilX`) kurun.
 
 ---
 

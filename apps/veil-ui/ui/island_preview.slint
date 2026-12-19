@@ -20,6 +20,7 @@ export component IslandPreviewBanner inherits Rectangle {
     // 0 = Görünüm (Kapalı / Açık toggle), 1 = GameStrip (480x26), 2 = Widget'lar (440x195 WidgetGrid)
     in property <int> preview-mode: 0;
     in-out property <bool> expanded: false;
+    in property <bool> assistant-enabled: false;
 
     // Appearance & surface theme
     in property <int> corner-style: 1; // 0 = Ada, 1 = Çentik
@@ -262,6 +263,7 @@ export component IslandPreviewBanner inherits Rectangle {
                     active-tab: root.is-widgets ? 6 : 0;
                     interactive: false;
                     accent-color: root.accent-color;
+                    assistant-enabled: root.assistant-enabled;
                     mic-available: true;
                     mic-muted: false;
                 }

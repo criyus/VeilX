@@ -45,10 +45,10 @@ pub fn decode_clipboard_thumbnail_rgba(path: &Path) -> Option<(u32, u32, Vec<u8>
     Some((width, height, thumb.into_raw()))
 }
 
-/// STA-thread in-memory cache mapping clipboard PNG file paths to small (`<= 64×32`) `slint::Image`s.
+/// STA-thread in-memory cache mapping clipboard PNG file paths to small (`<= 160×100`) `slint::Image`s.
 #[derive(Default)]
 pub struct ClipboardThumbCache {
-    entries: HashMap<String, Image>,
+    entries: HashMap<String, Option<Image>>,
 }
 
 impl ClipboardThumbCache {
@@ -63,17 +63,38 @@ impl ClipboardThumbCache {
         self.entries.len()
     }
 
+    /// Returns `true` when `path` has already been attempted (hit or negative cache).
+    pub fn contains(&self, path: &str) -> bool {
+        self.entries.contains_key(path)
+    }
+
+    /// Returns an already-cached thumbnail without performing any disk I/O.
+    pub fn get_cached(&self, path: &str) -> Option<Image> {
+        self.entries.get(path).and_then(Clone::clone)
+    }
+
+    /// Inserts a thumbnail decoded on a background worker thread (or `None` as a negative cache).
+    pub fn insert_rgba(&mut self, path: String, decoded: Option<(u32, u32, Vec<u8>)>) {
+        let img = decoded.map(|(width, height, rgba)| {
+            let buffer = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&rgba, width, height);
+            Image::from_rgba8(buffer)
+        });
+        self.entries.insert(path, img);
+    }
+
     /// Returns a cached thumbnail for `path` or loads/downscales it from disk once.
+    #[cfg(test)]
     pub fn get_or_load(&mut self, path: &str) -> Option<Image> {
         if let Some(existing) = self.entries.get(path) {
-            return Some(existing.clone());
+            return existing.clone();
         }
 
-        let (width, height, rgba) = decode_clipboard_thumbnail_rgba(Path::new(path))?;
-        let buffer = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&rgba, width, height);
-        let slint_img = Image::from_rgba8(buffer);
-        self.entries.insert(path.to_owned(), slint_img.clone());
-        Some(slint_img)
+        let loaded = decode_clipboard_thumbnail_rgba(Path::new(path)).map(|(width, height, rgba)| {
+            let buffer = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&rgba, width, height);
+            Image::from_rgba8(buffer)
+        });
+        self.entries.insert(path.to_owned(), loaded.clone());
+        loaded
     }
 
     /// Evicts any cached paths not present in the active clipboard list.

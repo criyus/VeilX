@@ -1,6 +1,6 @@
 import { Palette } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { CloseIcon, ExternalLinkIcon, ChevronDownIcon, CheckIcon } from "icons.slint";
+import { CloseIcon, ExternalLinkIcon, ChevronDownIcon, CheckIcon, RefreshIcon } from "icons.slint";
 import { VeilIconButton, VeilPillButton, VeilToggle, VeilSlider, VeilDivider } from "components.slint";
 import { TodoItemData, WidgetSlotState } from "widgets.slint";
 import { IslandPreviewBanner } from "island_preview.slint";
@@ -19,6 +19,13 @@ export struct WeatherLocationData {
     lon: float,
 }
 
+export struct ReleaseNoteLine {
+    // 0 = Heading1, 1 = Heading2, 2 = Divider, 3 = Bullet, 4 = SubBullet, 5 = CodeLine, 6 = Paragraph
+    kind: int,
+    lead: string,
+    text: string,
+}
+
 component SettingsLineEdit inherits Rectangle {
     in-out property <string> text <=> ti.text;
     in property <string> placeholder-text: "";
@@ -26,14 +33,13 @@ component SettingsLineEdit inherits Rectangle {
     in property <color> border-col: #ffffff1a;
     callback accepted(string);
 
-    height: 28px;
+    height: 30px;
     border-radius: 7px;
     background: root.card-bg;
     border-width: 1px;
-    border-color: ti.has-focus ? #ffffff : root.border-col;
+    border-color: ti.has-focus ? #ffffff66 : rgba(255, 255, 255, 0.07);
     clip: true;
     forward-focus: ti;
-    animate background { duration: 180ms; easing: ease-out; }
     animate border-color { duration: 120ms; easing: ease-out; }
 
     if root.text == "" && ti.preedit-text == "": Text {
@@ -77,8 +83,7 @@ component PillGroup2 inherits HorizontalLayout {
         border-radius: 15px;
         background: root.card-bg;
         border-width: 1px;
-        border-color: root.border-col;
-        animate background, border-color { duration: 180ms; easing: ease-out; }
+        border-color: @linear-gradient(180deg, rgba(255, 255, 255, 0.10) 0%, rgba(255, 255, 255, 0.03) 50%, rgba(255, 255, 255, 0.0) 100%);
 
         HorizontalLayout {
             padding: 3px;
@@ -135,8 +140,7 @@ component PillGroup3 inherits HorizontalLayout {
         border-radius: 15px;
         background: root.card-bg;
         border-width: 1px;
-        border-color: root.border-col;
-        animate background, border-color { duration: 180ms; easing: ease-out; }
+        border-color: @linear-gradient(180deg, rgba(255, 255, 255, 0.10) 0%, rgba(255, 255, 255, 0.03) 50%, rgba(255, 255, 255, 0.0) 100%);
 
         HorizontalLayout {
             padding: 3px;
@@ -202,8 +206,7 @@ component PillGroup4 inherits HorizontalLayout {
         border-radius: 15px;
         background: root.card-bg;
         border-width: 1px;
-        border-color: root.border-col;
-        animate background, border-color { duration: 180ms; easing: ease-out; }
+        border-color: @linear-gradient(180deg, rgba(255, 255, 255, 0.10) 0%, rgba(255, 255, 255, 0.03) 50%, rgba(255, 255, 255, 0.0) 100%);
 
         HorizontalLayout {
             padding: 3px;
@@ -265,8 +268,7 @@ component PillGroup7 inherits HorizontalLayout {
         border-radius: 15px;
         background: root.card-bg;
         border-width: 1px;
-        border-color: root.border-col;
-        animate background, border-color { duration: 180ms; easing: ease-out; }
+        border-color: @linear-gradient(180deg, rgba(255, 255, 255, 0.10) 0%, rgba(255, 255, 255, 0.03) 50%, rgba(255, 255, 255, 0.0) 100%);
 
         HorizontalLayout {
             padding: 3px;
@@ -437,10 +439,14 @@ component WidgetSlotCard inherits Rectangle {
         : (Math.round(root.slot.timer-default-secs / 60) + " dk");
 
     border-radius: 12px;
-    background: root.card-bg;
+    background: root.card-bg == #0e0e11
+        ? @linear-gradient(180deg, #121215 0%, #0a0a0c 100%)
+        : @linear-gradient(180deg, root.card-bg.brighter(0.12) 0%, root.card-bg.darker(0.18) 100%);
     border-width: 1px;
-    border-color: #ffffff14;
-    animate background, border-color { duration: 150ms; easing: ease-out; }
+    border-color: @linear-gradient(180deg, rgba(255, 255, 255, 0.11) 0%, rgba(255, 255, 255, 0.03) 45%, rgba(255, 255, 255, 0.0) 100%);
+    drop-shadow-blur: 16px;
+    drop-shadow-offset-y: 6px;
+    drop-shadow-color: rgba(0, 0, 0, 0.45);
 
     VerticalLayout {
         padding-top: 10px;
@@ -872,7 +878,7 @@ export component SettingsWindow inherits Window {
     in property <color> surface-bg: #000000;
     in property <color> surface-card-bg: #0e0e11;
     in property <color> surface-border: #ffffff12;
-    in property <string> app-version: "v0.3.0";
+    in property <string> app-version: "v0.4.0";
 
     // On-demand GitHub Releases updater state
     // 0 = idle, 1 = checking, 2 = up-to-date, 3 = update available, 4 = downloading, 5 = error
@@ -881,7 +887,28 @@ export component SettingsWindow inherits Window {
     in property <string> update-latest-tag: "";
     in property <bool> update-has-installer: false;
     in property <string> update-notes-title: "Sürüm Notları";
-    in property <string> update-release-notes: "";
+    in property <[ReleaseNoteLine]> update-release-note-lines: [];
+
+    // Assistant simplified configuration state (Category 5; preview banner hidden)
+    in property <bool> assistant-enabled: false;
+    // 0 = Local, 1 = Cloud
+    in property <int> assistant-edit-kind: 0;
+    // Local: 0=Ollama, 1=LM Studio, 2=llama.cpp, 3=Özel
+    // Cloud: 0=OpenAI, 1=Gemini, 2=Groq, 3=Claude, 4=Grok, 5=OpenRouter, 6=Özel
+    in property <int> assistant-edit-preset: 0;
+    in-out property <string> assistant-edit-base-url: "http://127.0.0.1:11434/v1";
+    in-out property <string> assistant-edit-model: "";
+    in property <string> assistant-model-placeholder: "llama3.2";
+    in-out property <string> assistant-edit-api-key: "";
+    in property <bool> assistant-edit-has-key: false;
+    in property <bool> assistant-scanning: false;
+    in property <[string]> assistant-discovered-models: [];
+    in property <[string]> assistant-filtered-models: [];
+    in-out property <string> assistant-model-filter: "";
+    in property <string> assistant-scan-message: "";
+    // 0 = idle, 1 = testing, 2 = success, 3 = error
+    in property <int> assistant-test-status: 0;
+    in property <string> assistant-test-message: "";
 
     // 0 = Genel, 1 = Görünüm, 2 = GameStrip, 3 = Widget'lar
     in-out property <int> active-category: 0;
@@ -1013,6 +1040,15 @@ export component SettingsWindow inherits Window {
     callback check-for-updates();
     callback install-update();
     callback open-release-page();
+    callback assistant-toggle-enabled();
+    callback assistant-mode-changed(int);
+    callback assistant-preset-changed(int);
+    callback assistant-scan-models(string, string);
+    callback assistant-api-key-committed(string, string);
+    callback assistant-model-filter-changed(string);
+    callback assistant-save(string, string, string);
+    callback assistant-clear-api-key();
+    callback assistant-test(string, string, string);
     callback open-config();
 
     // Outer dynamic container (DWMWA_BORDER_COLOR = NONE removes Win11 gray border; subtle 1px inner rim defines edge)
@@ -1167,6 +1203,16 @@ export component SettingsWindow inherits Window {
                             root.category-changed(3);
                         }
                     }
+
+                    SidebarItem {
+                        label: "Asistan";
+                        active: root.active-category == 5;
+                        card-bg: root.surface-card-bg;
+                        clicked => {
+                            root.active-category = 5;
+                            root.category-changed(5);
+                        }
+                    }
                 }
 
                 Rectangle {
@@ -1243,6 +1289,7 @@ export component SettingsWindow inherits Window {
             width: parent.width - 196px;
             height: root.preview-banner-h;
             preview-mode: root.active-category == 2 ? 1 : (root.active-category == 3 ? 2 : 0);
+            assistant-enabled: root.assistant-enabled;
             corner-style: root.corner-style;
             top-margin-px: root.top-margin-px;
             is-liquid: root.is-liquid;
@@ -1507,8 +1554,7 @@ export component SettingsWindow inherits Window {
                                 border-radius: 15px;
                                 background: root.surface-card-bg;
                                 border-width: 1px;
-                                border-color: root.surface-border;
-                                animate background, border-color { duration: 180ms; easing: ease-out; }
+                                border-color: @linear-gradient(180deg, rgba(255, 255, 255, 0.10) 0%, rgba(255, 255, 255, 0.03) 50%, rgba(255, 255, 255, 0.0) 100%);
 
                                 HorizontalLayout {
                                     padding: 3px;
@@ -2700,10 +2746,14 @@ export component SettingsWindow inherits Window {
                 // Centered Hero About Card
                 Rectangle {
                     border-radius: 12px;
-                    background: root.surface-card-bg;
+                    background: root.surface-theme == 0
+                        ? @linear-gradient(180deg, #121215 0%, #0a0a0c 100%)
+                        : @linear-gradient(180deg, root.surface-card-bg.brighter(0.12) 0%, root.surface-card-bg.darker(0.18) 100%);
                     border-width: 1px;
-                    border-color: #ffffff14;
-                    animate background { duration: 150ms; easing: ease-out; }
+                    border-color: @linear-gradient(180deg, rgba(255, 255, 255, 0.11) 0%, rgba(255, 255, 255, 0.03) 45%, rgba(255, 255, 255, 0.0) 100%);
+                    drop-shadow-blur: 16px;
+                    drop-shadow-offset-y: 6px;
+                    drop-shadow-color: rgba(0, 0, 0, 0.45);
 
                     VerticalLayout {
                         padding-top: 16px;
@@ -2783,10 +2833,14 @@ export component SettingsWindow inherits Window {
                 // Status & Action Card
                 Rectangle {
                     border-radius: 12px;
-                    background: root.surface-card-bg;
+                    background: root.surface-theme == 0
+                        ? @linear-gradient(180deg, #121215 0%, #0a0a0c 100%)
+                        : @linear-gradient(180deg, root.surface-card-bg.brighter(0.12) 0%, root.surface-card-bg.darker(0.18) 100%);
                     border-width: 1px;
-                    border-color: #ffffff14;
-                    animate background { duration: 150ms; easing: ease-out; }
+                    border-color: @linear-gradient(180deg, rgba(255, 255, 255, 0.11) 0%, rgba(255, 255, 255, 0.03) 45%, rgba(255, 255, 255, 0.0) 100%);
+                    drop-shadow-blur: 16px;
+                    drop-shadow-offset-y: 6px;
+                    drop-shadow-color: rgba(0, 0, 0, 0.45);
 
                     VerticalLayout {
                         padding: 14px;
@@ -2881,11 +2935,15 @@ export component SettingsWindow inherits Window {
                 Rectangle {
                     vertical-stretch: 1;
                     border-radius: 12px;
-                    background: root.surface-card-bg;
+                    background: root.surface-theme == 0
+                        ? @linear-gradient(180deg, #121215 0%, #0a0a0c 100%)
+                        : @linear-gradient(180deg, root.surface-card-bg.brighter(0.12) 0%, root.surface-card-bg.darker(0.18) 100%);
                     border-width: 1px;
-                    border-color: #ffffff14;
+                    border-color: @linear-gradient(180deg, rgba(255, 255, 255, 0.11) 0%, rgba(255, 255, 255, 0.03) 45%, rgba(255, 255, 255, 0.0) 100%);
+                    drop-shadow-blur: 16px;
+                    drop-shadow-offset-y: 6px;
+                    drop-shadow-color: rgba(0, 0, 0, 0.45);
                     clip: true;
-                    animate background { duration: 150ms; easing: ease-out; }
 
                     VerticalLayout {
                         width: 100%;
@@ -2917,14 +2975,138 @@ export component SettingsWindow inherits Window {
                                 content-width: self.width;
                                 content-height: notes-body.preferred-height + 8px;
 
-                                notes-body := Text {
+                                notes-body := VerticalLayout {
                                     x: 0px;
                                     y: 0px;
                                     width: parent.width;
-                                    text: root.update-release-notes;
-                                    color: #d4d4d8;
-                                    font-size: 12px;
-                                    wrap: word-wrap;
+                                    spacing: 6px;
+                                    alignment: start;
+
+                                    for line in root.update-release-note-lines: VerticalLayout {
+                                        width: 100%;
+                                        spacing: 0px;
+
+                                        // 0 = Heading1
+                                        if line.kind == 0: VerticalLayout {
+                                            padding-top: 2px;
+                                            padding-bottom: 2px;
+
+                                            Text {
+                                                width: 100%;
+                                                text: line.text;
+                                                color: #f4f4f6;
+                                                font-family: Theme.font-display;
+                                                font-size: 16px;
+                                                font-weight: 600;
+                                                wrap: word-wrap;
+                                            }
+                                        }
+
+                                        // 1 = Heading2
+                                        if line.kind == 1: VerticalLayout {
+                                            padding-top: 6px;
+                                            padding-bottom: 1px;
+
+                                            Text {
+                                                width: 100%;
+                                                text: line.text;
+                                                color: #e4e4ea;
+                                                font-family: Theme.font-display;
+                                                font-size: 13.5px;
+                                                font-weight: 600;
+                                                wrap: word-wrap;
+                                            }
+                                        }
+
+                                        // 2 = Divider
+                                        if line.kind == 2: VerticalLayout {
+                                            padding-top: 4px;
+                                            padding-bottom: 4px;
+
+                                            Rectangle {
+                                                width: 100%;
+                                                height: 1px;
+                                                background: #ffffff14;
+                                            }
+                                        }
+
+                                        // 3 = Bullet, 4 = SubBullet
+                                        if line.kind == 3 || line.kind == 4: HorizontalLayout {
+                                            width: 100%;
+                                            padding-left: line.kind == 4 ? 16px : 2px;
+                                            spacing: 7px;
+                                            alignment: start;
+
+                                            Text {
+                                                width: 10px;
+                                                text: line.kind == 4 ? "◦" : "•";
+                                                color: line.kind == 4 ? #71717a : #a1a1aa;
+                                                font-size: 12.5px;
+                                                horizontal-alignment: center;
+                                                vertical-alignment: top;
+                                            }
+
+                                            VerticalLayout {
+                                                horizontal-stretch: 1;
+                                                min-width: 0px;
+                                                spacing: 1px;
+
+                                                if line.lead != "": Text {
+                                                    width: 100%;
+                                                    text: line.lead;
+                                                    color: #f4f4f6;
+                                                    font-size: 12.5px;
+                                                    font-weight: 600;
+                                                    wrap: word-wrap;
+                                                }
+
+                                                if line.text != "": Text {
+                                                    width: 100%;
+                                                    text: line.text;
+                                                    color: #c4c4ce;
+                                                    font-size: 12px;
+                                                    font-weight: 400;
+                                                    wrap: word-wrap;
+                                                }
+                                            }
+                                        }
+
+                                        // 5 = CodeLine
+                                        if line.kind == 5: Rectangle {
+                                            width: 100%;
+                                            border-radius: 6px;
+                                            background: #00000055;
+                                            border-width: 1px;
+                                            border-color: #ffffff14;
+
+                                            HorizontalLayout {
+                                                padding-left: 10px;
+                                                padding-right: 10px;
+                                                padding-top: 6px;
+                                                padding-bottom: 6px;
+
+                                                Text {
+                                                    horizontal-stretch: 1;
+                                                    min-width: 0px;
+                                                    text: line.text;
+                                                    color: #e4e4ea;
+                                                    font-family: Theme.font-mono;
+                                                    font-size: 11.5px;
+                                                    wrap: word-wrap;
+                                                }
+                                            }
+                                        }
+
+                                        // 6 = Paragraph
+                                        if line.kind == 6: Text {
+                                            width: 100%;
+                                            text: line.text;
+                                            color: #c4c4ce;
+                                            font-size: 12.5px;
+                                            font-weight: 400;
+                                            wrap: word-wrap;
+                                        }
+                                    }
                                 }
                             }
 
@@ -2939,6 +3121,757 @@ export component SettingsWindow inherits Window {
                         }
                     }
                 }
+            }
+        }
+
+        // === CATEGORY 5: ASİSTAN (Clean Local + Cloud Flow; Preview Banner Hidden) ===
+        if root.active-category == 5: Rectangle {
+            x: 164px;
+            y: 38px;
+            width: parent.width - 164px;
+            height: parent.height - 38px;
+            background: transparent;
+
+            assistant-flick := Flickable {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                height: parent.height;
+                content-width: self.width;
+                content-height: assistant-content.preferred-height;
+
+                assistant-content := VerticalLayout {
+                    width: parent.width;
+                    padding-left: 20px;
+                    padding-right: 22px;
+                    padding-top: 16px;
+                    padding-bottom: 22px;
+                    spacing: 12px;
+                    alignment: start;
+
+                    // Top Master Switch Card
+                    Rectangle {
+                        border-radius: 12px;
+                        background: root.surface-theme == 0
+                            ? @linear-gradient(180deg, #121215 0%, #0a0a0c 100%)
+                            : @linear-gradient(180deg, root.surface-card-bg.brighter(0.12) 0%, root.surface-card-bg.darker(0.18) 100%);
+                        border-width: 1px;
+                        border-color: @linear-gradient(180deg, rgba(255, 255, 255, 0.11) 0%, rgba(255, 255, 255, 0.03) 45%, rgba(255, 255, 255, 0.0) 100%);
+                        drop-shadow-blur: 16px;
+                        drop-shadow-offset-y: 6px;
+                        drop-shadow-color: rgba(0, 0, 0, 0.45);
+
+                        HorizontalLayout {
+                            padding: 14px;
+                            spacing: 12px;
+                            alignment: space-between;
+
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                min-width: 0px;
+                                spacing: 3px;
+                                alignment: center;
+
+                                Text {
+                                    text: "Asistan";
+                                    color: #f4f4f6;
+                                    font-family: Theme.font-display;
+                                    font-size: 16px;
+                                    font-weight: 600;
+                                }
+
+                                Text {
+                                    text: "Çentik üzerinden yerel veya bulut yapay zeka kullanın.";
+                                    color: #8e8e98;
+                                    font-size: 12px;
+                                    overflow: elide;
+                                }
+                            }
+
+                            VeilToggle {
+                                checked: root.assistant-enabled;
+                                y: (parent.height - self.height) / 2;
+                                toggled => { root.assistant-toggle-enabled(); }
+                            }
+                        }
+                    }
+
+                    // Configuration Card (strictly visible only while Assistant is enabled)
+                    if root.assistant-enabled: Rectangle {
+                        property <bool> is-local: root.assistant-edit-kind == 0;
+                        property <bool> show-api-key: !is-local || root.assistant-edit-preset == 3;
+                        property <string> last-committed-api-key: "";
+
+                        border-radius: 12px;
+                        background: root.surface-theme == 0
+                            ? @linear-gradient(180deg, #121215 0%, #0a0a0c 100%)
+                            : @linear-gradient(180deg, root.surface-card-bg.brighter(0.12) 0%, root.surface-card-bg.darker(0.18) 100%);
+                        border-width: 1px;
+                        border-color: @linear-gradient(180deg, rgba(255, 255, 255, 0.11) 0%, rgba(255, 255, 255, 0.03) 45%, rgba(255, 255, 255, 0.0) 100%);
+                        drop-shadow-blur: 16px;
+                        drop-shadow-offset-y: 6px;
+                        drop-shadow-color: rgba(0, 0, 0, 0.45);
+
+                        VerticalLayout {
+                            padding: 16px;
+                            spacing: 14px;
+
+                            // 1. Bağlantı Türü: Tek Kapsül Segmented Control (Local | Bulut)
+                            VerticalLayout {
+                                spacing: 6px;
+
+                                Text {
+                                    text: "Bağlantı Türü";
+                                    color: #a1a1aa;
+                                    font-size: 11.5px;
+                                    font-weight: 500;
+                                }
+
+                                PillGroup2 {
+                                    label-0: "Local";
+                                    label-1: "Bulut";
+                                    selected: root.assistant-edit-kind;
+                                    card-bg: root.surface-bg;
+                                    border-col: root.surface-border;
+                                    picked(idx) => {
+                                        if (idx != root.assistant-edit-kind) {
+                                            root.assistant-edit-api-key = "";
+                                            last-committed-api-key = "";
+                                            root.assistant-mode-changed(idx);
+                                        }
+                                    }
+                                }
+                            }
+
+                            // 2. Sağlayıcı: Tek Satır Kapsül Segmented Bar
+                            VerticalLayout {
+                                spacing: 6px;
+
+                                Text {
+                                    text: "Sağlayıcı";
+                                    color: #a1a1aa;
+                                    font-size: 11.5px;
+                                    font-weight: 500;
+                                }
+
+                                if is-local: HorizontalLayout {
+                                    alignment: start;
+
+                                    Rectangle {
+                                        height: 30px;
+                                        border-radius: 15px;
+                                        background: root.surface-bg;
+                                        border-width: 1px;
+                                        border-color: @linear-gradient(180deg, rgba(255, 255, 255, 0.10) 0%, rgba(255, 255, 255, 0.03) 50%, rgba(255, 255, 255, 0.0) 100%);
+
+                                        HorizontalLayout {
+                                            padding: 3px;
+                                            spacing: 2px;
+
+                                            for item in [
+                                                { id: 0, label: "Ollama" },
+                                                { id: 1, label: "LM Studio" },
+                                                { id: 2, label: "llama.cpp" },
+                                                { id: 3, label: "Özel" },
+                                            ]: Rectangle {
+                                                property <bool> is-selected: root.assistant-edit-preset == item.id;
+                                                height: 24px;
+                                                border-radius: 12px;
+                                                background: is-selected
+                                                    ? #eaeaea
+                                                    : (lp-ta.has-hover ? #ffffff14 : transparent);
+                                                animate background { duration: 110ms; easing: ease-out; }
+
+                                                HorizontalLayout {
+                                                    padding-left: 12px;
+                                                    padding-right: 12px;
+                                                    alignment: center;
+
+                                                    Text {
+                                                        text: item.label;
+                                                        color: is-selected ? #09090b : #a1a1aa;
+                                                        font-size: 11.5px;
+                                                        font-weight: is-selected ? 600 : 500;
+                                                        vertical-alignment: center;
+                                                    }
+                                                }
+
+                                                lp-ta := TouchArea {
+                                                    mouse-cursor: pointer;
+                                                    clicked => {
+                                                        root.assistant-edit-api-key = "";
+                                                        last-committed-api-key = "";
+                                                        root.assistant-preset-changed(item.id);
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                if !is-local: HorizontalLayout {
+                                    alignment: start;
+
+                                    Rectangle {
+                                        height: 30px;
+                                        border-radius: 15px;
+                                        background: root.surface-bg;
+                                        border-width: 1px;
+                                        border-color: @linear-gradient(180deg, rgba(255, 255, 255, 0.10) 0%, rgba(255, 255, 255, 0.03) 50%, rgba(255, 255, 255, 0.0) 100%);
+
+                                        HorizontalLayout {
+                                            padding: 3px;
+                                            spacing: 2px;
+
+                                            for item in [
+                                                { id: 0, label: "OpenAI" },
+                                                { id: 1, label: "Gemini" },
+                                                { id: 2, label: "Groq" },
+                                                { id: 3, label: "Claude" },
+                                                { id: 4, label: "Grok" },
+                                                { id: 5, label: "OpenRouter" },
+                                                { id: 6, label: "Özel" },
+                                            ]: Rectangle {
+                                                property <bool> is-selected: root.assistant-edit-preset == item.id;
+                                                height: 24px;
+                                                border-radius: 12px;
+                                                background: is-selected
+                                                    ? #eaeaea
+                                                    : (cp-ta.has-hover ? #ffffff14 : transparent);
+                                                animate background { duration: 110ms; easing: ease-out; }
+
+                                                HorizontalLayout {
+                                                    padding-left: 9px;
+                                                    padding-right: 9px;
+                                                    alignment: center;
+
+                                                    Text {
+                                                        text: item.label;
+                                                        color: is-selected ? #09090b : #a1a1aa;
+                                                        font-size: 11px;
+                                                        font-weight: is-selected ? 600 : 500;
+                                                        vertical-alignment: center;
+                                                    }
+                                                }
+
+                                                cp-ta := TouchArea {
+                                                    mouse-cursor: pointer;
+                                                    clicked => {
+                                                        root.assistant-edit-api-key = "";
+                                                        last-committed-api-key = "";
+                                                        root.assistant-preset-changed(item.id);
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // 3. Endpoint
+                            VerticalLayout {
+                                spacing: 5px;
+
+                                Text {
+                                    text: "Endpoint";
+                                    color: #a1a1aa;
+                                    font-size: 11.5px;
+                                    font-weight: 500;
+                                }
+
+                                SettingsLineEdit {
+                                    text <=> root.assistant-edit-base-url;
+                                    placeholder-text: is-local ? "http://127.0.0.1:11434/v1" : "https://api.openai.com/v1";
+                                    card-bg: root.surface-bg;
+                                    border-col: root.surface-border;
+                                }
+                            }
+
+                            // 4. API Anahtarı (Bulut veya Local -> Özel; Model alanının üstünde)
+                            if show-api-key: VerticalLayout {
+                                spacing: 5px;
+
+                                Text {
+                                    text: "API Anahtarı";
+                                    color: #a1a1aa;
+                                    font-size: 11.5px;
+                                    font-weight: 500;
+                                }
+
+                                HorizontalLayout {
+                                    spacing: 6px;
+
+                                    Rectangle {
+                                        horizontal-stretch: 1;
+                                        min-width: 0px;
+                                        height: 30px;
+                                        border-radius: 7px;
+                                        background: root.surface-bg;
+                                        border-width: 1px;
+                                        border-color: api-key-ti.has-focus ? #ffffff66 : rgba(255, 255, 255, 0.07);
+
+                                        HorizontalLayout {
+                                            padding-left: 9px;
+                                            padding-right: 9px;
+
+                                            Rectangle {
+                                                horizontal-stretch: 1;
+                                                min-width: 0px;
+                                                clip: true;
+                                                background: transparent;
+
+                                                if root.assistant-edit-api-key == "" && root.assistant-edit-has-key && !api-key-ti.has-focus: Text {
+                                                    width: 100%;
+                                                    height: 100%;
+                                                    text: "••••••••••••";
+                                                    color: #f4f4f6;
+                                                    font-size: 12.5px;
+                                                    letter-spacing: 1px;
+                                                    vertical-alignment: center;
+                                                    overflow: elide;
+                                                }
+
+                                                if root.assistant-edit-api-key == "" && (!root.assistant-edit-has-key || api-key-ti.has-focus): Text {
+                                                    width: 100%;
+                                                    height: 100%;
+                                                    text: "API anahtarını girin";
+                                                    color: #71717a;
+                                                    font-size: 11.5px;
+                                                    vertical-alignment: center;
+                                                    overflow: elide;
+                                                }
+
+                                                api-key-ti := TextInput {
+                                                    width: 100%;
+                                                    height: 100%;
+                                                    text <=> root.assistant-edit-api-key;
+                                                    input-type: InputType.password;
+                                                    color: #f4f4f6;
+                                                    font-size: 11.5px;
+                                                    vertical-alignment: center;
+                                                    single-line: true;
+                                                    accepted => {
+                                                        if (!is-local && self.text != "" && self.text != last-committed-api-key) {
+                                                            last-committed-api-key = self.text;
+                                                            root.assistant-api-key-committed(
+                                                                root.assistant-edit-base-url,
+                                                                self.text,
+                                                            );
+                                                        }
+                                                    }
+                                                    changed has-focus => {
+                                                        if (!self.has-focus && !is-local && self.text != "" && self.text != last-committed-api-key) {
+                                                            last-committed-api-key = self.text;
+                                                            root.assistant-api-key-committed(
+                                                                root.assistant-edit-base-url,
+                                                                self.text,
+                                                            );
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    if root.assistant-edit-has-key: VeilPillButton {
+                                        horizontal-stretch: 0;
+                                        label: "Sil";
+                                        primary: false;
+                                        height: 30px;
+                                        font-sz: 11.5px;
+                                        pad-h: 12px;
+                                        clicked => {
+                                            root.assistant-edit-api-key = "";
+                                            last-committed-api-key = "";
+                                            root.assistant-clear-api-key();
+                                        }
+                                    }
+                                }
+                            }
+
+                            // 5. Model (İmleçsiz Tıklanabilir Seçici + 34x34 Senkron İkon Butonu)
+                            VerticalLayout {
+                                spacing: 5px;
+
+                                Text {
+                                    text: "Model";
+                                    color: #a1a1aa;
+                                    font-size: 11.5px;
+                                    font-weight: 500;
+                                }
+
+                                model-row := HorizontalLayout {
+                                    spacing: 6px;
+
+                                    model-field-box := Rectangle {
+                                        horizontal-stretch: 1;
+                                        min-width: 0px;
+                                        height: 34px;
+                                        border-radius: 8px;
+                                        background: model-select-ta.pressed
+                                            ? #ffffff18
+                                            : (model-select-ta.has-hover ? #ffffff0e : root.surface-bg);
+                                        border-width: 1px;
+                                        border-color: model-select-ta.has-hover ? #ffffff2e : rgba(255, 255, 255, 0.07);
+                                        animate background, border-color { duration: 120ms; easing: ease-out; }
+
+                                        HorizontalLayout {
+                                            padding-left: 11px;
+                                            padding-right: 10px;
+                                            spacing: 8px;
+                                            alignment: space-between;
+
+                                            Text {
+                                                horizontal-stretch: 1;
+                                                min-width: 0px;
+                                                text: root.assistant-edit-model != ""
+                                                    ? root.assistant-edit-model
+                                                    : root.assistant-model-placeholder;
+                                                color: root.assistant-edit-model != "" ? #f4f4f6 : #71717a;
+                                                font-size: 12px;
+                                                font-weight: root.assistant-edit-model != "" ? 500 : 400;
+                                                vertical-alignment: center;
+                                                overflow: elide;
+                                            }
+
+                                            ChevronDownIcon {
+                                                width: 13px;
+                                                height: 13px;
+                                                y: (parent.height - self.height) / 2;
+                                                icon-color: model-select-ta.has-hover ? #f4f4f6 : #a1a1aa;
+                                            }
+                                        }
+
+                                        model-select-ta := TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => {
+                                                root.assistant-model-filter = "";
+                                                root.assistant-model-filter-changed("");
+                                                models-menu.show();
+                                            }
+                                        }
+
+                                        models-menu := PopupWindow {
+                                            x: 0px;
+                                            y: model-field-box.height + 4px;
+                                            width: model-field-box.width;
+                                            close-policy: PopupClosePolicy.close-on-click-outside;
+                                            forward-focus: model-search-ti;
+
+                                            Rectangle {
+                                                width: 100%;
+                                                border-radius: 10px;
+                                                background: #141418;
+                                                border-width: 1px;
+                                                border-color: #ffffff18;
+                                                drop-shadow-blur: 14px;
+                                                drop-shadow-offset-y: 4px;
+                                                drop-shadow-color: #00000099;
+
+                                                VerticalLayout {
+                                                    padding: 5px;
+                                                    spacing: 5px;
+
+                                                    // Fixed search input at top of dropdown
+                                                    Rectangle {
+                                                        height: 28px;
+                                                        border-radius: 6px;
+                                                        background: #0b0b0e;
+                                                        border-width: 1px;
+                                                        border-color: model-search-ti.has-focus ? #ffffff55 : #ffffff16;
+
+                                                        HorizontalLayout {
+                                                            padding-left: 8px;
+                                                            padding-right: 8px;
+
+                                                            Rectangle {
+                                                                horizontal-stretch: 1;
+                                                                min-width: 0px;
+                                                                clip: true;
+                                                                background: transparent;
+
+                                                                if root.assistant-model-filter == "": Text {
+                                                                    width: 100%;
+                                                                    height: 100%;
+                                                                    text: "Model ara...";
+                                                                    color: #71717a;
+                                                                    font-size: 11px;
+                                                                    vertical-alignment: center;
+                                                                    overflow: elide;
+                                                                }
+
+                                                                model-search-ti := TextInput {
+                                                                    width: 100%;
+                                                                    height: 100%;
+                                                                    text <=> root.assistant-model-filter;
+                                                                    color: #f4f4f6;
+                                                                    font-size: 11px;
+                                                                    vertical-alignment: center;
+                                                                    single-line: true;
+                                                                    edited => {
+                                                                        root.assistant-model-filter-changed(self.text);
+                                                                    }
+                                                                    accepted => {
+                                                                        if (self.text != "") {
+                                                                            root.assistant-edit-model = self.text;
+                                                                            root.assistant-model-filter = "";
+                                                                            root.assistant-model-filter-changed("");
+                                                                            models-menu.close();
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+
+                                                    Rectangle {
+                                                        height: 1px;
+                                                        background: #ffffff12;
+                                                    }
+
+                                                    if root.assistant-filtered-models.length == 0: VerticalLayout {
+                                                        spacing: 3px;
+
+                                                        Rectangle {
+                                                            height: 26px;
+                                                            background: transparent;
+
+                                                            Text {
+                                                                x: 8px;
+                                                                width: parent.width - 16px;
+                                                                height: 100%;
+                                                                text: root.assistant-discovered-models.length == 0 && root.assistant-model-filter == ""
+                                                                    ? "Model aramak veya özel ad girmek için yazın"
+                                                                    : "Eşleşen model bulunamadı";
+                                                                color: #71717a;
+                                                                font-size: 11px;
+                                                                vertical-alignment: center;
+                                                                overflow: elide;
+                                                            }
+                                                        }
+
+                                                        if root.assistant-model-filter != "": Rectangle {
+                                                            height: 28px;
+                                                            border-radius: 6px;
+                                                            background: custom-m-ta.has-hover ? #ffffff18 : #ffffff0c;
+
+                                                            HorizontalLayout {
+                                                                padding-left: 9px;
+                                                                padding-right: 9px;
+
+                                                                Text {
+                                                                    horizontal-stretch: 1;
+                                                                    min-width: 0px;
+                                                                    text: "\"" + root.assistant-model-filter + "\" kullan";
+                                                                    color: #f4f4f6;
+                                                                    font-size: 11.5px;
+                                                                    font-weight: 500;
+                                                                    vertical-alignment: center;
+                                                                    overflow: elide;
+                                                                }
+                                                            }
+
+                                                            custom-m-ta := TouchArea {
+                                                                mouse-cursor: pointer;
+                                                                clicked => {
+                                                                    root.assistant-edit-model = root.assistant-model-filter;
+                                                                    root.assistant-model-filter = "";
+                                                                    root.assistant-model-filter-changed("");
+                                                                    models-menu.close();
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+
+                                                    if root.assistant-filtered-models.length > 0: Flickable {
+                                                        height: Math.min(200px, models-list-col.preferred-height);
+                                                        content-width: self.width;
+                                                        content-height: models-list-col.preferred-height;
+                                                        interactive: true;
+
+                                                        models-list-col := VerticalLayout {
+                                                            width: parent.width;
+                                                            spacing: 2px;
+
+                                                            for m in root.assistant-filtered-models: Rectangle {
+                                                                property <bool> is-current: root.assistant-edit-model == m;
+                                                                height: 26px;
+                                                                border-radius: 6px;
+                                                                background: is-current
+                                                                    ? #ffffff1c
+                                                                    : (mopt-ta.has-hover ? #ffffff10 : transparent);
+
+                                                                HorizontalLayout {
+                                                                    padding-left: 9px;
+                                                                    padding-right: 9px;
+                                                                    alignment: space-between;
+
+                                                                    Text {
+                                                                        horizontal-stretch: 1;
+                                                                        min-width: 0px;
+                                                                        text: m;
+                                                                        color: is-current ? #ffffff : #d4d4d8;
+                                                                        font-size: 11.5px;
+                                                                        font-weight: is-current ? 600 : 400;
+                                                                        vertical-alignment: center;
+                                                                        overflow: elide;
+                                                                    }
+
+                                                                    if is-current: CheckIcon {
+                                                                        width: 11px;
+                                                                        height: 11px;
+                                                                        y: (parent.height - self.height) / 2;
+                                                                        icon-color: #ffffff;
+                                                                    }
+                                                                }
+
+                                                                mopt-ta := TouchArea {
+                                                                    mouse-cursor: pointer;
+                                                                    clicked => {
+                                                                        root.assistant-edit-model = m;
+                                                                        root.assistant-model-filter = "";
+                                                                        root.assistant-model-filter-changed("");
+                                                                        models-menu.close();
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    // 34x34 Senkron / Yenileme İkon Butonu
+                                    Rectangle {
+                                        horizontal-stretch: 0;
+                                        width: 34px;
+                                        height: 34px;
+                                        border-radius: 8px;
+                                        background: root.assistant-scanning
+                                            ? root.surface-bg
+                                            : (refresh-ta.pressed ? #ffffff22 : (refresh-ta.has-hover ? #ffffff14 : root.surface-bg));
+                                        border-width: 1px;
+                                        border-color: (!root.assistant-scanning && refresh-ta.has-hover)
+                                            ? #ffffff2e
+                                            : rgba(255, 255, 255, 0.07);
+                                        opacity: root.assistant-scanning ? 0.45 : 1.0;
+                                        animate background, border-color, opacity { duration: 120ms; easing: ease-out; }
+
+                                        RefreshIcon {
+                                            width: 15px;
+                                            height: 15px;
+                                            x: (parent.width - self.width) / 2;
+                                            y: (parent.height - self.height) / 2;
+                                            icon-color: (!root.assistant-scanning && refresh-ta.has-hover)
+                                                ? #ffffff
+                                                : #d4d4d8;
+                                        }
+
+                                        refresh-ta := TouchArea {
+                                            mouse-cursor: root.assistant-scanning ? default : pointer;
+                                            clicked => {
+                                                if (!root.assistant-scanning) {
+                                                    root.assistant-scan-models(
+                                                        root.assistant-edit-base-url,
+                                                        root.assistant-edit-api-key,
+                                                    );
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                if root.assistant-scan-message != "": Text {
+                                    text: root.assistant-scan-message;
+                                    color: root.assistant-discovered-models.length > 0 ? #86efac : #8e8e98;
+                                    font-size: 11px;
+                                    overflow: elide;
+                                }
+                            }
+
+                            VeilDivider { divider-color: root.surface-border; }
+
+                            // 6. Alt Eylem Satırı
+                            HorizontalLayout {
+                                spacing: 8px;
+                                alignment: start;
+
+                                VeilPillButton {
+                                    label: "Kaydet";
+                                    primary: true;
+                                    height: 32px;
+                                    font-sz: 12px;
+                                    pad-h: 16px;
+                                    clicked => {
+                                        root.assistant-save(
+                                            root.assistant-edit-base-url,
+                                            root.assistant-edit-model,
+                                            root.assistant-edit-api-key,
+                                        );
+                                        root.assistant-edit-api-key = "";
+                                    }
+                                }
+
+                                VeilPillButton {
+                                    label: root.assistant-test-status == 1 ? "Test Ediliyor..." : "Bağlantıyı Test Et";
+                                    primary: false;
+                                    height: 32px;
+                                    font-sz: 12px;
+                                    pad-h: 14px;
+                                    clicked => {
+                                        if (root.assistant-test-status != 1) {
+                                            root.assistant-test(
+                                                root.assistant-edit-base-url,
+                                                root.assistant-edit-model,
+                                                root.assistant-edit-api-key,
+                                            );
+                                        }
+                                    }
+                                }
+                            }
+
+                            if root.assistant-test-message != "": Rectangle {
+                                height: 30px;
+                                border-radius: 7px;
+                                background: root.assistant-test-status == 2 ? #22c55e20
+                                    : root.assistant-test-status == 3 ? #ef444422
+                                    : #ffffff10;
+                                border-width: 1px;
+                                border-color: root.assistant-test-status == 2 ? #22c55e44
+                                    : root.assistant-test-status == 3 ? #ef444444
+                                    : #ffffff1a;
+
+                                HorizontalLayout {
+                                    padding-left: 10px;
+                                    padding-right: 10px;
+
+                                    Text {
+                                        horizontal-stretch: 1;
+                                        min-width: 0px;
+                                        text: root.assistant-test-message;
+                                        color: root.assistant-test-status == 2 ? #86efac
+                                            : root.assistant-test-status == 3 ? #fca5a5
+                                            : #d4d4d8;
+                                        font-size: 11.5px;
+                                        font-weight: 500;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            DarkScrollTrack {
+                x: parent.width - 7px;
+                y: 0px;
+                height: parent.height;
+                content-height: assistant-flick.content-height;
+                viewport-height: assistant-flick.height;
+                content-y: assistant-flick.content-y;
             }
         }
     }

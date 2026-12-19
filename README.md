@@ -1,24 +1,19 @@
 <div align="center">
 
+<p><a href="README.md"><strong>English</strong></a> &middot; <a href="README.tr.md">Türkçe</a></p>
+
 <img src="apps/veil-ui/assets/veilx-logo.png" alt="VeilX Logo" width="96" />
 
 <h1>VeilX</h1>
 
-<p><em>Lightweight, zero-idle-CPU Dynamic Island desktop overlay for Windows built with Rust and Slint.</em></p>
+<p><em>A lightweight, zero-idle-CPU Dynamic Island &amp; Control Center overlay for Windows 10/11, built with Rust and Slint.</em></p>
 
 <p>
   <img src="https://img.shields.io/badge/Rust-Stable-111216?style=for-the-badge&logo=rust&logoColor=white" alt="Rust" />
-  <img src="https://img.shields.io/badge/Slint-Skia-111216?style=for-the-badge&logoColor=white" alt="Slint Skia" />
-  <img src="https://img.shields.io/badge/Direct3D_11-HLSL-111216?style=for-the-badge&logoColor=white" alt="Direct3D 11 HLSL" />
+  <img src="https://img.shields.io/badge/Slint-Skia-111216?style=for-the-badge&logoColor=white" alt="Slint" />
   <img src="https://img.shields.io/badge/Windows-10%20%2F%2011-111216?style=for-the-badge&logo=windows11&logoColor=white" alt="Windows 10/11" />
-</p>
-
-<p>
-  <a href="https://github.com/criyus/VeilX/releases/tag/v0.3.0">
-    <img src="https://img.shields.io/github/v/release/criyus/VeilX?style=for-the-badge&color=111216&labelColor=18181B&label=Release" alt="GitHub Release" />
-  </a>
-  <a href="https://github.com/criyus/VeilX/actions/workflows/ci.yml">
-    <img src="https://img.shields.io/github/actions/workflow/status/criyus/VeilX/ci.yml?branch=main&style=for-the-badge&color=111216&labelColor=18181B&label=CI" alt="CI Status" />
+  <a href="https://github.com/criyus/VeilX/releases/tag/v0.4.0">
+    <img src="https://img.shields.io/badge/Release-v0.4.0-111216?style=for-the-badge&labelColor=18181B" alt="Release v0.4.0" />
   </a>
   <a href="Cargo.toml">
     <img src="https://img.shields.io/badge/License-MIT-111216?style=for-the-badge&labelColor=18181B" alt="MIT License" />
@@ -26,89 +21,115 @@
 </p>
 
 <p>
-  <a href="#özellikler">Özellikler</a> &middot;
-  <a href="#kurulum">Kurulum</a> &middot;
-  <a href="#mimari">Mimari</a> &middot;
-  <a href="#kaynaktan-derleme">Kaynaktan Derleme</a>
+  <a href="#features">Features</a> &middot;
+  <a href="#installation">Installation</a> &middot;
+  <a href="#architecture">Architecture</a> &middot;
+  <a href="#build-from-source">Build from Source</a>
 </p>
+
+<table>
+  <tr>
+    <td align="center" width="33%">
+      <img src="docs/assets/hero-controls.png" alt="VeilX Windows 11 Control Center" /><br />
+      <sub><strong>Control Center</strong></sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="docs/assets/hero-assistant.png" alt="VeilX 31-Action AI Assistant" /><br />
+      <sub><strong>AI Assistant</strong></sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="docs/assets/hero-widgets.png" alt="VeilX 2x2 Modular Widgets" /><br />
+      <sub><strong>2&times;2 Modular Widgets</strong></sub>
+    </td>
+  </tr>
+</table>
 
 </div>
 
 ---
 
-## Özellikler
+## Features
 
-- **Ada & Çentik (`Notch`) Modları:** Üst kenara yaslı içbükey kulakçıklı `Çentik` veya ayarlanabilir üst boşluklu yüzen `Ada` formu; çoklu monitör ve per-monitor DPI v2 desteği.
-- **6 Yüzey Teması + GPU Liquid Glass:** `Siyah`, `Grafit`, `Rosé`, `Lavanta`, `Şeftali` ve `Sakura` katı yüzeylerinin yanında, **Direct3D 11 + DXGI Desktop Duplication + DirectComposition SwapChain + 3 geçişli HLSL Pixel Shader** ile çalışan gerçek optik kırılmalı **Liquid Glass** teması.
-  - Canlı **`Cam Saydamlığı`** (`%0–%100`) ayarı ve `Liquid` aktifken otomatik **Monokrom** vurgu kilidi.
-  - Hibrit GPU (Optimus / çoklu adaptör) desteği, `DEVICE_REMOVED` toparlanması ve bölgesel VRAM yakalama (`CopySubresourceRegion`).
-- **Sıfır Boşta CPU & Oyun Dostu `GameStrip`:** Global klavye/fare kancası (`WH_MOUSE_LL` / `WH_KEYBOARD_LL`) veya odak çalma yok; hareketsiz durumda GPU/CPU beklemede kalır. Borderless Windowed tam ekran oyunlarda canlı FPS (ETW), CPU, GPU, RAM, Ağ ve Saat gösteren ince `GameStrip` şeridine geçerken GPU Liquid yakalaması otomatik duraklatılır.
-- **Medya Kontrolü (SMTC):** Albüm kapağı, animasyonlu dalga ilerleme çubuğu, parça geçişi, Core Audio ses düzeyi ve global kısayol destekli mikrofon susturma.
-- **Kartlı Pano Geçmişi:** Metin, bağlantı, hex renk, disk önbellekli ekran görüntüsü (`CF_DIB`/`CF_DIBV5`) ve Windows Explorer dosya/klasör (`CF_HDROP`) desteği, filtreleme ve sabitleme.
-- **Dosya Rafı & Telefona Gönder:** OLE sürükle-bırak (`IDropTarget` / `DoDragDrop`) geçici dosya alanı ve aynı Wi-Fi ağı üzerinden tek kullanımlık oturum token'lı QR kod ile telefona dosya aktarımı.
-- **Zamanlayıcı, PC Deck, 3×2 Başlatıcı & 2×2 Modüler Widget'lar:** Saniye hassasiyetli zamanlayıcı + sentezlenmiş PCM alarm tonu, varsayılan kapalı yerel ağ PC Deck uzaktan kontrolü, tek tıkla ekran yakalama (`Ekran Görüntüsü`, `Kırp`, `Kayıt`), 6 uygulama kısayol yuvası ve slot bazlı özelleştirilebilir 2×2 **Widget'lar** (Saat/Dünya Saati, Hava, Görevler, Pil, Sayaç, Win32 CPU/RAM, Fotoğraf).
-- **1:1 Canlı Ayarlar Önizlemesi & Uygulama İçi Güncelleme:** Ayarlar penceresinde `Görünüm`, `GameStrip` ve `Widget'lar` sekmeleri için birebir canlı ada önizlemesi; sıfır arka plan yüklü, isteğe bağlı GitHub Releases güncelleme denetleyici ve SHA-256 doğrulamalı sessiz kurulum desteği.
+### 31-Action AI Assistant (Local & Cloud)
+- **Model-Agnostic Providers:** Connect local servers (**Ollama**, **LM Studio**, **llama.cpp**, or custom endpoints) or cloud APIs (**Groq**, **Gemini**, **OpenAI**, **Claude**, **Grok**, **OpenRouter**, or custom).
+- **Per-Provider Isolation:** API keys are stored separately per provider in Windows Credential Manager (never written to plaintext config files or logs), and each provider remembers its own model and endpoint.
+- **Searchable Model Picker:** Discover available models with one click and filter large model catalogs live.
+- **Rust-Side Hallucination Lock:** Every system action (volume, brightness, media, timers, widgets, shelf, clipboard, launcher, power mode, themes) is strictly verified in Rust so the assistant never claims an action succeeded when it failed. Disabled by default until enabled in Settings.
+
+### Windows 11 Control Center
+- **Smooth Vertical Sliders:** Drag **Brightness** and **Volume** capsules with zero stutter and live percentage readouts.
+- **Quick Hardware Cards:** Toggle **Wi-Fi**, **Bluetooth**, **Night Light**, and **Mute**, monitor live **Focus (Do Not Disturb)** status with one-click Windows notification settings access, and view live **Battery / AC** status.
+- **3-Way Power Mode:** Switch instantly between **Battery**, **Balanced**, and **Performance** modes.
+- **Live Two-Way Sync:** Reflects changes made in Windows automatically while the Controls tab is open, and pauses completely when closed (`0%` idle CPU/GPU).
+
+### Dynamic Island & Notch + 0% Idle CPU/GPU
+- **Island & Notch Shapes:** Choose a seamless top-edge **Notch** with concave ears or a floating **Island** with adjustable top margin, multi-monitor targeting, and per-monitor DPI scaling.
+- **6 Solid Themes + GPU Liquid Glass:** Switch between **Black**, **Graphite**, **Rosé**, **Lavender**, **Peach**, **Sakura**, or real-time optical refraction **Liquid Glass** with live glass transparency control (`0%–100%`).
+- **Lucide Icons (ISC) System:** Uniform, crisp, thin-stroke **Lucide Icons** across the entire dock and Settings UI with solid media transport controls.
+- **GameStrip for Games:** Automatically collapses into a slim live telemetry bar (FPS, CPU, GPU, RAM, Network, Clock) in Borderless Windowed games with zero focus stealing and automatic Liquid capture pause.
+- **SMTC Media Controls:** Album artwork, ambient horizontal glow, animated wave seek bar, track transport, volume, and global-hotkey microphone mute.
+- **Card-Based Clipboard History:** Filterable cards for text, links, hex colors, screenshots, and copied files/folders with pinning and instant copy.
+- **File Shelf & Send to Phone:** Temporary drag-and-drop file tray with one-click local Wi-Fi QR transfer directly to your phone.
+- **2×2 Modular Widgets, Launcher & Timer:** Independently customizable 4-slot widget grid (Clock & World Clock, Weather, To-Do, Battery, Timer, CPU/RAM, Photo), 6-slot app launcher with quick capture tools, countdown timer with synthesized chime, optional LAN PC Deck, and built-in GitHub Releases updater with SHA-256 verification.
 
 > [!NOTE]
-> **`Liquid` Modu ve Ekran Görüntüsü (`Win+Shift+S`):** `Liquid` yüzeyi aktifken DXGI Desktop Duplication'ın kendi kendini yakalayıp sonsuz döngüye girmesini önlemek için ada penceresinde `WDA_EXCLUDEFROMCAPTURE` uygulanır. Bu nedenle `Win+Shift+S` ekran alıntısında ada yalnızca `Liquid` modunda gizlenir; diğer 6 yüzey temasında normal şekilde yakalanır. Oyun içi `GameStrip` görünürlüğü için oyunların **Borderless Windowed (Çerçevesiz Pencere)** modunda çalışması gerekir.
+> **Liquid Theme & Screenshots (`Win+Shift+S`):** While **Liquid Glass** is active, VeilX excludes itself from desktop capture to prevent recursive feedback, so the island is hidden in `Win+Shift+S` snips only in Liquid mode (all 6 solid themes appear normally). For in-game **GameStrip**, run games in **Borderless Windowed** mode.
 
 ---
 
-## Kurulum
+## Installation
 
-1. [GitHub Releases](https://github.com/criyus/VeilX/releases/tag/v0.3.0) sayfasından **`VeilX-Setup-0.3.0.exe`** (ve isteğe bağlı **`SHA256SUMS.txt`**) dosyasını indirin.
-2. Kurulum yönetici izni (UAC) gerektirmez ve kullanıcı dizinine (`%LOCALAPPDATA%\Programs\VeilX`) kurulur.
-
-İndirilen kurulum dosyasının bütünlüğünü PowerShell ile doğrulamak için:
+1. Download **`VeilX-Setup-0.4.0.exe`** (and optionally **`SHA256SUMS.txt`**) from [GitHub Releases](https://github.com/criyus/VeilX/releases/tag/v0.4.0).
+2. Verify the installer integrity in PowerShell:
 
 ```powershell
-Get-FileHash .\VeilX-Setup-0.3.0.exe -Algorithm SHA256
+Get-FileHash .\VeilX-Setup-0.4.0.exe -Algorithm SHA256
+Get-Content .\SHA256SUMS.txt
 ```
 
-Çıktıdaki SHA-256 özeti `SHA256SUMS.txt` içeriğiyle birebir eşleşmelidir.
+3. Run **`VeilX-Setup-0.4.0.exe`** — installs cleanly to `%LOCALAPPDATA%\Programs\VeilX` with no administrator privileges (UAC) required.
 
 ---
 
-## Mimari
+## Architecture
 
-VeilX, tekil sonlu durum makinesi (`veil-core`) etrafında katı bağımlılık sınırlarıyla ayrılmış bir Rust Cargo workspace'idir:
+VeilX is structured as a 9-crate Rust Cargo workspace centered around a pure, OS-independent finite state machine (`veil-core`), verified by **220 unit tests**:
 
-| Crate | Sorumluluk | Güvenlik / Bağımlılık Sınırı |
-| :--- | :--- | :--- |
-| `crates/veil-core` | Merkezi FSM (`IslandState`), olay/komut kanalları, `config.toml`, pano/raf/zamanlayıcı saf mantığı | `#![forbid(unsafe_code)]`, sıfır `windows` / OS bağımlılığı |
-| `crates/veil-win32` | Odak çalmayan overlay HWND, `WM_NCHITTEST`, DPI, tam ekran/ETW FPS tespiti, GPU Liquid Glass (D3D11/DXGI/HLSL), tekil çalışma kilidi | Tüm `unsafe` bloklarında `// SAFETY:` zorunlu |
-| `apps/veil-ui` | Slint (`renderer-skia`) arayüz kabuğu, harici `SettingsWindow` / `PhoneShareWindow`, sistem tepsisi | El yazımı `unsafe` yok, ham Win32/COM çağrısı yok |
-| `crates/veil-smtc` | WinRT SMTC medya oturumu dinleyici ve kapak önbelleği | Yalnızca `veil-core`'a bağımlı |
-| `crates/veil-audio` | Windows Core Audio ana ses ve mikrofon durumu kontrolü | Yalnızca `veil-core`'a bağımlı |
-| `crates/veil-clipboard` | SQLite tabanlı pano geçmişi, `CF_DIB`/`CF_HDROP` okuma ve görsel önbelleği | Yalnızca `veil-core`'a bağımlı |
-| `crates/veil-shelf` | OLE `IDropTarget` / `DoDragDrop` dosya rafı ve yerel LAN QR dosya sunucusu | Yalnızca `veil-core`'a bağımlı |
-| `crates/veil-stats` | CPU, GPU (NVML), RAM, ağ telemetrisi ve Open-Meteo hava durumu | Yalnızca `veil-core`'a bağımlı, sıfır `unsafe` |
-| `crates/veil-deck` | İsteğe bağlı açılan Axum HTTP/WebSocket yerel ağ PC Deck sunucusu | Yalnızca `veil-core`'a bağımlı, sıfır `unsafe` |
+| Crate | Responsibility | Safety & Dependency Boundary | Tests |
+| :--- | :--- | :--- | :---: |
+| `crates/veil-core` | Central FSM (`IslandState`), event/command channels, `config.toml`, 31-action `assistant.rs` parser/schema, clipboard/shelf/timer/widget/updater pure logic | `#![forbid(unsafe_code)]`, zero `windows` / OS dependencies | 94 |
+| `crates/veil-win32` | Non-activating overlay window, hit-testing, DPI, fullscreen & ETW FPS, `controls.rs` (LCD brightness, Radio, Night Light, WNF Focus, Power Mode), Credential Manager, GPU Liquid Glass, single-instance lock | Every `unsafe` block documented with `// SAFETY:` | 51 |
+| `apps/veil-ui` | Slint (`renderer-skia`) desktop shell, 1:1 live preview `SettingsWindow`, `PhoneShareWindow`, Lucide Icons (ISC), system tray | `#![deny(unsafe_code)]`, zero raw Win32/COM calls | 21 |
+| `crates/veil-stats` | CPU, GPU (NVML), RAM, network telemetry, Open-Meteo weather, OpenAI-compatible `assistant.rs` client, GitHub Releases updater | Depends only on `veil-core`, zero `unsafe` | 19 |
+| `crates/veil-shelf` | OLE drag-and-drop file shelf and on-demand local Wi-Fi QR HTTP transfer server | Depends only on `veil-core` | 12 |
+| `crates/veil-clipboard` | SQLite clipboard history, image & file clipboard decoding, disk thumbnail cache | Depends only on `veil-core` | 10 |
+| `crates/veil-smtc` | Windows SMTC media session watcher, timeline tracking, and cover artwork cache | Depends only on `veil-core` | 6 |
+| `crates/veil-deck` | Opt-in local network Axum HTTP/WebSocket PC Deck server | Depends only on `veil-core`, zero `unsafe` | 5 |
+| `crates/veil-audio` | Core Audio master volume and microphone mute controller | Depends only on `veil-core` | 2 |
 
 ---
 
-## Kaynaktan Derleme
+## Build from Source
 
-### Gereksinimler
-
+### Prerequisites
 - **Windows 10 / 11 (x64)**
-- **Rust (`stable` toolchain)** + `clippy` bileşeni
-- *(İsteğe bağlı)* Kurulum paketi üretmek için **Inno Setup 6 (`ISCC.exe`)**
+- **Rust (`stable` toolchain)** with `clippy`
+- *(Optional)* **Inno Setup 6 (`ISCC.exe`)** to build the installer package
 
-### Derleme ve Doğrulama Komutları
+### Build & Verification Commands
 
 ```powershell
-# Derleme, Clippy ve birim testleri
+# Type-check, lint (warnings denied), and run all 220 unit tests
 cargo check --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 
-# veil-core OS bağımsızlığı doğrulaması
+# Verify veil-core stays 100% free of Windows/OS dependencies
 cargo tree -p veil-core
 
-# Optimize edilmiş tekil ikili (target\release\VeilX.exe)
+# Build optimized standalone release binary (target\release\VeilX.exe)
 cargo build --release -p veil-ui
 
-# İsteğe bağlı: Inno Setup kurulum paketi (Output\VeilX-Setup-0.3.0.exe)
-& "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" /DMyAppVersion=0.3.0 installer\VeilX.iss
+# Optional: build Windows installer (Output\VeilX-Setup-0.4.0.exe)
+& "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" /DMyAppVersion=0.4.0 installer\VeilX.iss
 ```

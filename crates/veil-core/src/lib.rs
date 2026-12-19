@@ -3,6 +3,7 @@
 //! OS-independent core domain types, event/command definitions, and central finite
 //! state machine (FSM) for the Dynamic Island for Windows workspace.
 
+pub mod assistant;
 pub mod audio;
 pub mod clipboard;
 pub mod config;
@@ -19,6 +20,18 @@ pub mod timer;
 pub mod updater;
 pub mod widgets;
 
+pub use assistant::{
+    find_world_clock_preset, fold_turkish_lower, format_user_message_with_context,
+    normalize_chat_completions_url, normalize_models_endpoint_urls, parse_assistant_response,
+    parse_surface_theme_name, AssistantAction, AssistantCaptureMode, AssistantCommand,
+    AssistantConfig, AssistantLiveContext, AssistantMediaCommand, AssistantProfile,
+    AssistantProviderKind, AssistantProviderPreset, AssistantProviderState, AssistantStatusMetric, AssistantTabTarget,
+    AssistantTimerCommand, AssistantWidgetSlot, AssistantWidgetTarget, PowerMode,
+    ASSISTANT_SYSTEM_PROMPT,
+    DEFAULT_ASSISTANT_TIMEOUT_SECS, MAX_ASSISTANT_ACTIONS_PER_TURN,
+    MAX_ASSISTANT_CONTEXT_LIST_ITEMS, MAX_ASSISTANT_FALLBACK_CHARS, MAX_ASSISTANT_TIMEOUT_SECS,
+    MAX_ASSISTANT_TIMER_MINUTES, MIN_ASSISTANT_TIMEOUT_SECS,
+};
 pub use audio::{clamp_scalar_volume, AudioState, MicState};
 pub use clipboard::{
     classify_item, extract_link_domain, format_relative_age, ClipboardCardKind, ClipboardItem,
@@ -51,8 +64,9 @@ pub use state::{ActiveTab, IslandState, LogicalSize, PillKind};
 pub use stats::HardwareStats;
 pub use timer::{build_timer_chime_wav, format_mm_ss, TimerPhase, TimerState, MAX_TIMER_SECS};
 pub use updater::{
-    is_allowed_release_download_url, is_allowed_release_page_url, is_newer_version,
-    is_valid_sha256_hex, parse_sha256_for_asset, ReleaseInfo, SemVer, UpdateCheckOutcome,
+    clean_inline_markdown, is_allowed_release_download_url, is_allowed_release_page_url,
+    is_newer_version, is_valid_sha256_hex, parse_release_notes, parse_sha256_for_asset,
+    ReleaseInfo, ReleaseNoteBlock, ReleaseNoteKind, SemVer, UpdateCheckOutcome,
     GITHUB_RELEASES_API_URL, GITHUB_RELEASES_PAGE_URL,
 };
 pub use widgets::{

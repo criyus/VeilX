@@ -387,6 +387,9 @@ impl ExternalOverlayController {
             0.0
         };
 
+        let canvas_w = rect.right.saturating_sub(rect.left).max(1);
+        let canvas_h = rect.bottom.saturating_sub(rect.top).max(1);
+
         Some(LiquidShellGeometry {
             x: rect.left.saturating_add(hit.left),
             y: rect.top.saturating_add(hit.top),
@@ -395,6 +398,10 @@ impl ExternalOverlayController {
             corner_radius,
             is_notch,
             ear_radius,
+            canvas_x: rect.left,
+            canvas_y: rect.top,
+            canvas_w,
+            canvas_h,
         })
     }
 

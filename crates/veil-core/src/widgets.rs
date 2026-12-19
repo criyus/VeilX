@@ -239,6 +239,25 @@ impl WidgetTimerRuntime {
         self.running = true;
     }
 
+    /// Pauses the timer if currently running (no-op if already paused/idle).
+    pub fn pause(&mut self, now: Instant) {
+        if self.running {
+            self.sync_elapsed(now);
+            self.running = false;
+            self.started_at = None;
+            self.base_remaining_secs = self.remaining_secs;
+        }
+    }
+
+    /// Resumes the timer if paused with remaining time (no-op if already running or finished/0).
+    pub fn resume(&mut self, now: Instant) {
+        if !self.running && !self.finished && self.remaining_secs > 0 {
+            self.base_remaining_secs = self.remaining_secs;
+            self.started_at = Some(now);
+            self.running = true;
+        }
+    }
+
     /// Stops the timer and restores `default_secs`.
     pub fn reset(&mut self) {
         self.running = false;
@@ -548,6 +567,13 @@ impl TodoList {
         self.items.len() < before
     }
 
+    /// Removes all completed (`done == true`) tasks and returns the number removed.
+    pub fn clear_done(&mut self) -> usize {
+        let before = self.items.len();
+        self.items.retain(|item| !item.done);
+        before.saturating_sub(self.items.len())
+    }
+
     /// Returns the number of incomplete (`!done`) tasks.
     pub fn remaining_count(&self) -> usize {
         self.items.iter().filter(|item| !item.done).count()
@@ -673,6 +699,12 @@ mod tests {
         assert!(list.remove(first_id));
         assert_eq!(list.items().len(), MAX_TODO_ITEMS - 1);
         assert!(!list.remove(999_999));
+
+        let next_id = list.items()[0].id;
+        assert!(list.toggle(next_id));
+        assert_eq!(list.clear_done(), 1);
+        assert_eq!(list.clear_done(), 0);
+        assert_eq!(list.items().len(), MAX_TODO_ITEMS - 2);
 
         let temp_dir = std::env::temp_dir().join(format!(
             "veil_core_todo_test_{}",

@@ -3,6 +3,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 use tracing::{debug, warn};
 
+use crate::assistant::AssistantConfig;
 use crate::error::CoreError;
 use crate::monitor::MonitorPreference;
 use crate::state::ActiveTab;
@@ -961,6 +962,9 @@ pub struct AppConfig {
     /// 4 independently configurable widget slots displayed in the 2x2 Widgets tab grid.
     #[serde(default = "default_widget_slot_configs", with = "widget_slots_serde")]
     pub widget_slots: [WidgetSlotConfig; WIDGET_SLOT_COUNT],
+    /// Model-agnostic (Local + Cloud OpenAI-compatible) Assistant profile configuration.
+    #[serde(default)]
+    pub assistant: AssistantConfig,
     // Legacy global widget fields retained strictly for seamless one-time config.toml migration.
     #[serde(default, skip_serializing, rename = "world_clock_label")]
     pub(crate) legacy_world_clock_label: Option<String>,
@@ -988,6 +992,7 @@ impl Default for AppConfig {
             game_strip_metrics: GameStripMetricsConfig::default(),
             launcher_slots: default_launcher_slots(),
             widget_slots: default_widget_slot_configs(),
+            assistant: AssistantConfig::default(),
             legacy_world_clock_label: None,
             legacy_world_clock_offset_minutes: None,
             legacy_timer_default_seconds: None,
@@ -1095,6 +1100,7 @@ impl AppConfig {
         for slot in &mut self.widget_slots {
             slot.sanitize();
         }
+        self.assistant.sanitize();
     }
 
     /// Loads configuration from `path`, creating a default TOML file if it does not exist.

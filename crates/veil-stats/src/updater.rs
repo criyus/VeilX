@@ -47,7 +47,7 @@ struct GitHubAssetDto {
 fn build_user_agent(current_version: &str) -> String {
     let trimmed = current_version.trim();
     if trimmed.is_empty() {
-        "VeilX/0.3.0".to_owned()
+        "VeilX/0.4.0".to_owned()
     } else {
         format!("VeilX/{trimmed}")
     }

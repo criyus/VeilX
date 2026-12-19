@@ -5,8 +5,11 @@
 //! `// SAFETY:` invariants. Global input hooks (`WH_MOUSE_LL`, `WH_KEYBOARD_LL`)
 //! are strictly prohibited.
 
+pub mod assistant_actions;
 pub mod autostart;
 pub mod clipboard;
+pub mod controls;
+pub mod credentials;
 pub mod dpi;
 pub mod error;
 pub mod external;
@@ -22,12 +25,32 @@ pub mod liquid_backdrop;
 pub mod monitor;
 pub mod notify;
 pub mod power;
+pub mod resolvers;
 pub mod single_instance;
 pub mod sys_stats;
 pub mod window_drag;
 
+pub use assistant_actions::{
+    adjust_system_master_volume_percent, send_media_transport_key, set_system_master_mute,
+    set_system_master_volume_percent, toggle_system_master_mute,
+};
 pub use autostart::{is_autostart_enabled, set_autostart};
 pub use clipboard::{read_clipboard_files, set_clipboard_dib_bgra, set_clipboard_files};
+pub use controls::{
+    apply_brightness_delta, clamp_brightness, open_focus_settings, parse_night_light_blob,
+    power_mode_classic_guid, power_mode_from_guid, power_mode_from_overlay_guid,
+    power_mode_overlay_guid, read_brightness, read_brightness_lcd, read_controls_snapshot,
+    read_fast_controls_snapshot, read_focus_mode_enabled, read_night_light_enabled,
+    read_power_mode, read_radio_states, set_bluetooth_enabled, set_brightness,
+    set_brightness_detailed, set_night_light_enabled, set_power_mode, set_wifi_enabled,
+    toggle_night_light_blob, wnf_quiet_hours_profile_to_focus, ControlsSnapshot,
+    FastControlsSnapshot,
+};
+pub use credentials::{
+    delete_assistant_api_key, delete_provider_api_key, has_assistant_api_key, has_provider_api_key,
+    load_assistant_api_key, load_provider_api_key, provider_credential_target,
+    store_assistant_api_key, store_provider_api_key,
+};
 pub use error::Win32Error;
 pub use external::{
     apply_external_overlay_state, apply_external_overlay_target_monitor, attach_overlay_to_hwnd,
@@ -57,6 +80,7 @@ pub use liquid_backdrop::{LiquidBackdropWindow, LiquidShellGeometry};
 pub use monitor::{enumerate_monitors, format_monitor_label, monitor_device_for_window};
 pub use notify::{play_timer_alarm_wav, stop_timer_alarm};
 pub use power::{read_system_power_status, SystemPowerInfo};
+pub use resolvers::{resolve_app_shortcut, resolve_user_path};
 pub use single_instance::SingleInstanceGuard;
 pub use sys_stats::{SystemStatsReader, SystemStatsSnapshot};
 pub use window_drag::{

@@ -26,33 +26,40 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use chrono::{Datelike, Local, Timelike, Utc};
 use generated_ui::{
     ClipboardItemData, IslandWindow, LauncherSlotData, MonitorOptionData, PhoneShareWindow,
-    SettingsWindow, ShelfItemData, TodoItemData, WeatherLocationData, WidgetSlotState,
+    ReleaseNoteLine, SettingsWindow, ShelfItemData, TodoItemData, WeatherLocationData,
+    WidgetSlotState,
 };
 use i_slint_backend_winit::{winit, WinitWindowAccessor};
 use veil_audio::{AudioError, AudioService};
 use veil_clipboard::{copy_text_to_clipboard, ClipboardError, ClipboardService};
 use veil_core::{
     build_timer_chime_wav, clamp_widget_timer_secs, classify_item, classify_shelf_item,
-    extract_link_domain, format_hex_rgb, format_mm_ss, format_relative_age,
-    format_world_clock_hhmm, format_world_clock_offset, hsv_to_rgb, is_allowed_release_page_url,
-    middle_truncate_filename, normalize_hex_color, parse_hex_rgb, resolve_target_monitor,
-    rgb_to_hsv, turkish_weekday_short, AccentMode, ActiveTab, AppConfig, ClipboardCardKind,
-    ClipboardItem, ClipboardKind, CornerStyle, HardwareStats, HotkeySpec, IdleDisplayMode,
-    IdleFontStyle, InputInjector, IslandCommand, IslandEvent, IslandState, LauncherApp,
-    LogicalSize, MediaPlaybackStatus, MediaTimeline, MonitorInfo, MonitorPreference, PillKind,
-    ReleaseInfo, ShelfFileKind, ShelfItem, StateMachine, SurfaceTheme, TimerPhase, TimerState,
-    TodoList, UpdateCheckOutcome, WeatherKind, WeatherLocationCandidate, WeatherSnapshot,
-    WidgetKind, WidgetSlotConfig, WidgetTimerRuntime, DEFAULT_ACCENT_ALPHA,
-    DEFAULT_CUSTOM_ACCENT_HEX, DEFAULT_LIQUID_TRANSPARENCY, GITHUB_RELEASES_PAGE_URL,
-    LAUNCHER_SLOT_COUNT, MAX_ACCENT_ALPHA, MAX_LIQUID_TRANSPARENCY, MAX_TIMER_SECS,
-    MAX_TOP_MARGIN_PX, MIN_ACCENT_ALPHA, WIDGET_SLOT_COUNT, WORLD_CLOCK_PRESETS,
+    extract_link_domain, find_world_clock_preset, fold_turkish_lower, format_hex_rgb,
+    format_mm_ss, format_relative_age, format_user_message_with_context, format_world_clock_hhmm,
+    format_world_clock_offset, hsv_to_rgb, is_allowed_release_page_url,
+    launcher_app_name_from_path, middle_truncate_filename, normalize_hex_color, parse_hex_rgb,
+    parse_release_notes, parse_surface_theme_name, resolve_target_monitor, rgb_to_hsv,
+    turkish_weekday_short, AccentMode, ActiveTab, AppConfig, AssistantAction,
+    AssistantCaptureMode, AssistantLiveContext, AssistantMediaCommand, AssistantProfile,
+    AssistantProviderKind, AssistantProviderPreset, AssistantStatusMetric, AssistantTabTarget,
+    AssistantTimerCommand, AssistantWidgetTarget, ClipboardCardKind, ClipboardItem, ClipboardKind,
+    CornerStyle, HardwareStats, HotkeySpec, IdleDisplayMode, IdleFontStyle, InputInjector,
+    IslandCommand, IslandEvent, IslandState, LauncherApp, LogicalSize, MediaPlaybackStatus,
+    MediaTimeline, MonitorInfo, MonitorPreference, PillKind, PowerMode, ReleaseInfo, ShelfFileKind,
+    ShelfItem, StateMachine, SurfaceTheme, TimerPhase, TimerState, TodoList, UpdateCheckOutcome,
+    WeatherKind,
+    WeatherLocationCandidate, WeatherSnapshot, WidgetKind, WidgetSlotConfig, WidgetTimerRuntime,
+    DEFAULT_ACCENT_ALPHA, DEFAULT_CUSTOM_ACCENT_HEX, DEFAULT_LIQUID_TRANSPARENCY,
+    GITHUB_RELEASES_PAGE_URL, LAUNCHER_SLOT_COUNT, MAX_ACCENT_ALPHA,
+    MAX_ASSISTANT_ACTIONS_PER_TURN, MAX_LIQUID_TRANSPARENCY, MAX_TIMER_SECS, MAX_TOP_MARGIN_PX,
+    MIN_ACCENT_ALPHA, WIDGET_SLOT_COUNT, WORLD_CLOCK_PRESETS,
 };
 use veil_deck::DeckController;
 use veil_shelf::{
@@ -62,17 +69,25 @@ use veil_shelf::{
 use veil_smtc::{SmtcError, SmtcService};
 use veil_stats::{
     check_latest_release, download_and_verify_installer, fetch_weather_once,
-    launch_silent_installer, search_locations, StatsError, StatsService, WeatherWatcher,
+    launch_silent_installer, list_provider_models, search_locations, send_assistant_prompt,
+    test_assistant_profile, AssistantRequestTarget, StatsError, StatsService, WeatherWatcher,
 };
 use veil_win32::{
-    apply_rounded_window_corners, attach_frameless_drag_subclass,
-    attach_overlay_to_hwnd_with_controller, capture_fullscreen_bgra, center_window_on_monitor,
-    compute_floating_popover_origin, compute_monitor_canvas_rect, configure_floating_popover,
-    dpi::enable_per_monitor_v2, enumerate_monitors, extract_file_icon_rgba, is_autostart_enabled,
-    launch_snipping_tool, launch_target_path, pick_application_dialog, pick_image_file_dialog,
-    play_timer_alarm_wav, read_system_power_status, refresh_dwm_transparent_frame, set_autostart,
-    set_clipboard_dib_bgra, set_clipboard_files, set_window_keyboard_focusable, stop_timer_alarm,
-    trigger_screen_recording, AttachedOverlayGuard, ExternalOverlayController,
+    adjust_system_master_volume_percent, apply_brightness_delta, apply_rounded_window_corners,
+    attach_frameless_drag_subclass, attach_overlay_to_hwnd_with_controller,
+    capture_fullscreen_bgra, center_window_on_monitor, compute_floating_popover_origin,
+    compute_monitor_canvas_rect, configure_floating_popover, delete_provider_api_key,
+    dpi::enable_per_monitor_v2, enumerate_monitors, extract_file_icon_rgba, has_provider_api_key,
+    is_autostart_enabled, launch_snipping_tool, launch_target_path, load_provider_api_key,
+    open_focus_settings, pick_application_dialog, pick_image_file_dialog, play_timer_alarm_wav,
+    read_brightness, read_controls_snapshot, read_fast_controls_snapshot, read_radio_states,
+    read_system_power_status, refresh_dwm_transparent_frame, resolve_app_shortcut,
+    resolve_user_path, send_media_transport_key, set_autostart, set_bluetooth_enabled,
+    set_brightness, set_brightness_detailed, set_clipboard_dib_bgra, set_clipboard_files,
+    set_night_light_enabled, set_power_mode, set_system_master_mute, set_system_master_volume_percent, set_wifi_enabled,
+    set_window_keyboard_focusable, stop_timer_alarm, store_provider_api_key,
+    toggle_system_master_mute, trigger_screen_recording, AttachedOverlayGuard, ControlsSnapshot,
+    ExternalOverlayController, FastControlsSnapshot,
     ExternalOverlayOptions, FpsWatcher, FullscreenWatcher, GpuResetWatcher, HotkeyWatcher,
     HoverPollerConfig, HoverWatcher, LiquidBackdropWindow, SingleInstanceGuard, SystemPowerInfo,
     SystemStatsReader, SystemStatsSnapshot, Win32Error, Win32InputInjector,
@@ -85,18 +100,20 @@ use tokio::sync::{mpsc, watch};
 use tracing::{error, info, warn};
 use tray_icon::menu::MenuEvent;
 
-use crate::clipboard_thumb::ClipboardThumbCache;
+use crate::clipboard_thumb::{decode_clipboard_thumbnail_rgba, ClipboardThumbCache};
 use crate::logging::{init_tracing, AppPaths};
 use crate::media_image::{
     accent_rgba_to_slint_color, decode_thumbnail_rgba, extract_accent_rgb, format_byte_size,
     format_elapsed_ms, format_remaining_ms, generate_ambient_backdrop,
     generate_sample_preview_media_art, render_qr_rgba, DEFAULT_ACCENT_RGB,
 };
-use crate::shelf_thumb::{load_widget_photo_image, ShelfThumbCache};
+use crate::shelf_thumb::{
+    decode_shelf_thumbnail_rgba, decode_widget_photo_rgba, load_widget_photo_image, ShelfThumbCache,
+};
 use crate::tray::{
-    GameStripMetricKind, SystemTray, TrayError, TrayUiMessage, ID_AUTOSTART, ID_OPEN_CONFIG,
-    ID_OPEN_SETTINGS, ID_QUIT, ID_TOGGLE_DECK, ID_TOGGLE_GAME_STRIP, ID_TOGGLE_MIC,
-    ID_TOGGLE_VISIBILITY,
+    GameStripMetricKind, NamedRgbaEntries, SystemTray, TrayError, TrayUiMessage, ID_AUTOSTART,
+    ID_OPEN_CONFIG, ID_OPEN_SETTINGS, ID_QUIT, ID_TOGGLE_DECK, ID_TOGGLE_GAME_STRIP,
+    ID_TOGGLE_MIC, ID_TOGGLE_VISIBILITY,
 };
 
 const EQ_TICK_INTERVAL: Duration = Duration::from_millis(125);
@@ -834,24 +851,17 @@ fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiErro
     creating_overlay_window.store(false, Ordering::Release);
     app.set_active_tab(tab_to_index(config.default_tab));
     apply_config_to_island(&app, &config, DEFAULT_ACCENT_RGB);
-    update_launcher_slots_model(&app, &config.launcher_slots);
+    // Zero disk/shell I/O before `app.show()`: launcher icons and widget photos warm up off-thread.
+    let _ = update_launcher_slots_model(&app, &config.launcher_slots);
     let initial_todos = TodoList::load_or_default(&paths.todos_path);
     apply_todo_list_to_island(&app, &initial_todos);
     apply_clock_snapshot_to_island(&app);
     let initial_widget_timers: [WidgetTimerRuntime; WIDGET_SLOT_COUNT] =
         std::array::from_fn(|i| WidgetTimerRuntime::new(config.widget_slots[i].timer_default_seconds));
     let initial_widget_photos: [Option<slint::Image>; WIDGET_SLOT_COUNT] =
-        std::array::from_fn(|i| {
-            let slot = &config.widget_slots[i];
-            if slot.kind == WidgetKind::Photo {
-                slot.photo_path
-                    .as_deref()
-                    .and_then(|p| load_widget_photo_image(Path::new(p)))
-            } else {
-                None
-            }
-        });
+        std::array::from_fn(|_| None);
     apply_widget_slots_to_island(&app, &config, &initial_widget_timers, &initial_widget_photos);
+    sync_assistant_to_island(&app, &config);
     app.show()?;
 
     let overlay_controller = ExternalOverlayController::new(ExternalOverlayOptions {
@@ -961,14 +971,42 @@ fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiErro
         let mut widget_timers = initial_widget_timers;
         let widget_timer_tick = Timer::default();
         let mut widget_timer_tick_running = false;
-        let mut sys_stats_reader = SystemStatsReader::new();
+        let sys_stats_reader = Arc::new(Mutex::new(SystemStatsReader::new()));
+        let widget_stats_inflight = Arc::new(AtomicBool::new(false));
         let mut last_sys_stats = SystemStatsSnapshot::default();
+        let mut last_power_info = SystemPowerInfo::default();
         let mut island_widgets_active = false;
         let mut settings_widgets_active = false;
         let widget_stats_timer = Timer::default();
         let mut widget_stats_timer_running = false;
         let mut cached_widget_photos = initial_widget_photos;
         let mut update_ui_state = UpdateUiState::default();
+        let initial_assistant_profile = config
+            .assistant
+            .active_profile()
+            .cloned()
+            .unwrap_or_else(AssistantProfile::default_neutral);
+        let mut assistant_draft_kind = initial_assistant_profile.provider_kind;
+        let mut assistant_draft_preset = initial_assistant_profile.provider_preset;
+        let mut active_assistant_request_id: u64 = 0;
+        let mut assistant_scan_id: u64 = 0;
+        let mut assistant_scanning = false;
+        let mut assistant_discovered_models: Vec<String> = Vec::new();
+        let mut assistant_scan_message = String::new();
+        let mut assistant_test_id: u64 = 0;
+        let mut assistant_test_status: i32 = 0;
+        let mut assistant_test_message = String::new();
+        let mut last_controls_snapshot = ControlsSnapshot::default();
+        let mut controls_tab_active = false;
+        let controls_sync_timer = Timer::default();
+        let controls_sync_inflight = Arc::new(AtomicBool::new(false));
+        let controls_error_timer = Timer::default();
+        let brightness_pending = Arc::new(AtomicI32::new(-1));
+        let brightness_worker_active = Arc::new(AtomicBool::new(false));
+        let volume_pending = Arc::new(AtomicI32::new(-1));
+        let volume_worker_active = Arc::new(AtomicBool::new(false));
+        let mut last_brightness_interact: Option<Instant> = None;
+        let mut last_volume_interact: Option<Instant> = None;
         let cached_sample_media: Rc<RefCell<Option<CachedSampleMedia>>> =
             Rc::new(RefCell::new(None));
         let mut last_lazy_weather_fetch: Option<Instant> = None;
@@ -997,6 +1035,57 @@ fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiErro
                         &gpu_reset_cb_loop,
                     );
                     info!("VeilX fixed-canvas overlay & system tray initialized");
+
+                    // One-shot cold-start warmup strictly off the UI thread so the first hover
+                    // after Windows boot never pays cold COM / Radio / LCD / icon / photo I/O cost.
+                    {
+                        let warm_tx = loop_msg_tx.clone();
+                        let warm_stats_reader = Arc::clone(&sys_stats_reader);
+                        let warm_launcher_paths: Vec<String> = config
+                            .launcher_slots
+                            .iter()
+                            .flatten()
+                            .map(|entry| entry.path.clone())
+                            .collect();
+                        let warm_photo_slots: Vec<(usize, String)> = config
+                            .widget_slots
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, slot)| slot.kind == WidgetKind::Photo)
+                            .filter_map(|(idx, slot)| {
+                                slot.photo_path.as_ref().map(|p| (idx, p.clone()))
+                            })
+                            .collect();
+                        rt_handle_for_loop.spawn_blocking(move || {
+                            let controls = read_controls_snapshot();
+                            let power = read_system_power_status();
+                            let sys_stats = match warm_stats_reader.lock() {
+                                Ok(mut guard) => guard.sample(),
+                                Err(poisoned) => poisoned.into_inner().sample(),
+                            };
+                            let launcher_icons = warm_launcher_paths
+                                .into_iter()
+                                .map(|path| {
+                                    let icon = extract_file_icon_rgba(Path::new(&path));
+                                    (path, icon)
+                                })
+                                .collect();
+                            let widget_photos = warm_photo_slots
+                                .into_iter()
+                                .filter_map(|(slot, path)| {
+                                    decode_widget_photo_rgba(Path::new(&path))
+                                        .map(|(w, h, rgba)| (slot, w, h, rgba))
+                                })
+                                .collect();
+                            let _ = warm_tx.send(TrayUiMessage::ColdStartWarmed {
+                                controls,
+                                power,
+                                sys_stats,
+                                launcher_icons,
+                                widget_photos,
+                            });
+                        });
+                    }
                 }
                 Err(err) => {
                     error!(error = %err, "failed to attach native Win32/OLE/tray guards");
@@ -1174,11 +1263,12 @@ fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiErro
                                 &config,
                                 &todo_list,
                                 weather_snap.as_ref(),
-                                read_system_power_status(),
+                                last_power_info,
                                 &widget_timers,
                                 last_sys_stats,
                                 &cached_widget_photos,
                             );
+                            spawn_power_refresh(&rt_handle_for_loop, &loop_msg_tx);
                             let mut sample_slot = cached_sample_media.borrow_mut();
                             apply_media_preview_to_settings(
                                 settings_win,
@@ -1186,6 +1276,33 @@ fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiErro
                                 &mut sample_slot,
                             );
                             apply_update_state_to_settings(settings_win, &update_ui_state);
+                            if let Some(active) = config.assistant.active_profile() {
+                                assistant_draft_kind = active.provider_kind;
+                                assistant_draft_preset = active.provider_preset;
+                            }
+                            sync_assistant_to_settings(
+                                settings_win,
+                                &config,
+                                assistant_draft_kind,
+                                assistant_draft_preset,
+                                assistant_scanning,
+                                &assistant_discovered_models,
+                                &assistant_scan_message,
+                                assistant_test_status,
+                                &assistant_test_message,
+                                Some((
+                                    config
+                                        .assistant
+                                        .active_profile()
+                                        .map(|p| p.base_url.as_str())
+                                        .unwrap_or(""),
+                                    config
+                                        .assistant
+                                        .active_profile()
+                                        .map(|p| p.model.as_str())
+                                        .unwrap_or(""),
+                                )),
+                            );
                             settings_widgets_active = settings_win.get_active_category() == 3;
                         } else {
                             settings_widgets_active = false;
@@ -1194,13 +1311,15 @@ fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiErro
                             &config,
                             island_widgets_active,
                             settings_widgets_active,
-                            &mut sys_stats_reader,
-                            &mut last_sys_stats,
+                            &sys_stats_reader,
+                            &widget_stats_inflight,
+                            &last_sys_stats,
                             &widget_stats_timer,
                             &mut widget_stats_timer_running,
                             &app_weak,
                             &settings_cell,
                             &loop_msg_tx,
+                            &rt_handle_for_loop,
                         );
                     }
                     TrayUiMessage::CloseSettings => {
@@ -1209,13 +1328,15 @@ fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiErro
                             &config,
                             island_widgets_active,
                             settings_widgets_active,
-                            &mut sys_stats_reader,
-                            &mut last_sys_stats,
+                            &sys_stats_reader,
+                            &widget_stats_inflight,
+                            &last_sys_stats,
                             &widget_stats_timer,
                             &mut widget_stats_timer_running,
                             &app_weak,
                             &settings_cell,
                             &loop_msg_tx,
+                            &rt_handle_for_loop,
                         );
                         if transparency_save_pending {
                             transparency_save_timer.stop();
@@ -1236,21 +1357,39 @@ fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiErro
                                 &config,
                                 island_widgets_active,
                                 settings_widgets_active,
-                                &mut sys_stats_reader,
-                                &mut last_sys_stats,
+                                &sys_stats_reader,
+                                &widget_stats_inflight,
+                                &last_sys_stats,
                                 &widget_stats_timer,
                                 &mut widget_stats_timer_running,
                                 &app_weak,
                                 &settings_cell,
                                 &loop_msg_tx,
+                                &rt_handle_for_loop,
                             );
                             let dropped = settings_cell.borrow_mut().take();
                             drop(dropped);
                         }
                     }
                     TrayUiMessage::ShelfItemsUpdated(items) => {
-                        if let Some(ui) = app_weak.upgrade() {
-                            update_shelf_model(&ui, &items);
+                        let missing_thumbs = if let Some(ui) = app_weak.upgrade() {
+                            update_shelf_model(&ui, &items)
+                        } else {
+                            Vec::new()
+                        };
+                        if !missing_thumbs.is_empty() {
+                            let tx = loop_msg_tx.clone();
+                            rt_handle_for_loop.spawn_blocking(move || {
+                                let decoded = missing_thumbs
+                                    .into_iter()
+                                    .map(|path| {
+                                        let key = path.to_string_lossy().into_owned();
+                                        let rgba = decode_shelf_thumbnail_rgba(&path);
+                                        (key, rgba)
+                                    })
+                                    .collect();
+                                let _ = tx.send(TrayUiMessage::ShelfThumbsDecoded(decoded));
+                            });
                         }
                         cached_shelf_items = items;
 
@@ -1276,6 +1415,17 @@ fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiErro
                                     &cached_shelf_items,
                                 );
                             }
+                        }
+                    }
+                    TrayUiMessage::ShelfThumbsDecoded(decoded) => {
+                        SHELF_THUMB_CACHE.with(|cache_cell| {
+                            let mut cache = cache_cell.borrow_mut();
+                            for (key, rgba) in decoded {
+                                cache.insert_rgba(key, rgba);
+                            }
+                        });
+                        if let Some(ui) = app_weak.upgrade() {
+                            let _ = update_shelf_model(&ui, &cached_shelf_items);
                         }
                     }
                     TrayUiMessage::TogglePhoneShare => {
@@ -1450,8 +1600,59 @@ fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiErro
                     }
                     TrayUiMessage::ClipboardItemsUpdated(items) => {
                         cached_clipboard_items = items;
+                        let (missing_images, missing_file_images) =
+                            if let Some(ui) = app_weak.upgrade() {
+                                update_clipboard_model(
+                                    &ui,
+                                    &cached_clipboard_items,
+                                    active_clipboard_filter,
+                                )
+                            } else {
+                                (Vec::new(), Vec::new())
+                            };
+                        if !missing_images.is_empty() || !missing_file_images.is_empty() {
+                            let tx = loop_msg_tx.clone();
+                            rt_handle_for_loop.spawn_blocking(move || {
+                                let images = missing_images
+                                    .into_iter()
+                                    .map(|path| {
+                                        let rgba = decode_clipboard_thumbnail_rgba(Path::new(&path));
+                                        (path, rgba)
+                                    })
+                                    .collect();
+                                let file_images = missing_file_images
+                                    .into_iter()
+                                    .map(|path| {
+                                        let key = path.to_string_lossy().into_owned();
+                                        let rgba = decode_shelf_thumbnail_rgba(&path);
+                                        (key, rgba)
+                                    })
+                                    .collect();
+                                let _ = tx.send(TrayUiMessage::ClipboardThumbsDecoded {
+                                    images,
+                                    file_images,
+                                });
+                            });
+                        }
+                    }
+                    TrayUiMessage::ClipboardThumbsDecoded {
+                        images,
+                        file_images,
+                    } => {
+                        CLIPBOARD_THUMB_CACHE.with(|cell| {
+                            let mut cache = cell.borrow_mut();
+                            for (path, rgba) in images {
+                                cache.insert_rgba(path, rgba);
+                            }
+                        });
+                        CLIPBOARD_FILE_THUMB_CACHE.with(|cell| {
+                            let mut cache = cell.borrow_mut();
+                            for (key, rgba) in file_images {
+                                cache.insert_rgba(key, rgba);
+                            }
+                        });
                         if let Some(ui) = app_weak.upgrade() {
-                            update_clipboard_model(
+                            let _ = update_clipboard_model(
                                 &ui,
                                 &cached_clipboard_items,
                                 active_clipboard_filter,
@@ -1462,7 +1663,7 @@ fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiErro
                         active_clipboard_filter = filter.clamp(0, 3);
                         if let Some(ui) = app_weak.upgrade() {
                             ui.set_clipboard_filter(active_clipboard_filter);
-                            update_clipboard_model(
+                            let _ = update_clipboard_model(
                                 &ui,
                                 &cached_clipboard_items,
                                 active_clipboard_filter,
@@ -1927,6 +2128,71 @@ fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiErro
                             .await;
                         });
                     }
+                    TrayUiMessage::ColdStartWarmed {
+                        controls,
+                        power,
+                        sys_stats,
+                        launcher_icons,
+                        widget_photos,
+                    } => {
+                        last_power_info = power;
+                        last_sys_stats = sys_stats;
+                        let now = Instant::now();
+                        let allow_brightness = last_brightness_interact
+                            .is_none_or(|t| now.duration_since(t) >= Duration::from_millis(400));
+                        let allow_volume = last_volume_interact
+                            .is_none_or(|t| now.duration_since(t) >= Duration::from_millis(400));
+                        let prev_br = last_controls_snapshot.brightness;
+                        let prev_vol = last_controls_snapshot.volume;
+                        let prev_muted = last_controls_snapshot.volume_muted;
+                        last_controls_snapshot = controls;
+                        if !allow_brightness {
+                            last_controls_snapshot.brightness = prev_br;
+                        }
+                        if !allow_volume {
+                            last_controls_snapshot.volume = prev_vol;
+                            last_controls_snapshot.volume_muted = prev_muted;
+                        }
+                        if !launcher_icons.is_empty() {
+                            insert_launcher_icons_rgba(launcher_icons);
+                        }
+                        for (slot, w, h, rgba) in widget_photos {
+                            if slot < WIDGET_SLOT_COUNT
+                                && config.widget_slots[slot].kind == WidgetKind::Photo
+                            {
+                                let buf = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(&rgba, w, h);
+                                cached_widget_photos[slot] = Some(slint::Image::from_rgba8(buf));
+                            }
+                        }
+                        if let Some(ui) = app_weak.upgrade() {
+                            apply_controls_snapshot_to_island(&ui, &last_controls_snapshot);
+                            if allow_volume {
+                                ui.set_audio_volume(
+                                    f32::from(last_controls_snapshot.volume) / 100.0,
+                                );
+                                ui.set_audio_muted(last_controls_snapshot.volume_muted);
+                            }
+                            apply_power_to_island(&ui, last_power_info);
+                            apply_sys_stats_to_island(&ui, last_sys_stats);
+                            let _ = update_launcher_slots_model(&ui, &config.launcher_slots);
+                            apply_widget_slots_to_island(
+                                &ui,
+                                &config,
+                                &widget_timers,
+                                &cached_widget_photos,
+                            );
+                        }
+                        if let Some(settings_win) = settings_cell.borrow().as_ref() {
+                            apply_power_to_settings(settings_win, last_power_info);
+                            apply_sys_stats_to_settings(settings_win, last_sys_stats);
+                            apply_widget_slots_to_settings(
+                                settings_win,
+                                &config,
+                                &widget_timers,
+                                &cached_widget_photos,
+                            );
+                        }
+                    }
                     TrayUiMessage::WidgetsTabVisibilityChanged(active) => {
                         let became_visible = active && !island_widgets_active;
                         island_widgets_active = active;
@@ -1939,8 +2205,10 @@ fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiErro
                                     &widget_timers,
                                     &cached_widget_photos,
                                 );
-                                apply_power_to_island(&ui, read_system_power_status());
+                                // Paint cached power state in 0ms; refresh Win32 power off-thread.
+                                apply_power_to_island(&ui, last_power_info);
                             }
+                            spawn_power_refresh(&rt_handle_for_loop, &loop_msg_tx);
                             maybe_trigger_lazy_weather(
                                 &config,
                                 &weather_rx_loop,
@@ -1953,13 +2221,15 @@ fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiErro
                             &config,
                             island_widgets_active,
                             settings_widgets_active,
-                            &mut sys_stats_reader,
-                            &mut last_sys_stats,
+                            &sys_stats_reader,
+                            &widget_stats_inflight,
+                            &last_sys_stats,
                             &widget_stats_timer,
                             &mut widget_stats_timer_running,
                             &app_weak,
                             &settings_cell,
                             &loop_msg_tx,
+                            &rt_handle_for_loop,
                         );
                     }
                     TrayUiMessage::SettingsCategoryChanged(category) => {
@@ -1996,7 +2266,7 @@ fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiErro
                                     &widget_timers,
                                     &cached_widget_photos,
                                 );
-                                apply_power_to_settings(settings_win, read_system_power_status());
+                                apply_power_to_settings(settings_win, last_power_info);
                                 let weather_snap = weather_rx_loop.borrow().clone();
                                 apply_weather_to_settings(
                                     settings_win,
@@ -2004,6 +2274,7 @@ fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiErro
                                     &config,
                                 );
                             }
+                            spawn_power_refresh(&rt_handle_for_loop, &loop_msg_tx);
                             maybe_trigger_lazy_weather(
                                 &config,
                                 &weather_rx_loop,
@@ -2011,33 +2282,51 @@ fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiErro
                                 &event_tx_for_widgets,
                                 &rt_handle_for_loop,
                             );
+                        } else if category == 5
+                            && should_auto_scan_assistant(&config, assistant_draft_preset)
+                            && assistant_discovered_models.is_empty()
+                            && !assistant_scanning
+                        {
+                            let scan_url = settings_cell
+                                .borrow()
+                                .as_ref()
+                                .map(|w| w.get_assistant_edit_base_url().to_string())
+                                .filter(|s| !s.trim().is_empty())
+                                .unwrap_or_else(|| {
+                                    assistant_draft_preset.default_base_url().to_owned()
+                                });
+                            let _ = loop_msg_tx.send(TrayUiMessage::AssistantScanModels {
+                                base_url: scan_url,
+                                api_key: String::new(),
+                            });
                         }
                         sync_widget_stats_gating(
                             &config,
                             island_widgets_active,
                             settings_widgets_active,
-                            &mut sys_stats_reader,
-                            &mut last_sys_stats,
+                            &sys_stats_reader,
+                            &widget_stats_inflight,
+                            &last_sys_stats,
                             &widget_stats_timer,
                             &mut widget_stats_timer_running,
                             &app_weak,
                             &settings_cell,
                             &loop_msg_tx,
+                            &rt_handle_for_loop,
                         );
                     }
                     TrayUiMessage::PowerStatusChanged => {
                         if island_widgets_active || settings_widgets_active {
-                            let power = read_system_power_status();
-                            if island_widgets_active {
-                                if let Some(ui) = app_weak.upgrade() {
-                                    apply_power_to_island(&ui, power);
-                                }
-                            }
-                            if settings_widgets_active {
-                                if let Some(settings_win) = settings_cell.borrow().as_ref() {
-                                    apply_power_to_settings(settings_win, power);
-                                }
-                            }
+                            spawn_power_refresh(&rt_handle_for_loop, &loop_msg_tx);
+                        }
+                    }
+                    TrayUiMessage::PowerInfoLoaded(power) => {
+                        last_power_info = power;
+                        if let Some(ui) = app_weak.upgrade() {
+                            apply_power_to_island(&ui, power);
+                        }
+                        if let Some(settings_win) = settings_cell.borrow().as_ref() {
+                            apply_power_to_settings(settings_win, power);
                         }
                     }
                     TrayUiMessage::WidgetTodoAdd(text) => {
@@ -2150,26 +2439,36 @@ fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiErro
                         if config.has_system_stats_widget()
                             && (island_widgets_active || settings_widgets_active)
                         {
-                            last_sys_stats = sys_stats_reader.sample();
-                            if let Some(ui) = app_weak.upgrade() {
-                                apply_sys_stats_to_island(&ui, last_sys_stats);
-                            }
-                            if let Some(settings_win) = settings_cell.borrow().as_ref() {
-                                apply_sys_stats_to_settings(settings_win, last_sys_stats);
-                            }
+                            spawn_widget_stats_sample(
+                                &sys_stats_reader,
+                                &widget_stats_inflight,
+                                &rt_handle_for_loop,
+                                &loop_msg_tx,
+                            );
                         } else {
                             sync_widget_stats_gating(
                                 &config,
                                 island_widgets_active,
                                 settings_widgets_active,
-                                &mut sys_stats_reader,
-                                &mut last_sys_stats,
+                                &sys_stats_reader,
+                                &widget_stats_inflight,
+                                &last_sys_stats,
                                 &widget_stats_timer,
                                 &mut widget_stats_timer_running,
                                 &app_weak,
                                 &settings_cell,
                                 &loop_msg_tx,
+                                &rt_handle_for_loop,
                             );
+                        }
+                    }
+                    TrayUiMessage::WidgetStatsLoaded(stats) => {
+                        last_sys_stats = stats;
+                        if let Some(ui) = app_weak.upgrade() {
+                            apply_sys_stats_to_island(&ui, last_sys_stats);
+                        }
+                        if let Some(settings_win) = settings_cell.borrow().as_ref() {
+                            apply_sys_stats_to_settings(settings_win, last_sys_stats);
                         }
                     }
                     TrayUiMessage::PickWidgetPhoto(slot) => {
@@ -2282,13 +2581,15 @@ fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiErro
                                     &config,
                                     island_widgets_active,
                                     settings_widgets_active,
-                                    &mut sys_stats_reader,
-                                    &mut last_sys_stats,
+                                    &sys_stats_reader,
+                                    &widget_stats_inflight,
+                                    &last_sys_stats,
                                     &widget_stats_timer,
                                     &mut widget_stats_timer_running,
                                     &app_weak,
                                     &settings_cell,
                                     &loop_msg_tx,
+                                    &rt_handle_for_loop,
                                 );
                             }
                         }
@@ -2492,16 +2793,2219 @@ fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiErro
                         if config.set_launcher_slot(slot, path_str) {
                             save_and_broadcast_config(&config, &tray_paths, &tray_cmd_tx);
                             if let Some(ui) = app_weak.upgrade() {
-                                update_launcher_slots_model(&ui, &config.launcher_slots);
+                                let missing =
+                                    update_launcher_slots_model(&ui, &config.launcher_slots);
+                                spawn_launcher_icon_loads(
+                                    missing,
+                                    &rt_handle_for_loop,
+                                    &loop_msg_tx,
+                                );
                             }
+                        }
+                    }
+                    TrayUiMessage::LauncherIconsLoaded(icons) => {
+                        insert_launcher_icons_rgba(icons);
+                        if let Some(ui) = app_weak.upgrade() {
+                            let _ = update_launcher_slots_model(&ui, &config.launcher_slots);
                         }
                     }
                     TrayUiMessage::LauncherSlotRemove(slot) => {
                         if config.clear_launcher_slot(slot) {
                             save_and_broadcast_config(&config, &tray_paths, &tray_cmd_tx);
                             if let Some(ui) = app_weak.upgrade() {
-                                update_launcher_slots_model(&ui, &config.launcher_slots);
+                                let _ = update_launcher_slots_model(&ui, &config.launcher_slots);
                             }
+                        }
+                    }
+                    TrayUiMessage::AssistantSubmit(raw_prompt) => {
+                        if !config.assistant.enabled {
+                            continue;
+                        }
+                        let prompt = raw_prompt.trim().to_owned();
+                        if prompt.is_empty() {
+                            continue;
+                        }
+                        let Some(primary_profile) = config.assistant.active_profile().cloned() else {
+                            continue;
+                        };
+                        if primary_profile.base_url.trim().is_empty()
+                            || primary_profile.model.trim().is_empty()
+                        {
+                            if let Some(ui) = app_weak.upgrade() {
+                                ui.set_assistant_loading(false);
+                                ui.set_assistant_error(true);
+                                ui.set_assistant_action_badge(SharedString::from("Eksik Ayar"));
+                                ui.set_assistant_reply(SharedString::from(
+                                    "Önce Ayarlar'dan bir sağlayıcı ve model seçin.",
+                                ));
+                            }
+                            continue;
+                        }
+                        let fallback_profile = config.assistant.fallback_profile().cloned();
+                        // Monotonic request ID invalidates any stale in-flight request so
+                        // out-of-order responses can never overwrite UI or trigger late actions.
+                        active_assistant_request_id = active_assistant_request_id.wrapping_add(1);
+                        let req_id = active_assistant_request_id;
+                        let ui_opt = app_weak.upgrade();
+                        let weather_snap = weather_rx_loop.borrow().clone();
+                        let mut live_ctx = build_live_assistant_context(
+                            ui_opt.as_ref(),
+                            &config,
+                            &widget_timers,
+                            weather_snap.as_ref(),
+                            &cached_shelf_items,
+                            &todo_list,
+                        );
+
+                        if let Some(ui) = ui_opt {
+                            ui.set_assistant_prompt(SharedString::from(""));
+                            ui.set_assistant_loading(true);
+                            ui.set_assistant_error(false);
+                            ui.set_assistant_action_badge(SharedString::from(""));
+                            ui.set_assistant_profile_name(SharedString::from(
+                                primary_profile.name.as_str(),
+                            ));
+                        }
+                        let tx = loop_msg_tx.clone();
+                        rt_handle_for_loop.spawn_blocking(move || {
+                            // One-shot accurate Win32 CPU/RAM/Battery + Controls sample strictly on
+                            // user submit (0% idle CPU) so `[Durum: ...]` carries real telemetry.
+                            let mut reader = SystemStatsReader::new();
+                            let _ = reader.sample();
+                            std::thread::sleep(Duration::from_millis(120));
+                            let stats = reader.sample();
+                            let power = read_system_power_status();
+                            let ctrl_snap = read_controls_snapshot();
+                            live_ctx.cpu_percent = Some(stats.cpu_percent);
+                            live_ctx.ram_percent = Some(stats.ram_percent);
+                            live_ctx.battery_summary = Some(if power.has_battery {
+                                if power.charging {
+                                    format!("Pil %{} (Şarj)", power.percent)
+                                } else {
+                                    format!("Pil %{}", power.percent)
+                                }
+                            } else {
+                                "AC Güç".to_owned()
+                            });
+                            live_ctx.brightness_percent = ctrl_snap.brightness;
+                            live_ctx.wifi_enabled = ctrl_snap.wifi_enabled;
+                            live_ctx.bluetooth_enabled = ctrl_snap.bluetooth_enabled;
+                            live_ctx.night_light_enabled = ctrl_snap.night_light_enabled;
+                            live_ctx.focus_enabled = ctrl_snap.focus_enabled;
+                            live_ctx.power_mode = Some(ctrl_snap.power_mode);
+
+                            let api_prompt = format_user_message_with_context(&prompt, &live_ctx);
+                            let primary_target = resolve_assistant_target(&primary_profile);
+                            let fallback_target = fallback_profile
+                                .as_ref()
+                                .map(resolve_assistant_target);
+                            let result = send_assistant_prompt(
+                                &primary_target,
+                                fallback_target.as_ref(),
+                                &api_prompt,
+                            );
+                            let _ = tx.send(TrayUiMessage::AssistantCompleted {
+                                request_id: req_id,
+                                result,
+                                system_snapshot: Some((stats, power)),
+                                controls_snapshot: Some(ctrl_snap),
+                            });
+                        });
+                    }
+                    TrayUiMessage::AssistantCompleted {
+                        request_id,
+                        result,
+                        system_snapshot,
+                        controls_snapshot,
+                    } => {
+                        if request_id != active_assistant_request_id {
+                            continue;
+                        }
+                        if let Some(snap) = controls_snapshot {
+                            last_controls_snapshot = snap;
+                            if let Some(ui) = app_weak.upgrade() {
+                                apply_controls_snapshot_to_island(&ui, &last_controls_snapshot);
+                            }
+                        }
+                        match result {
+                            Ok(success) => {
+                                let profile_display = if success.used_fallback {
+                                    format!("{} (Yedek)", success.used_profile_name)
+                                } else {
+                                    success.used_profile_name.clone()
+                                };
+                                let mut badges: Vec<String> = Vec::new();
+                                let mut errors: Vec<String> = Vec::new();
+                                let mut status_details: Vec<String> = Vec::new();
+
+                                for action in success
+                                    .command
+                                    .actions
+                                    .iter()
+                                    .take(MAX_ASSISTANT_ACTIONS_PER_TURN)
+                                {
+                                    let exec_res: Result<String, String> = match action {
+                                        AssistantAction::Chat => Ok(String::new()),
+                                        AssistantAction::VolumeSet { level } => {
+                                            match set_system_master_volume_percent(*level) {
+                                                Ok(applied) => {
+                                                    let _ = tray_cmd_tx.try_send(
+                                                        IslandCommand::SetMasterVolume(
+                                                            f32::from(applied) / 100.0,
+                                                        ),
+                                                    );
+                                                    Ok(format!("Ses %{applied}"))
+                                                }
+                                                Err(err) => {
+                                                    warn!(error = %err, "assistant volume_set failed");
+                                                    Err(format!("Ses ayarlanamadı: {err}"))
+                                                }
+                                            }
+                                        }
+                                        AssistantAction::VolumeAdjust { delta } => {
+                                            match adjust_system_master_volume_percent(*delta) {
+                                                Ok(applied) => {
+                                                    let _ = tray_cmd_tx.try_send(
+                                                        IslandCommand::SetMasterVolume(
+                                                            f32::from(applied) / 100.0,
+                                                        ),
+                                                    );
+                                                    Ok(format!("Ses %{applied}"))
+                                                }
+                                                Err(err) => {
+                                                    warn!(error = %err, "assistant volume_adjust failed");
+                                                    Err(format!("Ses değiştirilemedi: {err}"))
+                                                }
+                                            }
+                                        }
+                                        AssistantAction::VolumeMute { muted } => {
+                                            let res = match muted {
+                                                Some(target) => set_system_master_mute(*target),
+                                                None => toggle_system_master_mute(),
+                                            };
+                                            match res {
+                                                Ok(is_muted) => Ok(if is_muted {
+                                                    "Ses Kapalı".to_owned()
+                                                } else {
+                                                    "Ses Açık".to_owned()
+                                                }),
+                                                Err(err) => {
+                                                    warn!(error = %err, "assistant volume_mute failed");
+                                                    Err(format!(
+                                                        "Ses susturma değiştirilemedi: {err}"
+                                                    ))
+                                                }
+                                            }
+                                        }
+                                        AssistantAction::MicMute { muted } => {
+                                            if let Some(ui) = app_weak.upgrade() {
+                                                if !ui.get_mic_available() {
+                                                    Err("Aktif mikrofon bulunamadı.".to_owned())
+                                                } else {
+                                                    let current_muted = ui.get_mic_muted();
+                                                    let target_muted =
+                                                        muted.unwrap_or(!current_muted);
+                                                    if target_muted != current_muted {
+                                                        let _ = tray_cmd_tx.try_send(
+                                                            IslandCommand::ToggleMicMute,
+                                                        );
+                                                    }
+                                                    Ok(if target_muted {
+                                                        "Mikrofon Kapalı".to_owned()
+                                                    } else {
+                                                        "Mikrofon Açık".to_owned()
+                                                    })
+                                                }
+                                            } else {
+                                                Err("Mikrofon durumu okunamadı.".to_owned())
+                                            }
+                                        }
+                                        AssistantAction::MediaControl { command } => {
+                                            let (has_media, is_playing) = app_weak
+                                                .upgrade()
+                                                .map(|ui| {
+                                                    (ui.get_has_media(), ui.get_media_playing())
+                                                })
+                                                .unwrap_or((false, false));
+                                            match command {
+                                                AssistantMediaCommand::Play => {
+                                                    if has_media {
+                                                        if !is_playing {
+                                                            let _ = tray_cmd_tx.try_send(
+                                                                IslandCommand::MediaPlayPause,
+                                                            );
+                                                        }
+                                                        Ok("Medya · Oynat".to_owned())
+                                                    } else {
+                                                        send_media_transport_key(
+                                                            AssistantMediaCommand::Play,
+                                                        )
+                                                        .map(|()| "Medya · Oynat".to_owned())
+                                                        .map_err(|_| {
+                                                            "Medya oynatma komutu gönderilemedi."
+                                                                .to_owned()
+                                                        })
+                                                    }
+                                                }
+                                                AssistantMediaCommand::Pause => {
+                                                    if has_media {
+                                                        if is_playing {
+                                                            let _ = tray_cmd_tx.try_send(
+                                                                IslandCommand::MediaPlayPause,
+                                                            );
+                                                        }
+                                                        Ok("Medya · Duraklat".to_owned())
+                                                    } else {
+                                                        send_media_transport_key(
+                                                            AssistantMediaCommand::Pause,
+                                                        )
+                                                        .map(|()| "Medya · Duraklat".to_owned())
+                                                        .map_err(|_| {
+                                                            "Medya duraklatma komutu gönderilemedi."
+                                                                .to_owned()
+                                                        })
+                                                    }
+                                                }
+                                                AssistantMediaCommand::Next => {
+                                                    if has_media {
+                                                        let _ = tray_cmd_tx
+                                                            .try_send(IslandCommand::MediaNext);
+                                                        Ok("Medya · Sonraki".to_owned())
+                                                    } else {
+                                                        send_media_transport_key(
+                                                            AssistantMediaCommand::Next,
+                                                        )
+                                                        .map(|()| "Medya · Sonraki".to_owned())
+                                                        .map_err(|_| {
+                                                            "Sonraki parça komutu gönderilemedi."
+                                                                .to_owned()
+                                                        })
+                                                    }
+                                                }
+                                                AssistantMediaCommand::Previous => {
+                                                    if has_media {
+                                                        let _ = tray_cmd_tx
+                                                            .try_send(IslandCommand::MediaPrevious);
+                                                        Ok("Medya · Önceki".to_owned())
+                                                    } else {
+                                                        send_media_transport_key(
+                                                            AssistantMediaCommand::Previous,
+                                                        )
+                                                        .map(|()| "Medya · Önceki".to_owned())
+                                                        .map_err(|_| {
+                                                            "Önceki parça komutu gönderilemedi."
+                                                                .to_owned()
+                                                        })
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        AssistantAction::TimerStart { minutes, label } => {
+                                            let secs = minutes.saturating_mul(60);
+                                            let clamped_main = secs.clamp(1, MAX_TIMER_SECS);
+                                            let _ =
+                                                tray_cmd_tx.try_send(IslandCommand::TimerStart {
+                                                    duration_secs: clamped_main,
+                                                });
+                                            if let Some(ui) = app_weak.upgrade() {
+                                                let preview_state = TimerState {
+                                                    phase: TimerPhase::Running,
+                                                    total_secs: clamped_main,
+                                                    remaining_secs: clamped_main,
+                                                };
+                                                apply_timer_state_to_ui(
+                                                    &ui,
+                                                    &hwnd_for_loop,
+                                                    &preview_state,
+                                                );
+                                            }
+                                            let clamped_widget = clamp_widget_timer_secs(secs);
+                                            let mut started_widget_timer = false;
+                                            for (slot_idx, slot) in
+                                                config.widget_slots.iter().enumerate()
+                                            {
+                                                if slot.kind == WidgetKind::Timer {
+                                                    widget_timers[slot_idx]
+                                                        .set_default_secs(clamped_widget);
+                                                    widget_timers[slot_idx].reset();
+                                                    widget_timers[slot_idx]
+                                                        .toggle_start_pause(Instant::now());
+                                                    started_widget_timer = true;
+                                                }
+                                            }
+                                            if started_widget_timer {
+                                                sync_widget_timers_runtime(
+                                                    &config,
+                                                    &widget_timers,
+                                                    &cached_widget_photos,
+                                                    &widget_timer_tick,
+                                                    &mut widget_timer_tick_running,
+                                                    &app_weak,
+                                                    &settings_cell,
+                                                    &loop_msg_tx,
+                                                );
+                                            }
+                                            Ok(if label.is_empty() {
+                                                format!("Sayaç {minutes} dk")
+                                            } else {
+                                                format!("Sayaç {minutes} dk ({label})")
+                                            })
+                                        }
+                                        AssistantAction::TimerControl { command } => match command {
+                                            AssistantTimerCommand::Stop
+                                            | AssistantTimerCommand::Reset => {
+                                                for timer in &mut widget_timers {
+                                                    timer.reset();
+                                                }
+                                                stop_timer_alarm();
+                                                let _ = tray_cmd_tx
+                                                    .try_send(IslandCommand::TimerReset);
+                                                sync_widget_timers_runtime(
+                                                    &config,
+                                                    &widget_timers,
+                                                    &cached_widget_photos,
+                                                    &widget_timer_tick,
+                                                    &mut widget_timer_tick_running,
+                                                    &app_weak,
+                                                    &settings_cell,
+                                                    &loop_msg_tx,
+                                                );
+                                                if let Some(ui) = app_weak.upgrade() {
+                                                    apply_timer_state_to_ui(
+                                                        &ui,
+                                                        &hwnd_for_loop,
+                                                        &TimerState::default(),
+                                                    );
+                                                }
+                                                Ok(if *command == AssistantTimerCommand::Reset {
+                                                    "Sayaç Sıfırlandı".to_owned()
+                                                } else {
+                                                    "Sayaç Durduruldu".to_owned()
+                                                })
+                                            }
+                                            AssistantTimerCommand::Pause => {
+                                                let mut paused_any = false;
+                                                if let Some(ui) = app_weak.upgrade() {
+                                                    if ui.get_timer_running() {
+                                                        let _ = tray_cmd_tx.try_send(
+                                                            IslandCommand::TimerTogglePause,
+                                                        );
+                                                        paused_any = true;
+                                                    }
+                                                }
+                                                let now = Instant::now();
+                                                let mut widget_changed = false;
+                                                for timer in &mut widget_timers {
+                                                    if timer.is_running() {
+                                                        timer.pause(now);
+                                                        widget_changed = true;
+                                                        paused_any = true;
+                                                    }
+                                                }
+                                                if widget_changed {
+                                                    sync_widget_timers_runtime(
+                                                        &config,
+                                                        &widget_timers,
+                                                        &cached_widget_photos,
+                                                        &widget_timer_tick,
+                                                        &mut widget_timer_tick_running,
+                                                        &app_weak,
+                                                        &settings_cell,
+                                                        &loop_msg_tx,
+                                                    );
+                                                }
+                                                if paused_any {
+                                                    Ok("Sayaç Duraklatıldı".to_owned())
+                                                } else {
+                                                    Err(
+                                                        "Duraklatılacak aktif bir sayaç bulunamadı."
+                                                            .to_owned(),
+                                                    )
+                                                }
+                                            }
+                                            AssistantTimerCommand::Resume => {
+                                                let mut resumed_any = false;
+                                                if let Some(ui) = app_weak.upgrade() {
+                                                    if ui.get_timer_paused() {
+                                                        let _ = tray_cmd_tx.try_send(
+                                                            IslandCommand::TimerTogglePause,
+                                                        );
+                                                        resumed_any = true;
+                                                    }
+                                                }
+                                                let now = Instant::now();
+                                                let mut widget_changed = false;
+                                                for (slot_idx, slot) in
+                                                    config.widget_slots.iter().enumerate()
+                                                {
+                                                    if slot.kind == WidgetKind::Timer
+                                                        && !widget_timers[slot_idx].is_running()
+                                                        && !widget_timers[slot_idx].is_finished()
+                                                        && widget_timers[slot_idx].remaining_secs()
+                                                            > 0
+                                                    {
+                                                        widget_timers[slot_idx].resume(now);
+                                                        widget_changed = true;
+                                                        resumed_any = true;
+                                                    }
+                                                }
+                                                if widget_changed {
+                                                    sync_widget_timers_runtime(
+                                                        &config,
+                                                        &widget_timers,
+                                                        &cached_widget_photos,
+                                                        &widget_timer_tick,
+                                                        &mut widget_timer_tick_running,
+                                                        &app_weak,
+                                                        &settings_cell,
+                                                        &loop_msg_tx,
+                                                    );
+                                                }
+                                                if resumed_any {
+                                                    Ok("Sayaç Devam Ediyor".to_owned())
+                                                } else {
+                                                    Err("Devam ettirilecek duraklatılmış bir sayaç bulunamadı."
+                                                        .to_owned())
+                                                }
+                                            }
+                                        },
+                                        AssistantAction::Capture { mode } => match mode {
+                                            AssistantCaptureMode::Screenshot => {
+                                                let _ = loop_msg_tx
+                                                    .send(TrayUiMessage::LauncherScreenshot);
+                                                Ok("Ekran Görüntüsü".to_owned())
+                                            }
+                                            AssistantCaptureMode::Snip => {
+                                                let _ = loop_msg_tx.send(TrayUiMessage::LauncherSnip);
+                                                Ok("Ekran Kırp".to_owned())
+                                            }
+                                            AssistantCaptureMode::Record => {
+                                                let _ =
+                                                    loop_msg_tx.send(TrayUiMessage::LauncherRecord);
+                                                Ok("Ekran Kaydı".to_owned())
+                                            }
+                                        },
+                                        AssistantAction::LauncherAdd { query } => {
+                                            match resolve_app_shortcut(query) {
+                                                None => Err(format!(
+                                                    "'{query}' uygulaması bilgisayarda bulunamadı."
+                                                )),
+                                                Some(path) => {
+                                                    let path_str =
+                                                        path.to_string_lossy().into_owned();
+                                                    let app_name =
+                                                        launcher_app_name_from_path(&path_str);
+                                                    let already_pinned = config
+                                                        .launcher_slots
+                                                        .iter()
+                                                        .flatten()
+                                                        .any(|slot| {
+                                                            slot.path.eq_ignore_ascii_case(
+                                                                &path_str,
+                                                            ) || fold_turkish_lower(&slot.name)
+                                                                == fold_turkish_lower(&app_name)
+                                                        });
+                                                    if already_pinned {
+                                                        Ok(format!("Hızlı · {app_name} (Ekli)"))
+                                                    } else if let Some(empty_idx) = config
+                                                        .launcher_slots
+                                                        .iter()
+                                                        .position(Option::is_none)
+                                                    {
+                                                        if config.set_launcher_slot(
+                                                            empty_idx, path_str,
+                                                        ) {
+                                                            save_and_broadcast_config(
+                                                                &config,
+                                                                &tray_paths,
+                                                                &tray_cmd_tx,
+                                                            );
+                                                            if let Some(ui) = app_weak.upgrade() {
+                                                                let missing =
+                                                                    update_launcher_slots_model(
+                                                                        &ui,
+                                                                        &config.launcher_slots,
+                                                                    );
+                                                                spawn_launcher_icon_loads(
+                                                                    missing,
+                                                                    &rt_handle_for_loop,
+                                                                    &loop_msg_tx,
+                                                                );
+                                                            }
+                                                            Ok(format!("Hızlı · +{app_name}"))
+                                                        } else {
+                                                            Err(format!(
+                                                                "'{app_name}' yuvaya eklenemedi."
+                                                            ))
+                                                        }
+                                                    } else {
+                                                        Err("Tüm hızlı bağlantı yuvaları dolu (6/6). Önce bir uygulama kaldırın.".to_owned())
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        AssistantAction::LauncherRemove { query } => {
+                                            let needle = fold_turkish_lower(query);
+                                            let matched = config
+                                                .launcher_slots
+                                                .iter()
+                                                .enumerate()
+                                                .find_map(|(idx, slot)| {
+                                                    let app = slot.as_ref()?;
+                                                    let name_f = fold_turkish_lower(&app.name);
+                                                    let path_f = fold_turkish_lower(&app.path);
+                                                    if name_f == needle
+                                                        || name_f.contains(&needle)
+                                                        || path_f.contains(&needle)
+                                                    {
+                                                        Some((idx, app.name.clone()))
+                                                    } else {
+                                                        None
+                                                    }
+                                                });
+                                            match matched {
+                                                Some((idx, removed_name)) => {
+                                                    config.clear_launcher_slot(idx);
+                                                    save_and_broadcast_config(
+                                                        &config,
+                                                        &tray_paths,
+                                                        &tray_cmd_tx,
+                                                    );
+                                                    if let Some(ui) = app_weak.upgrade() {
+                                                        let _ = update_launcher_slots_model(
+                                                            &ui,
+                                                            &config.launcher_slots,
+                                                        );
+                                                    }
+                                                    Ok(format!("Hızlı · -{removed_name}"))
+                                                }
+                                                None => Err(format!(
+                                                    "Hızlı bağlantılarda '{query}' bulunamadı."
+                                                )),
+                                            }
+                                        }
+                                        AssistantAction::LauncherOpen { query } => {
+                                            let needle = fold_turkish_lower(query);
+                                            let pinned = config
+                                                .launcher_slots
+                                                .iter()
+                                                .flatten()
+                                                .find(|app| {
+                                                    let nf = fold_turkish_lower(&app.name);
+                                                    nf == needle || nf.contains(&needle)
+                                                })
+                                                .map(|app| {
+                                                    (app.name.clone(), PathBuf::from(&app.path))
+                                                });
+                                            let resolved = pinned.or_else(|| {
+                                                resolve_app_shortcut(query).map(|p| {
+                                                    let p_str = p.to_string_lossy().into_owned();
+                                                    (launcher_app_name_from_path(&p_str), p)
+                                                })
+                                            });
+                                            match resolved {
+                                                None => Err(format!(
+                                                    "'{query}' uygulaması bulunamadı."
+                                                )),
+                                                Some((label, target_path)) => {
+                                                    match launch_target_path(&target_path) {
+                                                        Ok(()) => Ok(format!("Açıldı · {label}")),
+                                                        Err(err) => {
+                                                            warn!(
+                                                                path = %target_path.display(),
+                                                                error = %err,
+                                                                "assistant launcher_open failed"
+                                                            );
+                                                            Err(format!(
+                                                                "'{label}' başlatılamadı: {err}"
+                                                            ))
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        AssistantAction::ShelfAdd { path } => {
+                                            match resolve_user_path(path) {
+                                                None => Err(format!(
+                                                    "'{path}' yolu veya dosyası bulunamadı."
+                                                )),
+                                                Some(resolved) => {
+                                                    let file_name = resolved
+                                                        .file_name()
+                                                        .map(|n| n.to_string_lossy().into_owned())
+                                                        .unwrap_or_else(|| {
+                                                            resolved.to_string_lossy().into_owned()
+                                                        });
+                                                    if cached_shelf_items
+                                                        .iter()
+                                                        .any(|item| item.path == resolved)
+                                                    {
+                                                        Ok(format!("Raf · {file_name} (Ekli)"))
+                                                    } else {
+                                                        let meta = std::fs::metadata(&resolved);
+                                                        let is_dir = meta
+                                                            .as_ref()
+                                                            .map(|m| m.is_dir())
+                                                            .unwrap_or_else(|_| resolved.is_dir());
+                                                        let size_bytes = if is_dir {
+                                                            0
+                                                        } else {
+                                                            meta.map(|m| m.len()).unwrap_or(0)
+                                                        };
+                                                        let next_id = cached_shelf_items
+                                                            .iter()
+                                                            .map(|i| i.id)
+                                                            .max()
+                                                            .unwrap_or(0)
+                                                            .saturating_add(1);
+                                                        let item = ShelfItem {
+                                                            id: next_id,
+                                                            path: resolved,
+                                                            file_name: file_name.clone(),
+                                                            size_bytes,
+                                                            is_dir,
+                                                        };
+                                                        match event_tx_for_widgets.try_send(
+                                                            IslandEvent::ShelfFilesDropped(vec![
+                                                                item,
+                                                            ]),
+                                                        ) {
+                                                            Ok(()) => Ok(format!(
+                                                                "Raf · +{file_name}"
+                                                            )),
+                                                            Err(_) => Err(
+                                                                "Dosya rafa gönderilemedi."
+                                                                    .to_owned(),
+                                                            ),
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        AssistantAction::ShelfRemove { query } => {
+                                            let needle = fold_turkish_lower(query);
+                                            let matched = cached_shelf_items
+                                                .iter()
+                                                .find(|item| {
+                                                    let nf = fold_turkish_lower(&item.file_name);
+                                                    nf == needle || nf.contains(&needle)
+                                                })
+                                                .map(|item| (item.id, item.file_name.clone()));
+                                            match matched {
+                                                Some((id, name)) => {
+                                                    let _ = tray_cmd_tx.try_send(
+                                                        IslandCommand::ShelfRemoveItem(id),
+                                                    );
+                                                    Ok(format!("Raf · -{name}"))
+                                                }
+                                                None => Err(format!(
+                                                    "Rafta '{query}' ile eşleşen dosya bulunamadı."
+                                                )),
+                                            }
+                                        }
+                                        AssistantAction::ShelfClear => {
+                                            if cached_shelf_items.is_empty() {
+                                                Ok("Raf Boş".to_owned())
+                                            } else {
+                                                let _ = tray_cmd_tx
+                                                    .try_send(IslandCommand::ShelfClear);
+                                                Ok("Raf Temizlendi".to_owned())
+                                            }
+                                        }
+                                        AssistantAction::ClipboardClear => {
+                                            let _ = tray_cmd_tx.try_send(
+                                                IslandCommand::ClipboardClearUnpinned,
+                                            );
+                                            Ok("Pano Temizlendi".to_owned())
+                                        }
+                                        AssistantAction::TodoAdd { text } => {
+                                            if todo_list.add(text).is_some() {
+                                                if let Err(err) =
+                                                    todo_list.save(&tray_paths.todos_path)
+                                                {
+                                                    warn!(
+                                                        error = %err,
+                                                        "assistant failed to persist todos.toml"
+                                                    );
+                                                }
+                                                if let Some(ui) = app_weak.upgrade() {
+                                                    apply_todo_list_to_island(&ui, &todo_list);
+                                                }
+                                                if let Some(win) = settings_cell.borrow().as_ref() {
+                                                    apply_todo_list_to_settings(win, &todo_list);
+                                                }
+                                                Ok("Görev Eklendi".to_owned())
+                                            } else {
+                                                Err("Görev eklenemedi (liste dolu veya metin geçersiz).".to_owned())
+                                            }
+                                        }
+                                        AssistantAction::TodoToggle { query } => {
+                                            let needle = fold_turkish_lower(query);
+                                            let matched = todo_list
+                                                .items()
+                                                .iter()
+                                                .find(|item| {
+                                                    let tf = fold_turkish_lower(&item.text);
+                                                    tf == needle || tf.contains(&needle)
+                                                })
+                                                .map(|item| {
+                                                    (item.id, item.text.clone(), item.done)
+                                                });
+                                            match matched {
+                                                Some((id, text, was_done)) => {
+                                                    todo_list.toggle(id);
+                                                    if let Err(err) =
+                                                        todo_list.save(&tray_paths.todos_path)
+                                                    {
+                                                        warn!(
+                                                            error = %err,
+                                                            "assistant failed to persist todos.toml"
+                                                        );
+                                                    }
+                                                    if let Some(ui) = app_weak.upgrade() {
+                                                        apply_todo_list_to_island(&ui, &todo_list);
+                                                    }
+                                                    if let Some(win) =
+                                                        settings_cell.borrow().as_ref()
+                                                    {
+                                                        apply_todo_list_to_settings(
+                                                            win, &todo_list,
+                                                        );
+                                                    }
+                                                    let verb = if was_done {
+                                                        "Geri Alındı"
+                                                    } else {
+                                                        "Tamamlandı"
+                                                    };
+                                                    Ok(format!("{verb} · {text}"))
+                                                }
+                                                None => Err(format!(
+                                                    "'{query}' ile eşleşen görev bulunamadı."
+                                                )),
+                                            }
+                                        }
+                                        AssistantAction::TodoRemove { query } => {
+                                            let needle = fold_turkish_lower(query);
+                                            let matched = todo_list
+                                                .items()
+                                                .iter()
+                                                .find(|item| {
+                                                    let tf = fold_turkish_lower(&item.text);
+                                                    tf == needle || tf.contains(&needle)
+                                                })
+                                                .map(|item| (item.id, item.text.clone()));
+                                            match matched {
+                                                Some((id, text)) => {
+                                                    todo_list.remove(id);
+                                                    if let Err(err) =
+                                                        todo_list.save(&tray_paths.todos_path)
+                                                    {
+                                                        warn!(
+                                                            error = %err,
+                                                            "assistant failed to persist todos.toml"
+                                                        );
+                                                    }
+                                                    if let Some(ui) = app_weak.upgrade() {
+                                                        apply_todo_list_to_island(&ui, &todo_list);
+                                                    }
+                                                    if let Some(win) =
+                                                        settings_cell.borrow().as_ref()
+                                                    {
+                                                        apply_todo_list_to_settings(
+                                                            win, &todo_list,
+                                                        );
+                                                    }
+                                                    Ok(format!("Silindi · {text}"))
+                                                }
+                                                None => Err(format!(
+                                                    "'{query}' ile eşleşen görev bulunamadı."
+                                                )),
+                                            }
+                                        }
+                                        AssistantAction::TodoClearDone => {
+                                            let removed = todo_list.clear_done();
+                                            if removed > 0 {
+                                                if let Err(err) =
+                                                    todo_list.save(&tray_paths.todos_path)
+                                                {
+                                                    warn!(
+                                                        error = %err,
+                                                        "assistant failed to persist todos.toml"
+                                                    );
+                                                }
+                                                if let Some(ui) = app_weak.upgrade() {
+                                                    apply_todo_list_to_island(&ui, &todo_list);
+                                                }
+                                                if let Some(win) = settings_cell.borrow().as_ref() {
+                                                    apply_todo_list_to_settings(win, &todo_list);
+                                                }
+                                                Ok(format!("{removed} Görev Temizlendi"))
+                                            } else {
+                                                Err("Temizlenecek tamamlanmış görev yok."
+                                                    .to_owned())
+                                            }
+                                        }
+                                        AssistantAction::WidgetSet { slot, widget, city } => {
+                                            let slot_idx = slot.index().unwrap_or_else(|| {
+                                                config
+                                                    .widget_slots
+                                                    .iter()
+                                                    .position(|s| s.kind == WidgetKind::Empty)
+                                                    .unwrap_or(WIDGET_SLOT_COUNT - 1)
+                                            });
+                                            let mut city_err: Option<String> = None;
+                                            let mut applied_city: Option<(String, i32)> = None;
+                                            if *widget == WidgetKind::ClockWorld {
+                                                if let Some(city_name) = city.as_deref() {
+                                                    if let Some(preset) =
+                                                        find_world_clock_preset(city_name)
+                                                    {
+                                                        applied_city = Some((
+                                                            preset.label.to_owned(),
+                                                            preset.offset_minutes,
+                                                        ));
+                                                    } else {
+                                                        city_err = Some(format!(
+                                                            "Desteklenmeyen dünya saati şehri: '{city_name}'."
+                                                        ));
+                                                    }
+                                                }
+                                            }
+                                            if let Some(err_text) = city_err {
+                                                Err(err_text)
+                                            } else {
+                                                config.widget_slots[slot_idx].kind = *widget;
+                                                if let Some((label, offset)) = applied_city {
+                                                    config.widget_slots[slot_idx]
+                                                        .world_clock_label = label;
+                                                    config.widget_slots[slot_idx]
+                                                        .world_clock_offset_minutes = offset;
+                                                }
+                                                if *widget != WidgetKind::Photo {
+                                                    cached_widget_photos[slot_idx] = None;
+                                                } else if cached_widget_photos[slot_idx].is_none() {
+                                                    cached_widget_photos[slot_idx] = config
+                                                        .widget_slots[slot_idx]
+                                                        .photo_path
+                                                        .as_deref()
+                                                        .and_then(|p| {
+                                                            load_widget_photo_image(Path::new(p))
+                                                        });
+                                                }
+                                                config.sanitize();
+                                                save_and_broadcast_config(
+                                                    &config,
+                                                    &tray_paths,
+                                                    &tray_cmd_tx,
+                                                );
+                                                sync_widget_slots_to_all(
+                                                    &app_weak,
+                                                    &settings_cell,
+                                                    &config,
+                                                    &widget_timers,
+                                                    &cached_widget_photos,
+                                                );
+                                                if *widget == WidgetKind::Weather {
+                                                    maybe_trigger_lazy_weather(
+                                                        &config,
+                                                        &weather_rx_loop,
+                                                        &mut last_lazy_weather_fetch,
+                                                        &event_tx_for_widgets,
+                                                        &rt_handle_for_loop,
+                                                    );
+                                                }
+                                                sync_widget_stats_gating(
+                                                    &config,
+                                                    island_widgets_active,
+                                                    settings_widgets_active,
+                                                    &sys_stats_reader,
+                                                    &widget_stats_inflight,
+                                                    &last_sys_stats,
+                                                    &widget_stats_timer,
+                                                    &mut widget_stats_timer_running,
+                                                    &app_weak,
+                                                    &settings_cell,
+                                                    &loop_msg_tx,
+                                                    &rt_handle_for_loop,
+                                                );
+                                                Ok(format!("Widget · {}", widget.label_tr()))
+                                            }
+                                        }
+                                        AssistantAction::WidgetToggle { widget, visible } => {
+                                            match widget {
+                                                AssistantWidgetTarget::Media => {
+                                                    if *visible {
+                                                        let _ = tray_cmd_tx.try_send(
+                                                            IslandCommand::SelectTab(
+                                                                ActiveTab::Media,
+                                                            ),
+                                                        );
+                                                        Ok("Medya · Açık".to_owned())
+                                                    } else {
+                                                        let _ = tray_cmd_tx
+                                                            .try_send(IslandCommand::Collapse);
+                                                        Ok("Medya · Gizli".to_owned())
+                                                    }
+                                                }
+                                                _ => {
+                                                    let (target_kind, label_tr) = match widget {
+                                                        AssistantWidgetTarget::Clock => {
+                                                            (WidgetKind::ClockWorld, "Saat")
+                                                        }
+                                                        AssistantWidgetTarget::SystemMonitor => {
+                                                            (WidgetKind::SystemStats, "Sistem")
+                                                        }
+                                                        AssistantWidgetTarget::Pomodoro => {
+                                                            (WidgetKind::Timer, "Sayaç")
+                                                        }
+                                                        AssistantWidgetTarget::Weather => {
+                                                            (WidgetKind::Weather, "Hava")
+                                                        }
+                                                        AssistantWidgetTarget::Todo => {
+                                                            (WidgetKind::Todo, "Görevler")
+                                                        }
+                                                        AssistantWidgetTarget::Battery => {
+                                                            (WidgetKind::Battery, "Pil")
+                                                        }
+                                                        AssistantWidgetTarget::Photo => {
+                                                            (WidgetKind::Photo, "Fotoğraf")
+                                                        }
+                                                        AssistantWidgetTarget::Media => {
+                                                            (WidgetKind::Empty, "Medya")
+                                                        }
+                                                    };
+                                                    let mut changed = false;
+                                                    if *visible {
+                                                        let already_present = config
+                                                            .widget_slots
+                                                            .iter()
+                                                            .any(|s| s.kind == target_kind);
+                                                        if !already_present {
+                                                            let slot_idx = config
+                                                                .widget_slots
+                                                                .iter()
+                                                                .position(|s| {
+                                                                    s.kind == WidgetKind::Empty
+                                                                })
+                                                                .unwrap_or(WIDGET_SLOT_COUNT - 1);
+                                                            config.widget_slots[slot_idx].kind =
+                                                                target_kind;
+                                                            if target_kind != WidgetKind::Photo {
+                                                                cached_widget_photos[slot_idx] =
+                                                                    None;
+                                                            }
+                                                            changed = true;
+                                                        }
+                                                    } else {
+                                                        for (idx, slot) in config
+                                                            .widget_slots
+                                                            .iter_mut()
+                                                            .enumerate()
+                                                        {
+                                                            if slot.kind == target_kind {
+                                                                slot.kind = WidgetKind::Empty;
+                                                                cached_widget_photos[idx] = None;
+                                                                changed = true;
+                                                            }
+                                                        }
+                                                        if *widget
+                                                            == AssistantWidgetTarget::Pomodoro
+                                                        {
+                                                            for timer in &mut widget_timers {
+                                                                timer.reset();
+                                                            }
+                                                            stop_timer_alarm();
+                                                            let _ = tray_cmd_tx.try_send(
+                                                                IslandCommand::TimerReset,
+                                                            );
+                                                            sync_widget_timers_runtime(
+                                                                &config,
+                                                                &widget_timers,
+                                                                &cached_widget_photos,
+                                                                &widget_timer_tick,
+                                                                &mut widget_timer_tick_running,
+                                                                &app_weak,
+                                                                &settings_cell,
+                                                                &loop_msg_tx,
+                                                            );
+                                                            if let Some(ui) = app_weak.upgrade() {
+                                                                apply_timer_state_to_ui(
+                                                                    &ui,
+                                                                    &hwnd_for_loop,
+                                                                    &TimerState::default(),
+                                                                );
+                                                            }
+                                                        }
+                                                    }
+                                                    if changed {
+                                                        save_and_broadcast_config(
+                                                            &config,
+                                                            &tray_paths,
+                                                            &tray_cmd_tx,
+                                                        );
+                                                        sync_widget_slots_to_all(
+                                                            &app_weak,
+                                                            &settings_cell,
+                                                            &config,
+                                                            &widget_timers,
+                                                            &cached_widget_photos,
+                                                        );
+                                                        if *visible
+                                                            && target_kind == WidgetKind::Weather
+                                                        {
+                                                            maybe_trigger_lazy_weather(
+                                                                &config,
+                                                                &weather_rx_loop,
+                                                                &mut last_lazy_weather_fetch,
+                                                                &event_tx_for_widgets,
+                                                                &rt_handle_for_loop,
+                                                            );
+                                                        }
+                                                        sync_widget_stats_gating(
+                                                            &config,
+                                                            island_widgets_active,
+                                                            settings_widgets_active,
+                                                            &sys_stats_reader,
+                                                            &widget_stats_inflight,
+                                                            &last_sys_stats,
+                                                            &widget_stats_timer,
+                                                            &mut widget_stats_timer_running,
+                                                            &app_weak,
+                                                            &settings_cell,
+                                                            &loop_msg_tx,
+                                                            &rt_handle_for_loop,
+                                                        );
+                                                    }
+                                                    Ok(if *widget
+                                                        == AssistantWidgetTarget::Pomodoro
+                                                    {
+                                                        if *visible {
+                                                            "Sayaç Açıldı".to_owned()
+                                                        } else {
+                                                            "Sayaç Durduruldu".to_owned()
+                                                        }
+                                                    } else {
+                                                        format!(
+                                                            "{label_tr} · {}",
+                                                            if *visible {
+                                                                "Açık"
+                                                            } else {
+                                                                "Kapalı"
+                                                            }
+                                                        )
+                                                    })
+                                                }
+                                            }
+                                        }
+                                        AssistantAction::ThemeSet { theme } => {
+                                            match parse_surface_theme_name(theme) {
+                                                None => Err(format!(
+                                                    "Geçersiz tema: '{theme}'. Mevcut temalar: Siyah, Grafit, Rosé, Lavanta, Şeftali, Sakura, Liquid."
+                                                )),
+                                                Some(next_surface) => {
+                                                    if next_surface != config.appearance.surface {
+                                                        config.appearance.surface = next_surface;
+                                                        if transparency_save_pending {
+                                                            transparency_save_timer.stop();
+                                                            transparency_save_pending = false;
+                                                        }
+                                                        save_and_broadcast_config(
+                                                            &config,
+                                                            &tray_paths,
+                                                            &tray_cmd_tx,
+                                                        );
+                                                        let monitors = snapshot_monitors();
+                                                        sync_all_views(
+                                                            &config,
+                                                            active_mic_hotkey.as_deref(),
+                                                            &monitors,
+                                                            last_album_accent_rgb,
+                                                            &last_custom_accent_hex,
+                                                            false,
+                                                        );
+                                                        sync_liquid_backdrop(
+                                                            &liquid_backdrop_cell,
+                                                            &config,
+                                                            hwnd_for_loop.load(Ordering::Relaxed),
+                                                            &controller_for_settings,
+                                                            &gpu_reset_cb_loop,
+                                                        );
+                                                    }
+                                                    Ok(format!(
+                                                        "Tema · {}",
+                                                        surface_theme_display_name(next_surface)
+                                                    ))
+                                                }
+                                            }
+                                        }
+                                        AssistantAction::TabOpen { tab } => match tab {
+                                            AssistantTabTarget::Settings => {
+                                                let _ =
+                                                    loop_msg_tx.send(TrayUiMessage::OpenSettings);
+                                                Ok("Ayarlar Açıldı".to_owned())
+                                            }
+                                            _ => {
+                                                let (active_tab, tab_label) = match tab {
+                                                    AssistantTabTarget::Media => {
+                                                        (ActiveTab::Media, "Medya")
+                                                    }
+                                                    AssistantTabTarget::Shelf => {
+                                                        (ActiveTab::Shelf, "Raf")
+                                                    }
+                                                    AssistantTabTarget::Clipboard => {
+                                                        (ActiveTab::Clipboard, "Pano")
+                                                    }
+                                                    AssistantTabTarget::Timer => {
+                                                        (ActiveTab::Timer, "Sayaç")
+                                                    }
+                                                    AssistantTabTarget::Launcher => {
+                                                        (ActiveTab::Launcher, "Hızlı")
+                                                    }
+                                                    AssistantTabTarget::Widgets => {
+                                                        (ActiveTab::Widgets, "Widget")
+                                                    }
+                                                    AssistantTabTarget::Assistant => {
+                                                        (ActiveTab::Assistant, "Asistan")
+                                                    }
+                                                    AssistantTabTarget::Controls => {
+                                                        (ActiveTab::Controls, "Kontroller")
+                                                    }
+                                                    AssistantTabTarget::Settings => {
+                                                        (ActiveTab::Assistant, "Ayarlar")
+                                                    }
+                                                };
+                                                let _ = tray_cmd_tx.try_send(
+                                                    IslandCommand::Expand(Some(active_tab)),
+                                                );
+                                                Ok(format!("Sekme · {tab_label}"))
+                                            }
+                                        },
+                                        AssistantAction::SystemStatus { metric } => {
+                                            let (stats, power) = system_snapshot
+                                                .unwrap_or((last_sys_stats, last_power_info));
+                                            let (badge, metrics_line) =
+                                                format_system_status_summary(*metric, stats, power);
+                                            status_details.push(metrics_line);
+                                            Ok(badge)
+                                        }
+                                        AssistantAction::BrightnessSet { level, delta } => {
+                                            let target = if let Some(abs) = level {
+                                                *abs
+                                            } else if let Some(d) = delta {
+                                                let cur = last_controls_snapshot
+                                                    .brightness
+                                                    .unwrap_or(50);
+                                                apply_brightness_delta(cur, *d)
+                                            } else {
+                                                50
+                                            };
+                                            match set_brightness(target) {
+                                                Ok(applied) => {
+                                                    last_controls_snapshot.brightness =
+                                                        Some(applied);
+                                                    if let Some(ui) = app_weak.upgrade() {
+                                                        apply_controls_snapshot_to_island(
+                                                            &ui,
+                                                            &last_controls_snapshot,
+                                                        );
+                                                    }
+                                                    Ok(format!("Parlaklık %{applied}"))
+                                                }
+                                                Err(err) => Err(err),
+                                            }
+                                        }
+                                        AssistantAction::WifiSet { enabled } => {
+                                            let target = enabled.unwrap_or(
+                                                !last_controls_snapshot
+                                                    .wifi_enabled
+                                                    .unwrap_or(false),
+                                            );
+                                            match set_wifi_enabled(target) {
+                                                Ok(next) => {
+                                                    last_controls_snapshot.wifi_enabled =
+                                                        Some(next);
+                                                    if let Some(ui) = app_weak.upgrade() {
+                                                        apply_controls_snapshot_to_island(
+                                                            &ui,
+                                                            &last_controls_snapshot,
+                                                        );
+                                                    }
+                                                    Ok(if next {
+                                                        "Wi-Fi Açık".to_owned()
+                                                    } else {
+                                                        "Wi-Fi Kapalı".to_owned()
+                                                    })
+                                                }
+                                                Err(err) => Err(err),
+                                            }
+                                        }
+                                        AssistantAction::BluetoothSet { enabled } => {
+                                            let target = enabled.unwrap_or(
+                                                !last_controls_snapshot
+                                                    .bluetooth_enabled
+                                                    .unwrap_or(false),
+                                            );
+                                            match set_bluetooth_enabled(target) {
+                                                Ok(next) => {
+                                                    last_controls_snapshot.bluetooth_enabled =
+                                                        Some(next);
+                                                    if let Some(ui) = app_weak.upgrade() {
+                                                        apply_controls_snapshot_to_island(
+                                                            &ui,
+                                                            &last_controls_snapshot,
+                                                        );
+                                                    }
+                                                    Ok(if next {
+                                                        "Bluetooth Açık".to_owned()
+                                                    } else {
+                                                        "Bluetooth Kapalı".to_owned()
+                                                    })
+                                                }
+                                                Err(err) => Err(err),
+                                            }
+                                        }
+                                        AssistantAction::NightLightSet { enabled } => {
+                                            let target = enabled.unwrap_or(
+                                                !last_controls_snapshot
+                                                    .night_light_enabled
+                                                    .unwrap_or(false),
+                                            );
+                                            match set_night_light_enabled(target) {
+                                                Ok(next) => {
+                                                    last_controls_snapshot.night_light_enabled =
+                                                        Some(next);
+                                                    if let Some(ui) = app_weak.upgrade() {
+                                                        apply_controls_snapshot_to_island(
+                                                            &ui,
+                                                            &last_controls_snapshot,
+                                                        );
+                                                    }
+                                                    Ok(if next {
+                                                        "Gece Işığı Açık".to_owned()
+                                                    } else {
+                                                        "Gece Işığı Kapalı".to_owned()
+                                                    })
+                                                }
+                                                Err(err) => Err(err),
+                                            }
+                                        }
+                                        AssistantAction::FocusModeSet { .. } => {
+                                            let _ = open_focus_settings();
+                                            Err("Windows 11 harici uygulamadan Rahatsız Etme değişimine izin vermiyor; bildirim ayarları açıldı.".to_owned())
+                                        }
+                                        AssistantAction::PowerModeSet { mode } => {
+                                            match set_power_mode(*mode) {
+                                                Ok(applied) => {
+                                                    last_controls_snapshot.power_mode = applied;
+                                                    if let Some(ui) = app_weak.upgrade() {
+                                                        apply_controls_snapshot_to_island(
+                                                            &ui,
+                                                            &last_controls_snapshot,
+                                                        );
+                                                    }
+                                                    Ok(format!("Güç · {}", applied.label_tr()))
+                                                }
+                                                Err(err) => Err(err),
+                                            }
+                                        }
+                                    };
+
+                                    match exec_res {
+                                        Ok(badge) => {
+                                            if !badge.is_empty() {
+                                                badges.push(badge);
+                                            }
+                                        }
+                                        Err(err_text) => {
+                                            errors.push(err_text);
+                                        }
+                                    }
+                                }
+
+                                // Strict Hallucination Lock: if ANY action returned `Err`, NEVER
+                                // show the model's optimistic `reply` — show real error(s) instead.
+                                let (action_err, action_badge, final_reply) = if !errors.is_empty()
+                                {
+                                    (true, "Başarısız".to_owned(), errors.join(" • "))
+                                } else {
+                                    let badge = if badges.is_empty() {
+                                        if success.used_fallback {
+                                            "Yedek · Sohbet".to_owned()
+                                        } else {
+                                            "Sohbet".to_owned()
+                                        }
+                                    } else {
+                                        badges.join(" · ")
+                                    };
+                                    let mut reply_text = success.command.reply.clone();
+                                    if !status_details.is_empty() {
+                                        let metrics_summary = status_details.join(" · ");
+                                        if reply_text.is_empty() || reply_text == "Tamam." {
+                                            reply_text = metrics_summary;
+                                        } else {
+                                            reply_text =
+                                                format!("{reply_text} ({metrics_summary})");
+                                        }
+                                    }
+                                    (false, badge, reply_text)
+                                };
+
+                                if let Some(ui) = app_weak.upgrade() {
+                                    ui.set_assistant_loading(false);
+                                    ui.set_assistant_error(action_err);
+                                    ui.set_assistant_profile_name(SharedString::from(
+                                        profile_display.as_str(),
+                                    ));
+                                    ui.set_assistant_action_badge(SharedString::from(
+                                        action_badge.as_str(),
+                                    ));
+                                    ui.set_assistant_reply(SharedString::from(
+                                        final_reply.as_str(),
+                                    ));
+                                }
+                            }
+                            Err(err_msg) => {
+                                if let Some(ui) = app_weak.upgrade() {
+                                    ui.set_assistant_loading(false);
+                                    ui.set_assistant_error(true);
+                                    ui.set_assistant_action_badge(SharedString::from(
+                                        "Bağlantı Hatası",
+                                    ));
+                                    ui.set_assistant_reply(SharedString::from(err_msg.as_str()));
+                                }
+                            }
+                        }
+                    }
+                    TrayUiMessage::AssistantToggleEnabled => {
+                        config.assistant.enabled = !config.assistant.enabled;
+                        config.sanitize();
+                        save_and_broadcast_config(&config, &tray_paths, &tray_cmd_tx);
+                        if !config.assistant.enabled {
+                            active_assistant_request_id =
+                                active_assistant_request_id.wrapping_add(1);
+                            assistant_scan_id = assistant_scan_id.wrapping_add(1);
+                            assistant_test_id = assistant_test_id.wrapping_add(1);
+                            assistant_scanning = false;
+                            if let Some(ui) = app_weak.upgrade() {
+                                ui.set_assistant_loading(false);
+                                if ui.get_assistant_editing() {
+                                    ui.set_assistant_editing(false);
+                                    set_window_keyboard_focusable(
+                                        hwnd_for_loop.load(Ordering::Acquire),
+                                        false,
+                                    );
+                                }
+                                if ui.get_active_tab() == 7 {
+                                    let _ = tray_cmd_tx
+                                        .try_send(IslandCommand::SelectTab(ActiveTab::Media));
+                                }
+                                sync_assistant_to_island(&ui, &config);
+                            }
+                        } else {
+                            if let Some(ui) = app_weak.upgrade() {
+                                sync_assistant_to_island(&ui, &config);
+                            }
+                            if should_auto_scan_assistant(&config, assistant_draft_preset)
+                                && assistant_discovered_models.is_empty()
+                            {
+                                let scan_url = settings_cell
+                                    .borrow()
+                                    .as_ref()
+                                    .map(|w| w.get_assistant_edit_base_url().to_string())
+                                    .filter(|s| !s.trim().is_empty())
+                                    .unwrap_or_else(|| {
+                                        assistant_draft_preset.default_base_url().to_owned()
+                                    });
+                                let _ = loop_msg_tx.send(TrayUiMessage::AssistantScanModels {
+                                    base_url: scan_url,
+                                    api_key: String::new(),
+                                });
+                            }
+                        }
+                        if let Some(settings_win) = settings_cell.borrow().as_ref() {
+                            sync_assistant_to_settings(
+                                settings_win,
+                                &config,
+                                assistant_draft_kind,
+                                assistant_draft_preset,
+                                assistant_scanning,
+                                &assistant_discovered_models,
+                                &assistant_scan_message,
+                                assistant_test_status,
+                                &assistant_test_message,
+                                None,
+                            );
+                        }
+                    }
+                    TrayUiMessage::AssistantModeChanged(kind_idx) => {
+                        let next_kind = AssistantProviderKind::from_index(kind_idx);
+                        assistant_draft_kind = next_kind;
+                        let next_preset = config
+                            .assistant
+                            .active_profile()
+                            .filter(|p| p.provider_kind == next_kind)
+                            .map(|p| p.provider_preset)
+                            .unwrap_or(match next_kind {
+                                AssistantProviderKind::Local => AssistantProviderPreset::Ollama,
+                                AssistantProviderKind::Cloud => AssistantProviderPreset::OpenAi,
+                            });
+                        let provider_state = config.assistant.provider_state_for(next_preset);
+                        let next_url = provider_state.endpoint;
+                        let next_model = provider_state.model;
+
+                        assistant_draft_preset = next_preset;
+                        assistant_scan_id = assistant_scan_id.wrapping_add(1);
+                        assistant_scanning = false;
+                        assistant_discovered_models.clear();
+                        assistant_scan_message.clear();
+                        assistant_test_id = assistant_test_id.wrapping_add(1);
+                        assistant_test_status = 0;
+                        assistant_test_message.clear();
+
+                        if let Some(settings_win) = settings_cell.borrow().as_ref() {
+                            sync_assistant_to_settings(
+                                settings_win,
+                                &config,
+                                assistant_draft_kind,
+                                assistant_draft_preset,
+                                assistant_scanning,
+                                &assistant_discovered_models,
+                                &assistant_scan_message,
+                                assistant_test_status,
+                                &assistant_test_message,
+                                Some((next_url.as_str(), next_model.as_str())),
+                            );
+                        }
+                        if should_auto_scan_assistant(&config, next_preset) && !next_url.is_empty()
+                        {
+                            let _ = loop_msg_tx.send(TrayUiMessage::AssistantScanModels {
+                                base_url: next_url,
+                                api_key: String::new(),
+                            });
+                        }
+                    }
+                    TrayUiMessage::AssistantPresetChanged(preset_idx) => {
+                        let next_preset = AssistantProviderPreset::from_mode_index(
+                            assistant_draft_kind,
+                            preset_idx,
+                        );
+                        assistant_draft_preset = next_preset;
+                        let provider_state = config.assistant.provider_state_for(next_preset);
+                        let next_url = provider_state.endpoint;
+                        let next_model = provider_state.model;
+
+                        assistant_scan_id = assistant_scan_id.wrapping_add(1);
+                        assistant_scanning = false;
+                        assistant_discovered_models.clear();
+                        assistant_scan_message.clear();
+                        assistant_test_id = assistant_test_id.wrapping_add(1);
+                        assistant_test_status = 0;
+                        assistant_test_message.clear();
+
+                        if let Some(settings_win) = settings_cell.borrow().as_ref() {
+                            sync_assistant_to_settings(
+                                settings_win,
+                                &config,
+                                assistant_draft_kind,
+                                assistant_draft_preset,
+                                assistant_scanning,
+                                &assistant_discovered_models,
+                                &assistant_scan_message,
+                                assistant_test_status,
+                                &assistant_test_message,
+                                Some((next_url.as_str(), next_model.as_str())),
+                            );
+                        }
+                        if should_auto_scan_assistant(&config, next_preset) && !next_url.is_empty()
+                        {
+                            let _ = loop_msg_tx.send(TrayUiMessage::AssistantScanModels {
+                                base_url: next_url,
+                                api_key: String::new(),
+                            });
+                        }
+                    }
+                    TrayUiMessage::AssistantScanModels { base_url, api_key } => {
+                        let target_url = base_url.trim().to_owned();
+                        if target_url.is_empty() {
+                            assistant_scanning = false;
+                            assistant_discovered_models.clear();
+                            assistant_scan_message = "Endpoint adresi boş".to_owned();
+                            if let Some(settings_win) = settings_cell.borrow().as_ref() {
+                                sync_assistant_to_settings(
+                                    settings_win,
+                                    &config,
+                                    assistant_draft_kind,
+                                    assistant_draft_preset,
+                                    assistant_scanning,
+                                    &assistant_discovered_models,
+                                    &assistant_scan_message,
+                                    assistant_test_status,
+                                    &assistant_test_message,
+                                    None,
+                                );
+                            }
+                            continue;
+                        }
+                        assistant_scan_id = assistant_scan_id.wrapping_add(1);
+                        let scan_id = assistant_scan_id;
+                        assistant_scanning = true;
+                        assistant_scan_message.clear();
+                        if let Some(settings_win) = settings_cell.borrow().as_ref() {
+                            sync_assistant_to_settings(
+                                settings_win,
+                                &config,
+                                assistant_draft_kind,
+                                assistant_draft_preset,
+                                assistant_scanning,
+                                &assistant_discovered_models,
+                                &assistant_scan_message,
+                                assistant_test_status,
+                                &assistant_test_message,
+                                None,
+                            );
+                        }
+                        let draft_key = api_key.trim().to_owned();
+                        let scan_preset = assistant_draft_preset;
+                        let timeout_secs = if assistant_draft_kind == AssistantProviderKind::Cloud {
+                            6
+                        } else {
+                            3
+                        };
+                        let tx = loop_msg_tx.clone();
+                        rt_handle_for_loop.spawn_blocking(move || {
+                            let resolved_key = if !draft_key.is_empty() {
+                                Some(draft_key)
+                            } else if scan_preset.shows_api_key() {
+                                load_provider_api_key(scan_preset).ok().flatten()
+                            } else {
+                                None
+                            };
+                            let result = list_provider_models(
+                                &target_url,
+                                resolved_key.as_deref(),
+                                timeout_secs,
+                            );
+                            let _ = tx.send(TrayUiMessage::AssistantModelsScanned {
+                                scan_id,
+                                result,
+                            });
+                        });
+                    }
+                    TrayUiMessage::AssistantModelsScanned { scan_id, result } => {
+                        if scan_id != assistant_scan_id {
+                            continue;
+                        }
+                        assistant_scanning = false;
+                        let mut auto_model: Option<String> = None;
+                        match result {
+                            Ok(models) => {
+                                if models.is_empty() {
+                                    assistant_scan_message = "Model bulunamadı".to_owned();
+                                } else {
+                                    assistant_scan_message =
+                                        format!("{} model bulundu", models.len());
+                                    let current_empty = settings_cell
+                                        .borrow()
+                                        .as_ref()
+                                        .is_some_and(|w| {
+                                            w.get_assistant_edit_model().trim().is_empty()
+                                        });
+                                    if current_empty {
+                                        auto_model = models.first().cloned();
+                                    }
+                                }
+                                assistant_discovered_models = models;
+                            }
+                            Err(err) => {
+                                assistant_discovered_models.clear();
+                                assistant_scan_message = err;
+                            }
+                        }
+                        if let Some(settings_win) = settings_cell.borrow().as_ref() {
+                            if let Some(first_model) = auto_model {
+                                settings_win
+                                    .set_assistant_edit_model(SharedString::from(first_model));
+                            }
+                            sync_assistant_to_settings(
+                                settings_win,
+                                &config,
+                                assistant_draft_kind,
+                                assistant_draft_preset,
+                                assistant_scanning,
+                                &assistant_discovered_models,
+                                &assistant_scan_message,
+                                assistant_test_status,
+                                &assistant_test_message,
+                                None,
+                            );
+                        }
+                    }
+                    TrayUiMessage::AssistantModelFilterChanged(query) => {
+                        if let Some(settings_win) = settings_cell.borrow().as_ref() {
+                            apply_assistant_model_filter(
+                                settings_win,
+                                &assistant_discovered_models,
+                                &query,
+                            );
+                        }
+                    }
+                    TrayUiMessage::AssistantSaveConfig {
+                        base_url,
+                        model,
+                        api_key,
+                    } => {
+                        let save_preset = assistant_draft_preset;
+                        let key_trimmed = api_key.trim();
+                        if !key_trimmed.is_empty() {
+                            if let Err(err) = store_provider_api_key(save_preset, key_trimmed) {
+                                warn!(error = %err, "failed to store provider API key in Windows Credential Manager");
+                            }
+                        }
+                        config
+                            .assistant
+                            .save_provider_state(save_preset, &base_url, &model);
+                        let profile = config.assistant.active_profile_mut();
+                        profile.provider_kind = assistant_draft_kind;
+                        profile.provider_preset = save_preset;
+                        profile.name = save_preset.label().to_owned();
+                        profile.base_url = base_url.trim().to_owned();
+                        profile.model = model.trim().to_owned();
+                        profile.api_key_ref = has_provider_api_key(save_preset)
+                            .then(|| save_preset.credential_target_name());
+                        config.sanitize();
+                        let saved_url = config
+                            .assistant
+                            .active_profile()
+                            .map(|p| p.base_url.clone())
+                            .unwrap_or_default();
+                        active_assistant_request_id =
+                            active_assistant_request_id.wrapping_add(1);
+                        assistant_test_status = 2;
+                        assistant_test_message = "Ayarlar kaydedildi".to_owned();
+                        save_and_broadcast_config(&config, &tray_paths, &tray_cmd_tx);
+                        if let Some(ui) = app_weak.upgrade() {
+                            ui.set_assistant_loading(false);
+                            sync_assistant_to_island(&ui, &config);
+                        }
+                        if let Some(settings_win) = settings_cell.borrow().as_ref() {
+                            sync_assistant_to_settings(
+                                settings_win,
+                                &config,
+                                assistant_draft_kind,
+                                assistant_draft_preset,
+                                assistant_scanning,
+                                &assistant_discovered_models,
+                                &assistant_scan_message,
+                                assistant_test_status,
+                                &assistant_test_message,
+                                None,
+                            );
+                        }
+                        if should_auto_scan_assistant(&config, assistant_draft_preset)
+                            && !saved_url.is_empty()
+                        {
+                            let _ = loop_msg_tx.send(TrayUiMessage::AssistantScanModels {
+                                base_url: saved_url,
+                                api_key: String::new(),
+                            });
+                        }
+                    }
+                    TrayUiMessage::AssistantClearApiKey => {
+                        let clear_preset = assistant_draft_preset;
+                        let _ = delete_provider_api_key(clear_preset);
+                        let profile = config.assistant.active_profile_mut();
+                        if profile.provider_preset == clear_preset {
+                            profile.api_key_ref = None;
+                            save_and_broadcast_config(&config, &tray_paths, &tray_cmd_tx);
+                        }
+                        assistant_scan_id = assistant_scan_id.wrapping_add(1);
+                        assistant_scanning = false;
+                        assistant_discovered_models.clear();
+                        assistant_scan_message.clear();
+                        if let Some(settings_win) = settings_cell.borrow().as_ref() {
+                            sync_assistant_to_settings(
+                                settings_win,
+                                &config,
+                                assistant_draft_kind,
+                                assistant_draft_preset,
+                                assistant_scanning,
+                                &assistant_discovered_models,
+                                &assistant_scan_message,
+                                assistant_test_status,
+                                &assistant_test_message,
+                                None,
+                            );
+                        }
+                    }
+                    TrayUiMessage::AssistantTestConfig {
+                        base_url,
+                        model,
+                        api_key,
+                    } => {
+                        assistant_test_id = assistant_test_id.wrapping_add(1);
+                        let test_id = assistant_test_id;
+                        assistant_test_status = 1;
+                        assistant_test_message = "Bağlantı test ediliyor...".to_owned();
+                        if let Some(settings_win) = settings_cell.borrow().as_ref() {
+                            sync_assistant_to_settings(
+                                settings_win,
+                                &config,
+                                assistant_draft_kind,
+                                assistant_draft_preset,
+                                assistant_scanning,
+                                &assistant_discovered_models,
+                                &assistant_scan_message,
+                                assistant_test_status,
+                                &assistant_test_message,
+                                None,
+                            );
+                        }
+                        let mut probe_profile = config
+                            .assistant
+                            .active_profile()
+                            .cloned()
+                            .unwrap_or_else(AssistantProfile::default_neutral);
+                        probe_profile.provider_kind = assistant_draft_kind;
+                        probe_profile.provider_preset = assistant_draft_preset;
+                        probe_profile.name = assistant_draft_preset.label().to_owned();
+                        probe_profile.base_url = base_url.trim().to_owned();
+                        probe_profile.model = model.trim().to_owned();
+                        probe_profile.sanitize();
+                        let draft_key = api_key.trim().to_owned();
+                        let tx = loop_msg_tx.clone();
+                        rt_handle_for_loop.spawn_blocking(move || {
+                            let resolved_key = if !draft_key.is_empty() {
+                                Some(draft_key)
+                            } else if probe_profile.provider_preset.shows_api_key() {
+                                load_provider_api_key(probe_profile.provider_preset)
+                                    .ok()
+                                    .flatten()
+                            } else {
+                                None
+                            };
+                            let target = AssistantRequestTarget {
+                                profile: probe_profile,
+                                api_key: resolved_key,
+                            };
+                            let result = test_assistant_profile(&target);
+                            let _ = tx.send(TrayUiMessage::AssistantTestCompleted {
+                                test_id,
+                                result,
+                            });
+                        });
+                    }
+                    TrayUiMessage::AssistantTestCompleted { test_id, result } => {
+                        if test_id != assistant_test_id {
+                            continue;
+                        }
+                        assistant_test_status = if result.ok { 2 } else { 3 };
+                        assistant_test_message = result.message;
+                        if let Some(settings_win) = settings_cell.borrow().as_ref() {
+                            sync_assistant_to_settings(
+                                settings_win,
+                                &config,
+                                assistant_draft_kind,
+                                assistant_draft_preset,
+                                assistant_scanning,
+                                &assistant_discovered_models,
+                                &assistant_scan_message,
+                                assistant_test_status,
+                                &assistant_test_message,
+                                None,
+                            );
+                        }
+                    }
+                    TrayUiMessage::ControlsTabVisibilityChanged(active) => {
+                        controls_tab_active = active;
+                        if active {
+                            // Paint cached in-memory snapshot in 0ms; refresh Win32/WinRT off-thread.
+                            if let Some(ui) = app_weak.upgrade() {
+                                apply_controls_snapshot_to_island(&ui, &last_controls_snapshot);
+                            }
+                            let fast_tx = loop_msg_tx.clone();
+                            rt_handle_for_loop.spawn_blocking(move || {
+                                let fast = read_fast_controls_snapshot();
+                                let _ = fast_tx.send(TrayUiMessage::ControlsFastSnapshotLoaded(fast));
+                            });
+                            let radio_tx = loop_msg_tx.clone();
+                            let need_brightness_fallback = last_controls_snapshot.brightness.is_none();
+                            rt_handle_for_loop.spawn_blocking(move || {
+                                let (wifi, bluetooth) = read_radio_states();
+                                let brightness_fallback = if need_brightness_fallback {
+                                    read_brightness()
+                                } else {
+                                    None
+                                };
+                                let _ = radio_tx.send(TrayUiMessage::ControlsRadiosLoaded {
+                                    wifi,
+                                    bluetooth,
+                                    brightness_fallback,
+                                });
+                            });
+                            let tick_tx = loop_msg_tx.clone();
+                            controls_sync_timer.start(
+                                TimerMode::Repeated,
+                                Duration::from_millis(750),
+                                move || {
+                                    let _ = tick_tx.send(TrayUiMessage::ControlsSyncTick);
+                                },
+                            );
+                        } else {
+                            controls_sync_timer.stop();
+                            controls_error_timer.stop();
+                            if let Some(ui) = app_weak.upgrade() {
+                                ui.set_ctrl_error_text(SharedString::from(""));
+                            }
+                        }
+                    }
+                    TrayUiMessage::ControlsSyncTick => {
+                        if !controls_tab_active
+                            || controls_sync_inflight.swap(true, Ordering::AcqRel)
+                        {
+                            continue;
+                        }
+                        let inflight = Arc::clone(&controls_sync_inflight);
+                        let tx = loop_msg_tx.clone();
+                        rt_handle_for_loop.spawn_blocking(move || {
+                            let fast = read_fast_controls_snapshot();
+                            inflight.store(false, Ordering::Release);
+                            let _ = tx.send(TrayUiMessage::ControlsFastSnapshotLoaded(fast));
+                        });
+                    }
+                    TrayUiMessage::ControlsFastSnapshotLoaded(fast) => {
+                        let now = Instant::now();
+                        let allow_brightness = last_brightness_interact
+                            .is_none_or(|t| now.duration_since(t) >= Duration::from_millis(400));
+                        let allow_volume = last_volume_interact
+                            .is_none_or(|t| now.duration_since(t) >= Duration::from_millis(400));
+
+                        if allow_brightness {
+                            if let Some(br) = fast.brightness_lcd {
+                                last_controls_snapshot.brightness = Some(br);
+                            }
+                        }
+                        if allow_volume {
+                            last_controls_snapshot.volume = fast.volume;
+                            last_controls_snapshot.volume_muted = fast.volume_muted;
+                        }
+                        last_controls_snapshot.night_light_enabled = fast.night_light_enabled;
+                        last_controls_snapshot.focus_enabled = fast.focus_enabled;
+                        last_controls_snapshot.battery_percent = fast.battery_percent;
+                        last_controls_snapshot.battery_plugged_in = fast.battery_plugged_in;
+                        last_controls_snapshot.power_mode = fast.power_mode;
+
+                        if let Some(ui) = app_weak.upgrade() {
+                            apply_fast_controls_to_island(
+                                &ui,
+                                &fast,
+                                allow_brightness,
+                                allow_volume,
+                            );
+                        }
+                    }
+                    TrayUiMessage::ControlsRadiosLoaded {
+                        wifi,
+                        bluetooth,
+                        brightness_fallback,
+                    } => {
+                        let now = Instant::now();
+                        let allow_brightness = last_brightness_interact
+                            .is_none_or(|t| now.duration_since(t) >= Duration::from_millis(400));
+                        last_controls_snapshot.wifi_enabled = wifi;
+                        last_controls_snapshot.bluetooth_enabled = bluetooth;
+                        if allow_brightness && last_controls_snapshot.brightness.is_none() {
+                            if let Some(br) = brightness_fallback {
+                                last_controls_snapshot.brightness = Some(br);
+                            }
+                        }
+                        if let Some(ui) = app_weak.upgrade() {
+                            ui.set_ctrl_wifi_available(wifi.is_some());
+                            ui.set_ctrl_wifi_enabled(wifi.unwrap_or(false));
+                            ui.set_ctrl_bluetooth_available(bluetooth.is_some());
+                            ui.set_ctrl_bluetooth_enabled(bluetooth.unwrap_or(false));
+                            if allow_brightness {
+                                if let Some(br) = last_controls_snapshot.brightness {
+                                    ui.set_ctrl_brightness_available(true);
+                                    ui.set_ctrl_brightness_percent(i32::from(br.min(100)));
+                                }
+                            }
+                        }
+                    }
+                    TrayUiMessage::ControlsSetBrightness(pct) => {
+                        let clamped = pct.min(100);
+                        last_brightness_interact = Some(Instant::now());
+                        last_controls_snapshot.brightness = Some(clamped);
+                        brightness_pending.store(i32::from(clamped), Ordering::Release);
+                        if !brightness_worker_active.swap(true, Ordering::AcqRel) {
+                            let pending = Arc::clone(&brightness_pending);
+                            let active = Arc::clone(&brightness_worker_active);
+                            let tx = loop_msg_tx.clone();
+                            rt_handle_for_loop.spawn_blocking(move || loop {
+                                let val = pending.swap(-1, Ordering::AcqRel);
+                                if val < 0 {
+                                    active.store(false, Ordering::Release);
+                                    if pending.load(Ordering::Acquire) >= 0
+                                        && !active.swap(true, Ordering::AcqRel)
+                                    {
+                                        continue;
+                                    }
+                                    break;
+                                }
+                                let target = u8::try_from(val.clamp(0, 100)).unwrap_or(0);
+                                match set_brightness_detailed(target) {
+                                    Ok((_, true)) => {}
+                                    Ok((_, false)) => {
+                                        std::thread::sleep(Duration::from_millis(150));
+                                    }
+                                    Err(err) => {
+                                        warn!(error = %err, "controls set_brightness failed");
+                                        let _ =
+                                            tx.send(TrayUiMessage::ControlsBrightnessFailed(err));
+                                        pending.store(-1, Ordering::Release);
+                                        active.store(false, Ordering::Release);
+                                        break;
+                                    }
+                                }
+                            });
+                        }
+                    }
+                    TrayUiMessage::ControlsBrightnessFailed(err) => {
+                        show_controls_error_toast(&app_weak, &controls_error_timer, &loop_msg_tx, &err);
+                    }
+                    TrayUiMessage::ControlsSetVolume(pct) => {
+                        let clamped = pct.min(100);
+                        last_volume_interact = Some(Instant::now());
+                        last_controls_snapshot.volume = clamped;
+                        if clamped > 0 {
+                            last_controls_snapshot.volume_muted = false;
+                        }
+                        volume_pending.store(i32::from(clamped), Ordering::Release);
+                        if !volume_worker_active.swap(true, Ordering::AcqRel) {
+                            let pending = Arc::clone(&volume_pending);
+                            let active = Arc::clone(&volume_worker_active);
+                            let cmd_tx_vol = tray_cmd_tx.clone();
+                            rt_handle_for_loop.spawn_blocking(move || loop {
+                                let val = pending.swap(-1, Ordering::AcqRel);
+                                if val < 0 {
+                                    active.store(false, Ordering::Release);
+                                    if pending.load(Ordering::Acquire) >= 0
+                                        && !active.swap(true, Ordering::AcqRel)
+                                    {
+                                        continue;
+                                    }
+                                    break;
+                                }
+                                let target = u8::try_from(val.clamp(0, 100)).unwrap_or(0);
+                                if let Ok(applied) = set_system_master_volume_percent(target) {
+                                    let _ = cmd_tx_vol.try_send(IslandCommand::SetMasterVolume(
+                                        f32::from(applied) / 100.0,
+                                    ));
+                                }
+                            });
+                        }
+                    }
+                    TrayUiMessage::ControlsToggleWifi => {
+                        let prev = last_controls_snapshot.wifi_enabled.unwrap_or(false);
+                        let target = !prev;
+                        // Optimistic UI update (0 ms perceived latency).
+                        last_controls_snapshot.wifi_enabled = Some(target);
+                        if let Some(ui) = app_weak.upgrade() {
+                            ui.set_ctrl_wifi_enabled(target);
+                            ui.set_ctrl_error_text(SharedString::from(""));
+                        }
+                        let tx = loop_msg_tx.clone();
+                        rt_handle_for_loop.spawn_blocking(move || {
+                            let msg = match set_wifi_enabled(target) {
+                                Ok(applied) => {
+                                    let (wifi, bluetooth) = read_radio_states();
+                                    TrayUiMessage::ControlsActionResult {
+                                        error: None,
+                                        wifi: Some(wifi.unwrap_or(applied)),
+                                        bluetooth,
+                                        night_light: None,
+                                        focus: None,
+                                        power_mode: None,
+                                    }
+                                }
+                                Err(err) => {
+                                    warn!(error = %err, "controls toggle wifi failed");
+                                    TrayUiMessage::ControlsActionResult {
+                                        error: Some(err),
+                                        wifi: Some(prev),
+                                        bluetooth: None,
+                                        night_light: None,
+                                        focus: None,
+                                        power_mode: None,
+                                    }
+                                }
+                            };
+                            let _ = tx.send(msg);
+                        });
+                    }
+                    TrayUiMessage::ControlsToggleBluetooth => {
+                        let prev = last_controls_snapshot.bluetooth_enabled.unwrap_or(false);
+                        let target = !prev;
+                        last_controls_snapshot.bluetooth_enabled = Some(target);
+                        if let Some(ui) = app_weak.upgrade() {
+                            ui.set_ctrl_bluetooth_enabled(target);
+                            ui.set_ctrl_error_text(SharedString::from(""));
+                        }
+                        let tx = loop_msg_tx.clone();
+                        rt_handle_for_loop.spawn_blocking(move || {
+                            let msg = match set_bluetooth_enabled(target) {
+                                Ok(applied) => {
+                                    let (wifi, bluetooth) = read_radio_states();
+                                    TrayUiMessage::ControlsActionResult {
+                                        error: None,
+                                        wifi,
+                                        bluetooth: Some(bluetooth.unwrap_or(applied)),
+                                        night_light: None,
+                                        focus: None,
+                                        power_mode: None,
+                                    }
+                                }
+                                Err(err) => {
+                                    warn!(error = %err, "controls toggle bluetooth failed");
+                                    TrayUiMessage::ControlsActionResult {
+                                        error: Some(err),
+                                        wifi: None,
+                                        bluetooth: Some(prev),
+                                        night_light: None,
+                                        focus: None,
+                                        power_mode: None,
+                                    }
+                                }
+                            };
+                            let _ = tx.send(msg);
+                        });
+                    }
+                    TrayUiMessage::ControlsToggleNightLight => {
+                        let prev = last_controls_snapshot.night_light_enabled.unwrap_or(false);
+                        let target = !prev;
+                        last_controls_snapshot.night_light_enabled = Some(target);
+                        if let Some(ui) = app_weak.upgrade() {
+                            ui.set_ctrl_night_light_enabled(target);
+                            ui.set_ctrl_error_text(SharedString::from(""));
+                        }
+                        let tx = loop_msg_tx.clone();
+                        rt_handle_for_loop.spawn_blocking(move || {
+                            let msg = match set_night_light_enabled(target) {
+                                Ok(applied) => TrayUiMessage::ControlsActionResult {
+                                    error: None,
+                                    wifi: None,
+                                    bluetooth: None,
+                                    night_light: Some(applied),
+                                    focus: None,
+                                    power_mode: None,
+                                },
+                                Err(err) => {
+                                    warn!(error = %err, "controls toggle night light failed");
+                                    TrayUiMessage::ControlsActionResult {
+                                        error: Some(err),
+                                        wifi: None,
+                                        bluetooth: None,
+                                        night_light: Some(prev),
+                                        focus: None,
+                                        power_mode: None,
+                                    }
+                                }
+                            };
+                            let _ = tx.send(msg);
+                        });
+                    }
+                    TrayUiMessage::ControlsToggleFocus => {
+                        // Read-only WNF monitoring: never fake-toggle the Focus card; open Windows
+                        // Notifications / Do Not Disturb settings directly and let 750ms WNF sync reflect changes.
+                        if let Some(ui) = app_weak.upgrade() {
+                            ui.set_ctrl_error_text(SharedString::from(""));
+                        }
+                        let tx = loop_msg_tx.clone();
+                        rt_handle_for_loop.spawn_blocking(move || {
+                            if let Err(err) = open_focus_settings() {
+                                warn!(error = %err, "failed to open Windows notifications/focus settings");
+                                let _ = tx.send(TrayUiMessage::ControlsActionResult {
+                                    error: Some(err),
+                                    wifi: None,
+                                    bluetooth: None,
+                                    night_light: None,
+                                    focus: None,
+                                    power_mode: None,
+                                });
+                            }
+                        });
+                    }
+                    TrayUiMessage::ControlsSetPowerMode(idx) => {
+                        let prev = last_controls_snapshot.power_mode;
+                        let mode = PowerMode::from_index(idx);
+                        last_controls_snapshot.power_mode = mode;
+                        if let Some(ui) = app_weak.upgrade() {
+                            ui.set_ctrl_power_mode(mode.to_index());
+                            ui.set_ctrl_error_text(SharedString::from(""));
+                        }
+                        let tx = loop_msg_tx.clone();
+                        rt_handle_for_loop.spawn_blocking(move || {
+                            let msg = match set_power_mode(mode) {
+                                Ok(applied) => TrayUiMessage::ControlsActionResult {
+                                    error: None,
+                                    wifi: None,
+                                    bluetooth: None,
+                                    night_light: None,
+                                    focus: None,
+                                    power_mode: Some(applied),
+                                },
+                                Err(err) => {
+                                    warn!(error = %err, "controls set power mode failed");
+                                    TrayUiMessage::ControlsActionResult {
+                                        error: Some(err),
+                                        wifi: None,
+                                        bluetooth: None,
+                                        night_light: None,
+                                        focus: None,
+                                        power_mode: Some(prev),
+                                    }
+                                }
+                            };
+                            let _ = tx.send(msg);
+                        });
+                    }
+                    TrayUiMessage::ControlsActionResult {
+                        error,
+                        wifi,
+                        bluetooth,
+                        night_light,
+                        focus,
+                        power_mode,
+                    } => {
+                        if let Some(v) = wifi {
+                            last_controls_snapshot.wifi_enabled = Some(v);
+                        }
+                        if let Some(v) = bluetooth {
+                            last_controls_snapshot.bluetooth_enabled = Some(v);
+                        }
+                        if let Some(v) = night_light {
+                            last_controls_snapshot.night_light_enabled = Some(v);
+                        }
+                        if let Some(v) = focus {
+                            last_controls_snapshot.focus_enabled = Some(v);
+                        }
+                        if let Some(m) = power_mode {
+                            last_controls_snapshot.power_mode = m;
+                        }
+                        if let Some(ui) = app_weak.upgrade() {
+                            apply_controls_snapshot_to_island(&ui, &last_controls_snapshot);
+                        }
+                        if let Some(err_msg) = error {
+                            show_controls_error_toast(
+                                &app_weak,
+                                &controls_error_timer,
+                                &loop_msg_tx,
+                                &err_msg,
+                            );
+                        }
+                    }
+                    TrayUiMessage::ControlsClearError => {
+                        if let Some(ui) = app_weak.upgrade() {
+                            ui.set_ctrl_error_text(SharedString::from(""));
                         }
                     }
                 }
@@ -2517,6 +5021,7 @@ fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiErro
     let hwnd_for_state = Arc::clone(&island_hwnd);
     let state_bridge = runtime.spawn(async move {
         let mut was_widgets = false;
+        let mut was_controls = false;
         while state_rx_ui.changed().await.is_ok() {
             let next_state = state_rx_ui.borrow_and_update().clone();
             lock_anim(&anim_for_state).set_island_state(&next_state);
@@ -2529,6 +5034,9 @@ fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiErro
             let is_widgets = matches!(next_state, IslandState::Expanded(ActiveTab::Widgets));
             let widgets_changed = is_widgets != was_widgets;
             was_widgets = is_widgets;
+            let is_controls = matches!(next_state, IslandState::Expanded(ActiveTab::Controls));
+            let controls_changed = is_controls != was_controls;
+            was_controls = is_controls;
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(ui) = weak.upgrade() {
                     apply_state_to_ui(&ui, &controller, hwnd_ref.as_ref(), &next_state);
@@ -2536,6 +5044,9 @@ fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiErro
                 let _ = sync_tx.send(TrayUiMessage::SyncLiquidBackdrop);
                 if widgets_changed {
                     let _ = sync_tx.send(TrayUiMessage::WidgetsTabVisibilityChanged(is_widgets));
+                }
+                if controls_changed {
+                    let _ = sync_tx.send(TrayUiMessage::ControlsTabVisibilityChanged(is_controls));
                 }
             });
         }
@@ -3304,6 +5815,8 @@ const fn tab_to_index(tab: ActiveTab) -> i32 {
         ActiveTab::Timer => 4,
         ActiveTab::Launcher => 5,
         ActiveTab::Widgets => 6,
+        ActiveTab::Assistant => 7,
+        ActiveTab::Controls => 8,
     }
 }
 
@@ -3559,30 +6072,87 @@ fn apply_sys_stats_to_settings(win: &SettingsWindow, stats: SystemStatsSnapshot)
     win.set_widget_sys_ram_text(SharedString::from(format!("{}%", stats.ram_percent)));
 }
 
+fn spawn_power_refresh(
+    rt_handle: &tokio::runtime::Handle,
+    ui_msg_tx: &mpsc::UnboundedSender<TrayUiMessage>,
+) {
+    let tx = ui_msg_tx.clone();
+    rt_handle.spawn_blocking(move || {
+        let power = read_system_power_status();
+        let _ = tx.send(TrayUiMessage::PowerInfoLoaded(power));
+    });
+}
+
+fn spawn_widget_stats_sample(
+    reader: &Arc<Mutex<SystemStatsReader>>,
+    inflight: &Arc<AtomicBool>,
+    rt_handle: &tokio::runtime::Handle,
+    ui_msg_tx: &mpsc::UnboundedSender<TrayUiMessage>,
+) {
+    if inflight.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let reader_bg = Arc::clone(reader);
+    let inflight_bg = Arc::clone(inflight);
+    let tx = ui_msg_tx.clone();
+    rt_handle.spawn_blocking(move || {
+        let stats = match reader_bg.lock() {
+            Ok(mut guard) => guard.sample(),
+            Err(poisoned) => poisoned.into_inner().sample(),
+        };
+        inflight_bg.store(false, Ordering::Release);
+        let _ = tx.send(TrayUiMessage::WidgetStatsLoaded(stats));
+    });
+}
+
+fn spawn_launcher_icon_loads(
+    paths: Vec<String>,
+    rt_handle: &tokio::runtime::Handle,
+    ui_msg_tx: &mpsc::UnboundedSender<TrayUiMessage>,
+) {
+    if paths.is_empty() {
+        return;
+    }
+    let tx = ui_msg_tx.clone();
+    rt_handle.spawn_blocking(move || {
+        let icons = paths
+            .into_iter()
+            .map(|path| {
+                let rgba = extract_file_icon_rgba(Path::new(&path));
+                (path, rgba)
+            })
+            .collect();
+        let _ = tx.send(TrayUiMessage::LauncherIconsLoaded(icons));
+    });
+}
+
 #[allow(clippy::too_many_arguments)]
 fn sync_widget_stats_gating(
     config: &AppConfig,
     island_widgets_active: bool,
     settings_widgets_active: bool,
-    reader: &mut SystemStatsReader,
-    last_stats: &mut SystemStatsSnapshot,
+    reader: &Arc<Mutex<SystemStatsReader>>,
+    inflight: &Arc<AtomicBool>,
+    last_stats: &SystemStatsSnapshot,
     stats_timer: &Timer,
     timer_running: &mut bool,
     app_weak: &Weak<IslandWindow>,
     settings_cell: &Rc<RefCell<Option<SettingsWindow>>>,
     ui_msg_tx: &mpsc::UnboundedSender<TrayUiMessage>,
+    rt_handle: &tokio::runtime::Handle,
 ) {
     let needed = config.has_system_stats_widget()
         && (island_widgets_active || settings_widgets_active);
     if needed {
         if !*timer_running {
-            *last_stats = reader.sample();
+            // Immediately render cached snapshot (0ms UI thread); sample fresh Win32 stats off-thread.
             if let Some(ui) = app_weak.upgrade() {
                 apply_sys_stats_to_island(&ui, *last_stats);
             }
             if let Some(settings_win) = settings_cell.borrow().as_ref() {
                 apply_sys_stats_to_settings(settings_win, *last_stats);
             }
+            spawn_widget_stats_sample(reader, inflight, rt_handle, ui_msg_tx);
             let tx = ui_msg_tx.clone();
             stats_timer.start(TimerMode::Repeated, Duration::from_secs(1), move || {
                 let _ = tx.send(TrayUiMessage::WidgetStatsTick);
@@ -3591,7 +6161,10 @@ fn sync_widget_stats_gating(
         }
     } else if *timer_running {
         stats_timer.stop();
-        reader.reset();
+        match reader.lock() {
+            Ok(mut guard) => guard.reset(),
+            Err(poisoned) => poisoned.into_inner().reset(),
+        }
         *timer_running = false;
     }
 }
@@ -3616,13 +6189,14 @@ fn sync_live_preview_to_settings_window(
 }
 
 const CURRENT_RELEASE_SUMMARY: &str = concat!(
-    "VeilX v",
+    "# VeilX v",
     env!("CARGO_PKG_VERSION"),
     "\n\n",
-    "• 2×2 modüler ve slot bazlı Widget sistemi (Saat/Dünya Saati, Hava, Görevler, Pil, Sayaç, Win32 CPU/RAM, Fotoğraf)\n",
-    "• Ayarlar içi 1:1 canlı ada önizlemesi (Görünüm, GameStrip, Widget'lar)\n",
-    "• İsteğe bağlı GitHub Releases güncelleme denetleyici ve SHA-256 doğrulamalı kurulum\n",
-    "• GPU TDR otomatik kurtarma ve DWM şeffaf pencere çerçeve koruması"
+    "## Öne Çıkan Yenilikler\n",
+    "- **31 Aksiyonlu Yapay Zekâ Asistanı (Local & Bulut):** Ollama, LM Studio, llama.cpp, Groq, Gemini, OpenAI, Claude, Grok ve OpenRouter desteği; sağlayıcı bazlı Windows Credential Manager izolasyonu, aramalı model seçici ve Rust taraflı Halüsinasyon Kilidi.\n",
+    "- **Windows 11 Kontrol Merkezi (`Kontroller`):** Dikey Parlaklık ve Ses kaydırıcıları, Wi-Fi, Bluetooth, Gece Işığı, canlı Odak durumu, Pil ve 3'lü Güç Modu (`Pil | Dengeli | Performans`).\n",
+    "- **Lucide İkon Sistemi & Akıcı Hover:** Tüm arayüzde tek tip, ince çizgili resmi Lucide Icons (ISC) seti, sabit tuval Liquid Glass swapchain ve soğuk-başlangıç ön ısıtmasıyla sıfır takılma.\n",
+    "- **2×2 Modüler Widget'lar & 1:1 Canlı Önizleme:** Slot bazlı Saat/Dünya Saati, Hava, Görevler, Pil, Sayaç, CPU/RAM ve Fotoğraf kartları."
 );
 
 fn current_version_summary() -> &'static str {
@@ -3669,7 +6243,356 @@ fn apply_update_state_to_settings(win: &SettingsWindow, state: &UpdateUiState) {
             .is_some(),
     );
     win.set_update_notes_title(SharedString::from(state.notes_title.as_str()));
-    win.set_update_release_notes(SharedString::from(state.release_notes.as_str()));
+    let parsed_lines: Vec<ReleaseNoteLine> = parse_release_notes(&state.release_notes)
+        .into_iter()
+        .map(|block| ReleaseNoteLine {
+            kind: block.kind.to_index(),
+            lead: SharedString::from(block.lead),
+            text: SharedString::from(block.text),
+        })
+        .collect();
+    win.set_update_release_note_lines(ModelRc::from(Rc::new(VecModel::from(parsed_lines))));
+}
+
+fn resolve_assistant_target(profile: &AssistantProfile) -> AssistantRequestTarget {
+    let api_key = if profile.provider_preset.shows_api_key() {
+        load_provider_api_key(profile.provider_preset).ok().flatten()
+    } else {
+        None
+    };
+    AssistantRequestTarget {
+        profile: profile.clone(),
+        api_key,
+    }
+}
+
+fn sync_assistant_to_island(app: &IslandWindow, config: &AppConfig) {
+    app.set_assistant_enabled(config.assistant.enabled);
+    let active_name = config
+        .assistant
+        .active_profile()
+        .map(|p| {
+            if p.model.trim().is_empty() {
+                p.provider_preset.label().to_owned()
+            } else {
+                format!("{} · {}", p.provider_preset.label(), p.model.trim())
+            }
+        })
+        .unwrap_or_else(|| "Ollama".to_owned());
+    app.set_assistant_profile_name(SharedString::from(active_name));
+}
+
+fn surface_theme_display_name(surface: SurfaceTheme) -> &'static str {
+    match surface {
+        SurfaceTheme::Black => "Siyah",
+        SurfaceTheme::Graphite => "Grafit",
+        SurfaceTheme::Rose => "Rosé",
+        SurfaceTheme::Lavender => "Lavanta",
+        SurfaceTheme::Peach => "Şeftali",
+        SurfaceTheme::Sakura => "Sakura",
+        SurfaceTheme::Liquid => "Liquid",
+    }
+}
+
+fn tab_index_display_name(tab_idx: i32) -> &'static str {
+    match tab_idx {
+        0 => "Medya",
+        1 => "Raf",
+        2 => "Pano",
+        3 => "Deck",
+        4 => "Sayaç",
+        5 => "Başlatıcı",
+        6 => "Widget'lar",
+        7 => "Asistan",
+        8 => "Kontroller",
+        _ => "Ada",
+    }
+}
+
+fn apply_controls_snapshot_to_island(app: &IslandWindow, snap: &ControlsSnapshot) {
+    app.set_ctrl_brightness_available(snap.brightness.is_some());
+    if let Some(br) = snap.brightness {
+        app.set_ctrl_brightness_percent(i32::from(br.min(100)));
+    }
+    app.set_ctrl_wifi_available(snap.wifi_enabled.is_some());
+    app.set_ctrl_wifi_enabled(snap.wifi_enabled.unwrap_or(false));
+    app.set_ctrl_bluetooth_available(snap.bluetooth_enabled.is_some());
+    app.set_ctrl_bluetooth_enabled(snap.bluetooth_enabled.unwrap_or(false));
+    app.set_ctrl_night_light_available(snap.night_light_enabled.is_some());
+    app.set_ctrl_night_light_enabled(snap.night_light_enabled.unwrap_or(false));
+    app.set_ctrl_focus_available(snap.focus_enabled.is_some());
+    app.set_ctrl_focus_enabled(snap.focus_enabled.unwrap_or(false));
+    app.set_battery_has_battery(snap.battery_percent.is_some());
+    if let Some(pct) = snap.battery_percent {
+        app.set_battery_percent(i32::from(pct.min(100)));
+    }
+    app.set_ctrl_battery_plugged_in(snap.battery_plugged_in);
+    app.set_ctrl_power_mode(snap.power_mode.to_index());
+}
+
+fn apply_fast_controls_to_island(
+    app: &IslandWindow,
+    fast: &FastControlsSnapshot,
+    allow_brightness: bool,
+    allow_volume: bool,
+) {
+    if allow_brightness {
+        if let Some(br) = fast.brightness_lcd {
+            app.set_ctrl_brightness_available(true);
+            app.set_ctrl_brightness_percent(i32::from(br.min(100)));
+        }
+    }
+    if allow_volume {
+        app.set_audio_volume(f32::from(fast.volume.min(100)) / 100.0);
+        app.set_audio_muted(fast.volume_muted);
+    }
+    app.set_ctrl_night_light_available(fast.night_light_enabled.is_some());
+    app.set_ctrl_night_light_enabled(fast.night_light_enabled.unwrap_or(false));
+    app.set_ctrl_focus_available(fast.focus_enabled.is_some());
+    app.set_ctrl_focus_enabled(fast.focus_enabled.unwrap_or(false));
+    app.set_battery_has_battery(fast.battery_percent.is_some());
+    if let Some(pct) = fast.battery_percent {
+        app.set_battery_percent(i32::from(pct.min(100)));
+    }
+    app.set_ctrl_battery_plugged_in(fast.battery_plugged_in);
+    app.set_ctrl_power_mode(fast.power_mode.to_index());
+}
+
+fn show_controls_error_toast(
+    app_weak: &Weak<IslandWindow>,
+    error_timer: &Timer,
+    msg_tx: &mpsc::UnboundedSender<TrayUiMessage>,
+    message: &str,
+) {
+    if let Some(ui) = app_weak.upgrade() {
+        ui.set_ctrl_error_text(SharedString::from(message));
+    }
+    let tx = msg_tx.clone();
+    error_timer.start(TimerMode::SingleShot, Duration::from_secs(3), move || {
+        let _ = tx.send(TrayUiMessage::ControlsClearError);
+    });
+}
+
+fn build_live_assistant_context(
+    app: Option<&IslandWindow>,
+    config: &AppConfig,
+    widget_timers: &[WidgetTimerRuntime; WIDGET_SLOT_COUNT],
+    weather: Option<&WeatherSnapshot>,
+    shelf_items: &[ShelfItem],
+    todo_list: &TodoList,
+) -> AssistantLiveContext {
+    let now = Local::now();
+    let local_datetime = Some(format!(
+        "{:02}.{:02}.{} {} {:02}:{:02}",
+        now.day(),
+        now.month(),
+        now.year(),
+        turkish_weekday_short(now.weekday().num_days_from_monday()),
+        now.hour(),
+        now.minute(),
+    ));
+
+    let weather_text = weather.map(|w| {
+        if w.city.trim().is_empty() {
+            format!("{}°C {}", w.temp_c, w.kind.label_tr())
+        } else {
+            format!("{} {}°C {}", w.city.trim(), w.temp_c, w.kind.label_tr())
+        }
+    });
+
+    let volume_muted = app.map(IslandWindow::get_audio_muted);
+    let volume_percent = app.map(|ui| {
+        let pct = (ui.get_audio_volume().clamp(0.0, 1.0) * 100.0).round() as i32;
+        u8::try_from(pct.clamp(0, 100)).unwrap_or(0)
+    });
+    let mic_muted = app.and_then(|ui| ui.get_mic_available().then(|| ui.get_mic_muted()));
+
+    let timer_summary = if let Some(ui) = app {
+        if ui.get_timer_running() {
+            Some(format!("Çalışıyor ({})", ui.get_timer_display_text()))
+        } else if ui.get_timer_paused() {
+            Some(format!("Duraklatıldı ({})", ui.get_timer_display_text()))
+        } else if ui.get_timer_finished() {
+            Some("Tamamlandı".to_owned())
+        } else if let Some(running_widget) = widget_timers.iter().find(|t| t.is_running()) {
+            Some(format!(
+                "Çalışıyor ({})",
+                format_mm_ss(running_widget.remaining_secs())
+            ))
+        } else {
+            Some("Kapalı".to_owned())
+        }
+    } else if let Some(running_widget) = widget_timers.iter().find(|t| t.is_running()) {
+        Some(format!(
+            "Çalışıyor ({})",
+            format_mm_ss(running_widget.remaining_secs())
+        ))
+    } else {
+        Some("Kapalı".to_owned())
+    };
+
+    let active_tab = app.map(|ui| tab_index_display_name(ui.get_active_tab()).to_owned());
+    let theme = Some(surface_theme_display_name(config.appearance.surface).to_owned());
+    let available_themes = vec![
+        "Siyah".to_owned(),
+        "Grafit".to_owned(),
+        "Rosé".to_owned(),
+        "Lavanta".to_owned(),
+        "Şeftali".to_owned(),
+        "Sakura".to_owned(),
+        "Liquid".to_owned(),
+    ];
+    let launcher_apps: Vec<String> = config
+        .launcher_slots
+        .iter()
+        .flatten()
+        .map(|app| app.name.clone())
+        .collect();
+    let shelf_names: Vec<String> = shelf_items
+        .iter()
+        .map(|item| item.file_name.clone())
+        .collect();
+    let todos: Vec<String> = todo_list
+        .items()
+        .iter()
+        .map(|item| {
+            let mark = if item.done { "☑" } else { "☐" };
+            format!("{mark} {}", item.text)
+        })
+        .collect();
+
+    AssistantLiveContext {
+        local_datetime,
+        weather: weather_text,
+        cpu_percent: None,
+        ram_percent: None,
+        battery_summary: None,
+        volume_percent,
+        volume_muted,
+        mic_muted,
+        timer_summary,
+        active_tab,
+        theme,
+        available_themes,
+        launcher_apps,
+        shelf_items: shelf_names,
+        todos,
+        brightness_percent: None,
+        wifi_enabled: None,
+        bluetooth_enabled: None,
+        night_light_enabled: None,
+        focus_enabled: None,
+        power_mode: None,
+    }
+}
+
+fn should_auto_scan_assistant(config: &AppConfig, draft_preset: AssistantProviderPreset) -> bool {
+    if !config.assistant.enabled {
+        return false;
+    }
+    if draft_preset.supports_local_model_scan() {
+        return true;
+    }
+    if draft_preset.provider_kind() == AssistantProviderKind::Cloud {
+        return has_provider_api_key(draft_preset);
+    }
+    false
+}
+
+fn apply_assistant_model_filter(win: &SettingsWindow, discovered_models: &[String], query: &str) {
+    let needle = query.trim().to_ascii_lowercase();
+    let filtered: Vec<SharedString> = discovered_models
+        .iter()
+        .filter(|m| needle.is_empty() || m.to_ascii_lowercase().contains(&needle))
+        .map(|m| SharedString::from(m.as_str()))
+        .collect();
+    win.set_assistant_filtered_models(ModelRc::from(Rc::new(VecModel::from(filtered))));
+}
+
+#[allow(clippy::too_many_arguments)]
+fn sync_assistant_to_settings(
+    win: &SettingsWindow,
+    config: &AppConfig,
+    draft_kind: AssistantProviderKind,
+    draft_preset: AssistantProviderPreset,
+    scanning: bool,
+    discovered_models: &[String],
+    scan_message: &str,
+    test_status: i32,
+    test_message: &str,
+    override_fields: Option<(&str, &str)>,
+) {
+    win.set_assistant_enabled(config.assistant.enabled);
+    win.set_assistant_edit_kind(draft_kind.to_index());
+    win.set_assistant_edit_preset(draft_preset.to_mode_index());
+    win.set_assistant_model_placeholder(SharedString::from(draft_preset.model_placeholder()));
+    win.set_assistant_scanning(scanning);
+    let model_list: Vec<SharedString> = discovered_models
+        .iter()
+        .map(|m| SharedString::from(m.as_str()))
+        .collect();
+    win.set_assistant_discovered_models(ModelRc::from(Rc::new(VecModel::from(model_list))));
+    let current_filter = if override_fields.is_some() {
+        win.set_assistant_model_filter(SharedString::from(""));
+        String::new()
+    } else {
+        win.get_assistant_model_filter().to_string()
+    };
+    apply_assistant_model_filter(win, discovered_models, &current_filter);
+    win.set_assistant_scan_message(SharedString::from(scan_message));
+    win.set_assistant_test_status(test_status);
+    win.set_assistant_test_message(SharedString::from(test_message));
+
+    let has_key = has_provider_api_key(draft_preset);
+    win.set_assistant_edit_has_key(has_key);
+
+    if let Some((base_url, model)) = override_fields {
+        win.set_assistant_edit_base_url(SharedString::from(base_url));
+        win.set_assistant_edit_model(SharedString::from(model));
+        win.set_assistant_edit_api_key(SharedString::from(""));
+    }
+}
+
+fn format_system_status_summary(
+    metric: AssistantStatusMetric,
+    stats: SystemStatsSnapshot,
+    power: SystemPowerInfo,
+) -> (String, String) {
+    let battery_text = if power.has_battery {
+        if power.charging {
+            format!("Pil %{} (Şarj)", power.percent)
+        } else {
+            format!("Pil %{}", power.percent)
+        }
+    } else {
+        "AC Güç".to_owned()
+    };
+
+    match metric {
+        AssistantStatusMetric::Cpu => (
+            format!("CPU %{}", stats.cpu_percent),
+            format!("CPU %{}", stats.cpu_percent),
+        ),
+        AssistantStatusMetric::Ram => (
+            format!("RAM %{}", stats.ram_percent),
+            format!(
+                "RAM %{} ({:.1}/{:.1} GB)",
+                stats.ram_percent, stats.ram_used_gb, stats.ram_total_gb
+            ),
+        ),
+        AssistantStatusMetric::Battery => (battery_text.clone(), battery_text),
+        AssistantStatusMetric::All => (
+            format!("CPU %{} · RAM %{}", stats.cpu_percent, stats.ram_percent),
+            format!(
+                "CPU %{} · RAM %{} ({:.1}/{:.1} GB) · {}",
+                stats.cpu_percent,
+                stats.ram_percent,
+                stats.ram_used_gb,
+                stats.ram_total_gb,
+                battery_text
+            ),
+        ),
+    }
 }
 
 /// Lazily constructed procedural album cover + ambient backdrop for `SettingsWindow` when no
@@ -4287,6 +7210,74 @@ fn open_or_focus_settings_window(
         });
     }
     {
+        let tx = ui_msg_tx.clone();
+        win.on_assistant_toggle_enabled(move || {
+            let _ = tx.send(TrayUiMessage::AssistantToggleEnabled);
+        });
+    }
+    {
+        let tx = ui_msg_tx.clone();
+        win.on_assistant_mode_changed(move |kind| {
+            let _ = tx.send(TrayUiMessage::AssistantModeChanged(kind));
+        });
+    }
+    {
+        let tx = ui_msg_tx.clone();
+        win.on_assistant_preset_changed(move |preset| {
+            let _ = tx.send(TrayUiMessage::AssistantPresetChanged(preset));
+        });
+    }
+    {
+        let tx = ui_msg_tx.clone();
+        win.on_assistant_scan_models(move |base_url, api_key| {
+            let _ = tx.send(TrayUiMessage::AssistantScanModels {
+                base_url: base_url.to_string(),
+                api_key: api_key.to_string(),
+            });
+        });
+    }
+    {
+        let tx = ui_msg_tx.clone();
+        win.on_assistant_api_key_committed(move |base_url, api_key| {
+            let _ = tx.send(TrayUiMessage::AssistantScanModels {
+                base_url: base_url.to_string(),
+                api_key: api_key.to_string(),
+            });
+        });
+    }
+    {
+        let tx = ui_msg_tx.clone();
+        win.on_assistant_model_filter_changed(move |query| {
+            let _ = tx.send(TrayUiMessage::AssistantModelFilterChanged(query.to_string()));
+        });
+    }
+    {
+        let tx = ui_msg_tx.clone();
+        win.on_assistant_save(move |base_url, model, api_key| {
+            let _ = tx.send(TrayUiMessage::AssistantSaveConfig {
+                base_url: base_url.to_string(),
+                model: model.to_string(),
+                api_key: api_key.to_string(),
+            });
+        });
+    }
+    {
+        let tx = ui_msg_tx.clone();
+        win.on_assistant_clear_api_key(move || {
+            let _ = tx.send(TrayUiMessage::AssistantClearApiKey);
+        });
+    }
+    {
+        let tx = ui_msg_tx.clone();
+        win.on_assistant_test(move |base_url, model, api_key| {
+            let _ = tx.send(TrayUiMessage::AssistantTestConfig {
+                base_url: base_url.to_string(),
+                model: model.to_string(),
+                api_key: api_key.to_string(),
+            });
+        });
+    }
+    {
         let tx = ui_msg_tx;
         win.on_open_config(move || {
             let _ = tx.send(TrayUiMessage::SettingsOpenConfig);
@@ -4542,6 +7533,15 @@ fn apply_state_to_ui(
         app.set_todo_draft(SharedString::from(""));
         set_window_keyboard_focusable(island_hwnd.load(Ordering::Acquire), false);
     }
+    if !matches!(state, IslandState::Expanded(ActiveTab::Assistant)) && app.get_assistant_editing() {
+        app.set_assistant_editing(false);
+        set_window_keyboard_focusable(island_hwnd.load(Ordering::Acquire), false);
+    } else if matches!(state, IslandState::Expanded(ActiveTab::Assistant))
+        && !app.get_assistant_editing()
+    {
+        app.set_assistant_editing(true);
+        set_window_keyboard_focusable(island_hwnd.load(Ordering::Acquire), true);
+    }
     match state {
         IslandState::Hidden => {}
         IslandState::Collapsed => app.set_view_mode(0),
@@ -4645,13 +7645,30 @@ thread_local! {
         RefCell::new(HashMap::new());
 }
 
-fn update_launcher_slots_model(app: &IslandWindow, slots: &[Option<LauncherApp>]) {
+fn insert_launcher_icons_rgba(icons: NamedRgbaEntries) {
+    LAUNCHER_ICON_CACHE.with(|cache_cell| {
+        let mut cache = cache_cell.borrow_mut();
+        for (path, rgba_opt) in icons {
+            let img = rgba_opt.map(|(w, h, rgba)| {
+                let buf =
+                    slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(&rgba, w, h);
+                slint::Image::from_rgba8(buf)
+            });
+            cache.insert(path, img);
+        }
+    });
+}
+
+/// Updates the Launcher slot model strictly from in-memory cached icons (0ms UI-thread I/O)
+/// and returns any uncached application paths to extract on a background worker thread.
+fn update_launcher_slots_model(app: &IslandWindow, slots: &[Option<LauncherApp>]) -> Vec<String> {
     let active_paths: HashSet<&str> = slots
         .iter()
         .filter_map(Option::as_ref)
         .map(|entry| entry.path.as_str())
         .collect();
 
+    let mut missing_paths: Vec<String> = Vec::new();
     let mapped: Vec<LauncherSlotData> = LAUNCHER_ICON_CACHE.with(|cache_cell| {
         let mut cache = cache_cell.borrow_mut();
         cache.retain(|path, _| active_paths.contains(path.as_str()));
@@ -4661,17 +7678,15 @@ fn update_launcher_slots_model(app: &IslandWindow, slots: &[Option<LauncherApp>]
                 let slot_idx = i32::try_from(idx).unwrap_or(0);
                 match slots.get(idx).and_then(Option::as_ref) {
                     Some(entry) => {
-                        let icon_opt = cache
-                            .entry(entry.path.clone())
-                            .or_insert_with(|| {
-                                extract_file_icon_rgba(Path::new(&entry.path)).map(
-                                    |(w, h, rgba)| {
-                                        let buf = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(&rgba, w, h);
-                                        slint::Image::from_rgba8(buf)
-                                    },
-                                )
-                            })
-                            .clone();
+                        let icon_opt = match cache.get(&entry.path) {
+                            Some(cached) => cached.clone(),
+                            None => {
+                                if !missing_paths.iter().any(|p| p == &entry.path) {
+                                    missing_paths.push(entry.path.clone());
+                                }
+                                None
+                            }
+                        };
                         let initial = entry
                             .name
                             .chars()
@@ -4702,6 +7717,7 @@ fn update_launcher_slots_model(app: &IslandWindow, slots: &[Option<LauncherApp>]
     });
 
     app.set_launcher_slots(ModelRc::from(Rc::new(VecModel::from(mapped))));
+    missing_paths
 }
 
 fn screenshots_output_dir() -> PathBuf {
@@ -4766,7 +7782,9 @@ const fn shelf_file_kind_index(kind: ShelfFileKind) -> i32 {
     }
 }
 
-fn update_shelf_model(app: &IslandWindow, items: &[ShelfItem]) {
+/// Updates the Shelf UI model strictly from in-memory cached thumbnails (0ms UI-thread I/O)
+/// and returns any uncached image file paths to decode on a background worker thread.
+fn update_shelf_model(app: &IslandWindow, items: &[ShelfItem]) -> Vec<PathBuf> {
     let classified: Vec<(ShelfFileKind, String)> = items
         .iter()
         .map(|item| classify_shelf_item(&item.file_name, item.is_dir))
@@ -4779,6 +7797,7 @@ fn update_shelf_model(app: &IslandWindow, items: &[ShelfItem]) {
         .map(|(item, _)| item.path.to_string_lossy().into_owned())
         .collect();
 
+    let mut missing_paths: Vec<PathBuf> = Vec::new();
     let mapped: Vec<ShelfItemData> = SHELF_THUMB_CACHE.with(|cache_cell| {
         let mut cache = cache_cell.borrow_mut();
         let active_refs: HashSet<&str> = active_image_keys.iter().map(String::as_str).collect();
@@ -4788,9 +7807,15 @@ fn update_shelf_model(app: &IslandWindow, items: &[ShelfItem]) {
             .iter()
             .zip(classified.iter())
             .map(|(item, (kind, badge))| {
-                // Zero disk I/O for non-image shelf entries.
+                // Zero disk I/O on UI thread: read only already-decoded thumbnails.
                 let thumb_opt = if !item.is_dir && *kind == ShelfFileKind::Image {
-                    cache.get_or_load(&item.path)
+                    let key = item.path.to_string_lossy();
+                    if cache.contains(key.as_ref()) {
+                        cache.get_cached(key.as_ref())
+                    } else {
+                        missing_paths.push(item.path.clone());
+                        None
+                    }
                 } else {
                     None
                 };
@@ -4814,6 +7839,7 @@ fn update_shelf_model(app: &IslandWindow, items: &[ShelfItem]) {
     });
     let model = Rc::new(VecModel::from(mapped));
     app.set_shelf_items(ModelRc::from(model));
+    missing_paths
 }
 
 thread_local! {
@@ -4867,7 +7893,13 @@ fn format_card_body_text(content: &str) -> String {
     out
 }
 
-fn update_clipboard_model(app: &IslandWindow, items: &[ClipboardItem], filter: i32) {
+/// Updates the Clipboard UI model strictly from in-memory cached thumbnails (0ms UI-thread I/O)
+/// and returns `(missing_image_paths, missing_file_image_paths)` to decode off the UI thread.
+fn update_clipboard_model(
+    app: &IslandWindow,
+    items: &[ClipboardItem],
+    filter: i32,
+) -> (Vec<String>, Vec<PathBuf>) {
     // Retain thumbnails across ALL persisted items so switching filters never evicts cached PNGs.
     let active_paths: HashSet<&str> = items
         .iter()
@@ -4888,6 +7920,8 @@ fn update_clipboard_model(app: &IslandWindow, items: &[ClipboardItem], filter: i
 
     let now_ms = i64::try_from(current_unix_ms()).unwrap_or(i64::MAX);
     let default_card_color = slint::Color::from_rgb_u8(0x20, 0x20, 0x24);
+    let mut missing_images: Vec<String> = Vec::new();
+    let mut missing_file_images: Vec<PathBuf> = Vec::new();
 
     let mapped: Vec<ClipboardItemData> = CLIPBOARD_THUMB_CACHE.with(|cell| {
         let mut cache = cell.borrow_mut();
@@ -4918,24 +7952,38 @@ fn update_clipboard_model(app: &IslandWindow, items: &[ClipboardItem], filter: i
                         .unwrap_or_else(|| if item.primary_is_dir { "DIR" } else { "FILE" }.to_owned());
 
                     let (thumbnail, has_thumbnail) = if card_kind == ClipboardCardKind::Image {
-                        match item
-                            .image_path
-                            .as_deref()
-                            .and_then(|path| cache.get_or_load(path))
-                        {
-                            Some(img) => (img, true),
+                        match item.image_path.as_deref() {
+                            Some(path) if cache.contains(path) => match cache.get_cached(path) {
+                                Some(img) => (img, true),
+                                None => (slint::Image::default(), false),
+                            },
+                            Some(path) => {
+                                if !missing_images.iter().any(|p| p == path) {
+                                    missing_images.push(path.to_owned());
+                                }
+                                (slint::Image::default(), false)
+                            }
                             None => (slint::Image::default(), false),
                         }
                     } else if card_kind == ClipboardCardKind::Files
                         && !item.primary_is_dir
                         && file_kind_enum == ShelfFileKind::Image
                     {
-                        match item
-                            .files
-                            .first()
-                            .and_then(|path| file_cache.get_or_load(path))
-                        {
-                            Some(img) => (img, true),
+                        match item.files.first() {
+                            Some(path) => {
+                                let key = path.to_string_lossy();
+                                if file_cache.contains(key.as_ref()) {
+                                    match file_cache.get_cached(key.as_ref()) {
+                                        Some(img) => (img, true),
+                                        None => (slint::Image::default(), false),
+                                    }
+                                } else {
+                                    if !missing_file_images.iter().any(|p| p == path) {
+                                        missing_file_images.push(path.clone());
+                                    }
+                                    (slint::Image::default(), false)
+                                }
+                            }
                             None => (slint::Image::default(), false),
                         }
                     } else {
@@ -5037,6 +8085,7 @@ fn update_clipboard_model(app: &IslandWindow, items: &[ClipboardItem], filter: i
 
     let model = Rc::new(VecModel::from(mapped));
     app.set_clipboard_items(ModelRc::from(model));
+    (missing_images, missing_file_images)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -5063,6 +8112,8 @@ fn wire_ui_callbacks(
                 4 => ActiveTab::Timer,
                 5 => ActiveTab::Launcher,
                 6 => ActiveTab::Widgets,
+                7 => ActiveTab::Assistant,
+                8 => ActiveTab::Controls,
                 _ => ActiveTab::Media,
             };
             if tab != ActiveTab::Timer {
@@ -5080,6 +8131,17 @@ fn wire_ui_callbacks(
                         ui.set_todo_draft(SharedString::from(""));
                         set_window_keyboard_focusable(hwnd_ref.load(Ordering::Acquire), false);
                     }
+                }
+            }
+            if tab == ActiveTab::Assistant {
+                if let Some(ui) = weak.upgrade() {
+                    ui.set_assistant_editing(true);
+                }
+                set_window_keyboard_focusable(hwnd_ref.load(Ordering::Acquire), true);
+            } else if let Some(ui) = weak.upgrade() {
+                if ui.get_assistant_editing() {
+                    ui.set_assistant_editing(false);
+                    set_window_keyboard_focusable(hwnd_ref.load(Ordering::Acquire), false);
                 }
             }
             let _ = tx.try_send(IslandCommand::SelectTab(tab));
@@ -5437,6 +8499,50 @@ fn wire_ui_callbacks(
     }
     {
         let tray_tx = tray_msg_tx.clone();
+        app.on_controls_set_brightness(move |pct| {
+            let clamped = u8::try_from(pct.clamp(0, 100)).unwrap_or(0);
+            let _ = tray_tx.send(TrayUiMessage::ControlsSetBrightness(clamped));
+        });
+    }
+    {
+        let tray_tx = tray_msg_tx.clone();
+        app.on_controls_set_volume(move |pct| {
+            let clamped = u8::try_from(pct.clamp(0, 100)).unwrap_or(0);
+            let _ = tray_tx.send(TrayUiMessage::ControlsSetVolume(clamped));
+        });
+    }
+    {
+        let tray_tx = tray_msg_tx.clone();
+        app.on_controls_toggle_wifi(move || {
+            let _ = tray_tx.send(TrayUiMessage::ControlsToggleWifi);
+        });
+    }
+    {
+        let tray_tx = tray_msg_tx.clone();
+        app.on_controls_toggle_bluetooth(move || {
+            let _ = tray_tx.send(TrayUiMessage::ControlsToggleBluetooth);
+        });
+    }
+    {
+        let tray_tx = tray_msg_tx.clone();
+        app.on_controls_toggle_night_light(move || {
+            let _ = tray_tx.send(TrayUiMessage::ControlsToggleNightLight);
+        });
+    }
+    {
+        let tray_tx = tray_msg_tx.clone();
+        app.on_controls_toggle_focus(move || {
+            let _ = tray_tx.send(TrayUiMessage::ControlsToggleFocus);
+        });
+    }
+    {
+        let tray_tx = tray_msg_tx.clone();
+        app.on_controls_set_power_mode(move |idx| {
+            let _ = tray_tx.send(TrayUiMessage::ControlsSetPowerMode(idx));
+        });
+    }
+    {
+        let tray_tx = tray_msg_tx.clone();
         app.on_widget_todo_toggle(move |id| {
             if let Ok(item_id) = u64::try_from(id) {
                 let _ = tray_tx.send(TrayUiMessage::WidgetTodoToggle(item_id));
@@ -5479,11 +8585,23 @@ fn wire_ui_callbacks(
         });
     }
     {
-        let tray_tx = tray_msg_tx;
+        let tray_tx = tray_msg_tx.clone();
         app.on_widget_photo_pick_requested(move |slot| {
             if let Ok(slot_idx) = usize::try_from(slot) {
                 let _ = tray_tx.send(TrayUiMessage::PickWidgetPhoto(slot_idx));
             }
+        });
+    }
+    {
+        let hwnd_ref = Arc::clone(&island_hwnd);
+        app.on_assistant_editing_changed(move |editing| {
+            set_window_keyboard_focusable(hwnd_ref.load(Ordering::Acquire), editing);
+        });
+    }
+    {
+        let tray_tx = tray_msg_tx;
+        app.on_assistant_submit(move |prompt| {
+            let _ = tray_tx.send(TrayUiMessage::AssistantSubmit(prompt.to_string()));
         });
     }
     {

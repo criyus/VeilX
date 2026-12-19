@@ -167,6 +167,222 @@ pub enum UpdateCheckOutcome {
     Failed(String),
 }
 
+/// Visual block classification for parsed GitHub Release notes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReleaseNoteKind {
+    Heading1,
+    Heading2,
+    Divider,
+    Bullet,
+    SubBullet,
+    CodeLine,
+    Paragraph,
+}
+
+impl ReleaseNoteKind {
+    /// Stable integer index matching `ReleaseNoteLine.kind` in Slint.
+    pub const fn to_index(self) -> i32 {
+        match self {
+            Self::Heading1 => 0,
+            Self::Heading2 => 1,
+            Self::Divider => 2,
+            Self::Bullet => 3,
+            Self::SubBullet => 4,
+            Self::CodeLine => 5,
+            Self::Paragraph => 6,
+        }
+    }
+}
+
+/// Single structured line/block produced by [`parse_release_notes`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReleaseNoteBlock {
+    pub kind: ReleaseNoteKind,
+    /// Optional bold prefix extracted from `**Lead:** body` or `**Lead** (body)` bullets.
+    pub lead: String,
+    /// Cleaned display text with raw Markdown tokens removed.
+    pub text: String,
+}
+
+fn strip_markdown_links(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+
+    while let Some(open_bracket) = rest.find('[') {
+        out.push_str(&rest[..open_bracket]);
+        let after_open = &rest[open_bracket + 1..];
+        let Some(close_bracket) = after_open.find(']') else {
+            out.push('[');
+            rest = after_open;
+            continue;
+        };
+        let label = &after_open[..close_bracket];
+        let after_close = &after_open[close_bracket + 1..];
+        if let Some(after_paren) = after_close.strip_prefix('(') {
+            if let Some(close_paren) = after_paren.find(')') {
+                out.push_str(label);
+                rest = &after_paren[close_paren + 1..];
+                continue;
+            }
+        }
+        out.push('[');
+        out.push_str(label);
+        out.push(']');
+        rest = after_close;
+    }
+
+    out.push_str(rest);
+    out
+}
+
+/// Strips inline Markdown formatting (`**`, `__`, `` ` ``) and simplifies `[label](url)` links.
+pub fn clean_inline_markdown(input: &str) -> String {
+    let unlinked = strip_markdown_links(input);
+    let no_bold = unlinked.replace("**", "").replace("__", "");
+    let no_code = no_bold.replace('`', "");
+    no_code.trim().to_owned()
+}
+
+fn split_bold_lead(raw_item: &str) -> (String, String) {
+    let trimmed = raw_item.trim();
+    if let Some(after_open) = trimmed.strip_prefix("**") {
+        if let Some(close_idx) = after_open.find("**") {
+            let bold_part = &after_open[..close_idx];
+            let remainder = &after_open[close_idx + 2..];
+            let (lead_raw, body_raw) = if let Some(after_colon) = remainder.strip_prefix(':') {
+                (format!("{bold_part}:"), after_colon)
+            } else {
+                (bold_part.to_owned(), remainder)
+            };
+            let lead = clean_inline_markdown(&lead_raw);
+            let body = clean_inline_markdown(body_raw);
+            if !lead.is_empty() {
+                return (lead, body);
+            }
+        }
+    }
+    (String::new(), clean_inline_markdown(trimmed))
+}
+
+fn is_horizontal_rule(trimmed: &str) -> bool {
+    let compact: String = trimmed.chars().filter(|c| !c.is_whitespace()).collect();
+    compact.len() >= 3
+        && (compact.bytes().all(|b| b == b'-') || compact.bytes().all(|b| b == b'*'))
+}
+
+/// Parses raw GitHub Release Markdown into clean, structured UI blocks without external crates.
+pub fn parse_release_notes(raw: &str) -> Vec<ReleaseNoteBlock> {
+    let mut blocks = Vec::new();
+    let mut in_code_block = false;
+
+    for raw_line in raw.lines() {
+        let line = raw_line.trim_end_matches('\r');
+        let trimmed = line.trim();
+
+        if trimmed.starts_with("```") {
+            in_code_block = !in_code_block;
+            continue;
+        }
+
+        if in_code_block {
+            if trimmed.is_empty() {
+                continue;
+            }
+            blocks.push(ReleaseNoteBlock {
+                kind: ReleaseNoteKind::CodeLine,
+                lead: String::new(),
+                text: line.trim_end().to_owned(),
+            });
+            continue;
+        }
+
+        if trimmed.is_empty() {
+            continue;
+        }
+
+        if is_horizontal_rule(trimmed) {
+            if !matches!(
+                blocks.last(),
+                Some(ReleaseNoteBlock {
+                    kind: ReleaseNoteKind::Divider,
+                    ..
+                })
+            ) {
+                blocks.push(ReleaseNoteBlock {
+                    kind: ReleaseNoteKind::Divider,
+                    lead: String::new(),
+                    text: String::new(),
+                });
+            }
+            continue;
+        }
+
+        if let Some(h1) = trimmed.strip_prefix("# ") {
+            let text = clean_inline_markdown(h1);
+            if !text.is_empty() {
+                blocks.push(ReleaseNoteBlock {
+                    kind: ReleaseNoteKind::Heading1,
+                    lead: String::new(),
+                    text,
+                });
+            }
+            continue;
+        }
+
+        if let Some(h_rest) = trimmed
+            .strip_prefix("### ")
+            .or_else(|| trimmed.strip_prefix("## "))
+            .or_else(|| trimmed.strip_prefix("#### "))
+        {
+            let text = clean_inline_markdown(h_rest);
+            if !text.is_empty() {
+                blocks.push(ReleaseNoteBlock {
+                    kind: ReleaseNoteKind::Heading2,
+                    lead: String::new(),
+                    text,
+                });
+            }
+            continue;
+        }
+
+        let leading_indent = line
+            .chars()
+            .take_while(|c| *c == ' ' || *c == '\t')
+            .map(|c| if c == '\t' { 4usize } else { 1usize })
+            .sum::<usize>();
+        if let Some(item_rest) = trimmed
+            .strip_prefix("- ")
+            .or_else(|| trimmed.strip_prefix("* "))
+            .or_else(|| trimmed.strip_prefix("• "))
+        {
+            let (lead, text) = split_bold_lead(item_rest);
+            if !lead.is_empty() || !text.is_empty() {
+                blocks.push(ReleaseNoteBlock {
+                    kind: if leading_indent >= 2 {
+                        ReleaseNoteKind::SubBullet
+                    } else {
+                        ReleaseNoteKind::Bullet
+                    },
+                    lead,
+                    text,
+                });
+            }
+            continue;
+        }
+
+        let cleaned = clean_inline_markdown(trimmed);
+        if !cleaned.is_empty() {
+            blocks.push(ReleaseNoteBlock {
+                kind: ReleaseNoteKind::Paragraph,
+                lead: String::new(),
+                text: cleaned,
+            });
+        }
+    }
+
+    blocks
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -250,6 +466,72 @@ mod tests {
         assert_eq!(
             parse_sha256_for_asset(&single, "VeilX-Setup-0.3.1.exe"),
             Some("c".repeat(64))
+        );
+    }
+
+    #[test]
+    fn release_notes_parser_handles_headings_bullets_code_links_and_dividers() {
+        let md = "\
+# VeilX `v0.3.0`
+
+---
+
+## Yenilikler
+- **Widget Sistemi:** `2x2` modüler düzen
+  - **Saat & Dünya Saati** (slot bazlı)
+* Düz madde [GitHub](https://github.com/criyus/VeilX) bağlantısı
+
+```powershell
+Get-FileHash .\\VeilX-Setup-0.3.0.exe -Algorithm SHA256
+```
+
+Normal __paragraf__ metni.
+";
+        let blocks = parse_release_notes(md);
+        assert_eq!(
+            blocks,
+            vec![
+                ReleaseNoteBlock {
+                    kind: ReleaseNoteKind::Heading1,
+                    lead: String::new(),
+                    text: "VeilX v0.3.0".to_owned(),
+                },
+                ReleaseNoteBlock {
+                    kind: ReleaseNoteKind::Divider,
+                    lead: String::new(),
+                    text: String::new(),
+                },
+                ReleaseNoteBlock {
+                    kind: ReleaseNoteKind::Heading2,
+                    lead: String::new(),
+                    text: "Yenilikler".to_owned(),
+                },
+                ReleaseNoteBlock {
+                    kind: ReleaseNoteKind::Bullet,
+                    lead: "Widget Sistemi:".to_owned(),
+                    text: "2x2 modüler düzen".to_owned(),
+                },
+                ReleaseNoteBlock {
+                    kind: ReleaseNoteKind::SubBullet,
+                    lead: "Saat & Dünya Saati".to_owned(),
+                    text: "(slot bazlı)".to_owned(),
+                },
+                ReleaseNoteBlock {
+                    kind: ReleaseNoteKind::Bullet,
+                    lead: String::new(),
+                    text: "Düz madde GitHub bağlantısı".to_owned(),
+                },
+                ReleaseNoteBlock {
+                    kind: ReleaseNoteKind::CodeLine,
+                    lead: String::new(),
+                    text: "Get-FileHash .\\VeilX-Setup-0.3.0.exe -Algorithm SHA256".to_owned(),
+                },
+                ReleaseNoteBlock {
+                    kind: ReleaseNoteKind::Paragraph,
+                    lead: String::new(),
+                    text: "Normal paragraf metni.".to_owned(),
+                },
+            ]
         );
     }
 }

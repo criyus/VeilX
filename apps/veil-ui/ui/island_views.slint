@@ -22,6 +22,16 @@ import {
     MusicNoteBadgeIcon,
     LauncherIcon,
     WidgetsIcon,
+    SparklesIcon,
+    SlidersIcon,
+    WeatherSunIcon,
+    WifiIcon,
+    WifiOffIcon,
+    BluetoothIcon,
+    MoonIcon,
+    BellOffIcon,
+    BatteryIcon,
+    BatteryChargingIcon,
 } from "icons.slint";
 import { VeilIconButton, VeilDivider } from "components.slint";
 import { WeatherGlyph } from "widgets.slint";
@@ -231,6 +241,8 @@ export component IslandTopNavBar inherits HorizontalLayout {
     in property <bool> deck-running: false;
     in property <bool> timer-running: false;
     in property <bool> timer-finished: false;
+    in property <bool> assistant-enabled: false;
+    in property <bool> assistant-loading: false;
     in property <bool> mic-available: true;
     in property <bool> mic-muted: false;
 
@@ -241,7 +253,7 @@ export component IslandTopNavBar inherits HorizontalLayout {
     width: 100%;
     height: 28px;
     alignment: center;
-    spacing: 10px;
+    spacing: 5px;
 
     nav-media := NavIconButton {
         active: root.active-tab == 0;
@@ -249,10 +261,10 @@ export component IslandTopNavBar inherits HorizontalLayout {
         clicked => { root.select-tab(0); }
 
         MediaIcon {
-            width: 18px;
-            height: 18px;
+            width: 17px;
+            height: 17px;
             x: (parent.width - self.width) / 2;
-            y: 2px;
+            y: 3px;
             icon-color: root.active-tab == 0
                 ? Theme.icon-active
                 : (nav-media.hovered ? Theme.icon-hover : Theme.icon-inactive);
@@ -267,10 +279,10 @@ export component IslandTopNavBar inherits HorizontalLayout {
         clicked => { root.select-tab(1); }
 
         ShelfIcon {
-            width: 18px;
-            height: 18px;
+            width: 17px;
+            height: 17px;
             x: (parent.width - self.width) / 2;
-            y: 2px;
+            y: 3px;
             icon-color: root.active-tab == 1
                 ? Theme.icon-active
                 : (nav-shelf.hovered ? Theme.icon-hover : Theme.icon-inactive);
@@ -283,10 +295,10 @@ export component IslandTopNavBar inherits HorizontalLayout {
         clicked => { root.select-tab(2); }
 
         ClipboardIcon {
-            width: 18px;
-            height: 18px;
+            width: 17px;
+            height: 17px;
             x: (parent.width - self.width) / 2;
-            y: 2px;
+            y: 3px;
             icon-color: root.active-tab == 2
                 ? Theme.icon-active
                 : (nav-clipboard.hovered ? Theme.icon-hover : Theme.icon-inactive);
@@ -301,10 +313,10 @@ export component IslandTopNavBar inherits HorizontalLayout {
         clicked => { root.select-tab(3); }
 
         DeckIcon {
-            width: 18px;
-            height: 18px;
+            width: 17px;
+            height: 17px;
             x: (parent.width - self.width) / 2;
-            y: 2px;
+            y: 3px;
             icon-color: root.active-tab == 3
                 ? Theme.icon-active
                 : (nav-deck.hovered ? Theme.icon-hover : Theme.icon-inactive);
@@ -319,10 +331,10 @@ export component IslandTopNavBar inherits HorizontalLayout {
         clicked => { root.select-tab(4); }
 
         TimerIcon {
-            width: 18px;
-            height: 18px;
+            width: 17px;
+            height: 17px;
             x: (parent.width - self.width) / 2;
-            y: 2px;
+            y: 3px;
             icon-color: root.active-tab == 4
                 ? Theme.icon-active
                 : (nav-timer.hovered ? Theme.icon-hover : Theme.icon-inactive);
@@ -335,10 +347,10 @@ export component IslandTopNavBar inherits HorizontalLayout {
         clicked => { root.select-tab(5); }
 
         LauncherIcon {
-            width: 18px;
-            height: 18px;
+            width: 17px;
+            height: 17px;
             x: (parent.width - self.width) / 2;
-            y: 2px;
+            y: 3px;
             icon-color: root.active-tab == 5
                 ? Theme.icon-active
                 : (nav-launcher.hovered ? Theme.icon-hover : Theme.icon-inactive);
@@ -351,13 +363,47 @@ export component IslandTopNavBar inherits HorizontalLayout {
         clicked => { root.select-tab(6); }
 
         WidgetsIcon {
-            width: 18px;
-            height: 18px;
+            width: 17px;
+            height: 17px;
             x: (parent.width - self.width) / 2;
-            y: 2px;
+            y: 3px;
             icon-color: root.active-tab == 6
                 ? Theme.icon-active
                 : (nav-widgets.hovered ? Theme.icon-hover : Theme.icon-inactive);
+        }
+    }
+
+    nav-controls := NavIconButton {
+        active: root.active-tab == 8;
+        interactive: root.interactive;
+        clicked => { root.select-tab(8); }
+
+        SlidersIcon {
+            width: 17px;
+            height: 17px;
+            x: (parent.width - self.width) / 2;
+            y: 3px;
+            icon-color: root.active-tab == 8
+                ? Theme.icon-active
+                : (nav-controls.hovered ? Theme.icon-hover : Theme.icon-inactive);
+        }
+    }
+
+    if root.assistant-enabled: nav-assistant := NavIconButton {
+        active: root.active-tab == 7;
+        badge: root.assistant-loading;
+        badge-color: root.accent-color;
+        interactive: root.interactive;
+        clicked => { root.select-tab(7); }
+
+        SparklesIcon {
+            width: 17px;
+            height: 17px;
+            x: (parent.width - self.width) / 2;
+            y: 3px;
+            icon-color: root.active-tab == 7
+                ? Theme.icon-active
+                : (nav-assistant.hovered ? Theme.icon-hover : Theme.icon-inactive);
         }
     }
 
@@ -370,7 +416,7 @@ export component IslandTopNavBar inherits HorizontalLayout {
         divider-color: #ffffff26;
     }
 
-    // Microphone mute toggle button (28x28 hit area, 18px icon)
+    // Microphone mute toggle button (28x28 hit area, 17px icon)
     Rectangle {
         width: 28px;
         height: 28px;
@@ -378,18 +424,18 @@ export component IslandTopNavBar inherits HorizontalLayout {
         opacity: root.mic-available ? (root.interactive && mic-top-ta.pressed ? 0.55 : 1.0) : 0.35;
 
         if root.mic-muted: MicMutedIcon {
-            width: 18px;
-            height: 18px;
+            width: 17px;
+            height: 17px;
             x: (parent.width - self.width) / 2;
-            y: 2px;
+            y: 3px;
             icon-color: #ef4444;
         }
 
         if !root.mic-muted: MicIcon {
-            width: 18px;
-            height: 18px;
+            width: 17px;
+            height: 17px;
             x: (parent.width - self.width) / 2;
-            y: 2px;
+            y: 3px;
             icon-color: (root.interactive && mic-top-ta.has-hover) ? Theme.icon-hover : Theme.icon-inactive;
         }
 
@@ -404,7 +450,7 @@ export component IslandTopNavBar inherits HorizontalLayout {
         }
     }
 
-    // Frameless gear button launching the external SettingsWindow (28x28 hit area, 18px icon)
+    // Frameless gear button launching the external SettingsWindow (28x28 hit area, 17px icon)
     Rectangle {
         width: 28px;
         height: 28px;
@@ -412,10 +458,10 @@ export component IslandTopNavBar inherits HorizontalLayout {
         opacity: (root.interactive && settings-top-ta.pressed) ? 0.55 : 1.0;
 
         SettingsIcon {
-            width: 18px;
-            height: 18px;
+            width: 17px;
+            height: 17px;
             x: (parent.width - self.width) / 2;
-            y: 2px;
+            y: 3px;
             icon-color: (root.interactive && settings-top-ta.has-hover) ? Theme.icon-hover : Theme.icon-inactive;
         }
 
@@ -1028,5 +1074,482 @@ export component IslandGameStripView inherits Rectangle {
         background: #ef4444;
         x: parent.width - 14px;
         y: (parent.height - self.height) / 2;
+    }
+}
+
+component ControlVerticalSlider inherits Rectangle {
+    in property <int> value: 50;
+    in property <bool> available: true;
+    in property <bool> is-liquid: false;
+    in property <color> card-bg: #0e0e11;
+    callback value-changed(int);
+
+    property <float> ratio: root.available ? Math.clamp(root.value / 100.0, 0.0, 1.0) : 0.0;
+
+    width: 39px;
+    height: 110px;
+    border-radius: 14px;
+    background: root.is-liquid
+        ? @linear-gradient(180deg, rgba(255, 255, 255, 0.14) 0%, rgba(255, 255, 255, 0.05) 100%)
+        : @linear-gradient(180deg, root.card-bg.brighter(0.18) 0%, root.card-bg.darker(0.22) 100%);
+    border-width: 1px;
+    border-color: @linear-gradient(180deg, rgba(255, 255, 255, 0.12) 0%, rgba(255, 255, 255, 0.03) 42%, rgba(255, 255, 255, 0.0) 100%);
+    opacity: root.available ? 1.0 : 0.45;
+
+    // Clipped inner fill track
+    Rectangle {
+        x: 1px;
+        y: 1px;
+        width: parent.width - 2px;
+        height: parent.height - 2px;
+        border-radius: 13px;
+        clip: true;
+        background: transparent;
+
+        Rectangle {
+            x: 0px;
+            y: parent.height - self.height;
+            width: parent.width;
+            height: parent.height * root.ratio;
+            background: #f4f4f6;
+        }
+    }
+
+    // Top percentage readout
+    Text {
+        x: 2px;
+        y: 7px;
+        width: parent.width - 4px;
+        text: root.available ? ("%" + root.value) : "--";
+        color: root.ratio > 0.80 ? #09090b : #e4e4e7;
+        font-family: Theme.font-mono;
+        font-size: 9px;
+        font-weight: 700;
+        horizontal-alignment: center;
+    }
+
+    // Bottom icon slot (17x17 balanced inside vertical capsule)
+    Rectangle {
+        x: (parent.width - 17px) / 2;
+        y: parent.height - 24px;
+        width: 17px;
+        height: 17px;
+        background: transparent;
+        @children
+    }
+
+    slider-ta := TouchArea {
+        mouse-cursor: root.available ? pointer : default;
+        pointer-event(ev) => {
+            if (root.available && ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) {
+                root.value-changed(Math.round(Math.clamp(1.0 - (self.mouse-y / self.height), 0.0, 1.0) * 100));
+            }
+        }
+        moved => {
+            if (root.available && self.pressed) {
+                root.value-changed(Math.round(Math.clamp(1.0 - (self.mouse-y / self.height), 0.0, 1.0) * 100));
+            }
+        }
+    }
+}
+
+component ControlToggleCard inherits Rectangle {
+    in property <string> title;
+    in property <string> status-text;
+    in property <bool> active: false;
+    in property <bool> available: true;
+    in property <bool> clickable: true;
+    in property <bool> is-liquid: false;
+    in property <color> card-bg: #0e0e11;
+    in property <color> active-tint: #1d7afc24;
+    in property <color> badge-active-bg: #1d7afc;
+    callback clicked();
+
+    height: 52px;
+    border-radius: 12px;
+    background: root.active
+        ? @linear-gradient(180deg, root.active-tint 0%, rgba(10, 10, 14, 0.72) 100%)
+        : (root.is-liquid
+            ? @linear-gradient(180deg, rgba(255, 255, 255, 0.13) 0%, rgba(255, 255, 255, 0.05) 100%)
+            : @linear-gradient(180deg, root.card-bg.brighter(0.18) 0%, root.card-bg.darker(0.22) 100%));
+    border-width: 1px;
+    border-color: @linear-gradient(180deg, rgba(255, 255, 255, 0.12) 0%, rgba(255, 255, 255, 0.03) 40%, rgba(255, 255, 255, 0.0) 100%);
+    opacity: root.available ? (card-ta.pressed && root.clickable ? 0.80 : 1.0) : 0.48;
+
+    HorizontalLayout {
+        padding-left: 6px;
+        padding-right: 5px;
+        spacing: 5px;
+        alignment: start;
+
+        Rectangle {
+            width: 32px;
+            height: 32px;
+            y: (parent.height - self.height) / 2;
+            border-radius: 16px;
+            background: root.active ? root.badge-active-bg : #ffffff16;
+
+            Rectangle {
+                width: 16px;
+                height: 16px;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                background: transparent;
+                @children
+            }
+        }
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            alignment: center;
+            spacing: 1px;
+
+            Text {
+                text: root.title;
+                color: #f4f4f6;
+                font-size: 10.5px;
+                font-weight: 600;
+                overflow: elide;
+            }
+
+            Text {
+                text: root.status-text;
+                color: root.active ? #e4e4e7 : #8e8e98;
+                font-size: 9.5px;
+                font-weight: 500;
+                overflow: elide;
+            }
+        }
+    }
+
+    card-ta := TouchArea {
+        mouse-cursor: (root.clickable && root.available) ? pointer : default;
+        clicked => {
+            if (root.clickable && root.available) {
+                root.clicked();
+            }
+        }
+    }
+}
+
+/// Tab 8: Windows 11 Hardware & System Controls (Brightness, Volume, Wi-Fi, Bluetooth,
+/// Night Light, Focus Mode, Mute, Battery, Power Mode).
+export component IslandControlsView inherits Rectangle {
+    in property <bool> is-liquid: false;
+    in property <color> card-bg: #0e0e11;
+    in property <bool> brightness-available: false;
+    in property <int> brightness-percent: 80;
+    in property <int> volume-percent: 50;
+    in property <bool> volume-muted: false;
+    in property <bool> wifi-available: false;
+    in property <bool> wifi-enabled: false;
+    in property <bool> bluetooth-available: false;
+    in property <bool> bluetooth-enabled: false;
+    in property <bool> night-light-available: false;
+    in property <bool> night-light-enabled: false;
+    in property <bool> focus-available: false;
+    in property <bool> focus-enabled: false;
+    in property <bool> battery-has-battery: false;
+    in property <int> battery-percent: 100;
+    in property <bool> battery-plugged-in: true;
+    // 0 = Pil, 1 = Dengeli, 2 = Performans
+    in property <int> power-mode: 1;
+    in property <string> error-text: "";
+
+    callback set-brightness(int);
+    callback set-volume(int);
+    callback toggle-volume-mute();
+    callback toggle-wifi();
+    callback toggle-bluetooth();
+    callback toggle-night-light();
+    callback toggle-focus();
+    callback set-power-mode(int);
+
+    width: 408px;
+    height: 142px;
+    background: transparent;
+
+    VerticalLayout {
+        width: 100%;
+        height: 100%;
+        spacing: 6px;
+
+        HorizontalLayout {
+            height: 110px;
+            spacing: 7px;
+
+            // Left column: Brightness + Volume vertical slider capsules
+            HorizontalLayout {
+                width: 84px;
+                height: 110px;
+                spacing: 6px;
+
+                ControlVerticalSlider {
+                    value: root.brightness-percent;
+                    available: root.brightness-available;
+                    is-liquid: root.is-liquid;
+                    card-bg: root.card-bg;
+                    value-changed(pct) => { root.set-brightness(pct); }
+
+                    WeatherSunIcon {
+                        width: 17px;
+                        height: 17px;
+                        icon-color: (root.brightness-available && root.brightness-percent > 18)
+                            ? #09090b
+                            : #f4f4f6;
+                    }
+                }
+
+                ControlVerticalSlider {
+                    value: root.volume-muted ? 0 : root.volume-percent;
+                    available: true;
+                    is-liquid: root.is-liquid;
+                    card-bg: root.card-bg;
+                    value-changed(pct) => { root.set-volume(pct); }
+
+                    if root.volume-muted || root.volume-percent == 0: VolumeMuteIcon {
+                        width: 17px;
+                        height: 17px;
+                        icon-color: #f4f4f6;
+                    }
+
+                    if !root.volume-muted && root.volume-percent > 0: VolumeIcon {
+                        width: 17px;
+                        height: 17px;
+                        icon-color: root.volume-percent > 18 ? #09090b : #f4f4f6;
+                    }
+                }
+            }
+
+            // Right column: 3x2 Control Cards
+            VerticalLayout {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                height: 110px;
+                spacing: 6px;
+
+                // Row 1: Wi-Fi, Bluetooth, Gece Işığı
+                HorizontalLayout {
+                    height: 52px;
+                    spacing: 5px;
+
+                    ControlToggleCard {
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        title: "Wi-Fi";
+                        status-text: root.wifi-available ? (root.wifi-enabled ? "Açık" : "Kapalı") : "Yok";
+                        active: root.wifi-available && root.wifi-enabled;
+                        available: root.wifi-available;
+                        is-liquid: root.is-liquid;
+                        card-bg: root.card-bg;
+                        active-tint: #1d7afc28;
+                        badge-active-bg: #1d7afc;
+                        clicked => { root.toggle-wifi(); }
+
+                        if root.wifi-available && root.wifi-enabled: WifiIcon {
+                            width: 16px;
+                            height: 16px;
+                            icon-color: #ffffff;
+                        }
+
+                        if !root.wifi-available || !root.wifi-enabled: WifiOffIcon {
+                            width: 16px;
+                            height: 16px;
+                            icon-color: rgba(255, 255, 255, 0.72);
+                        }
+                    }
+
+                    ControlToggleCard {
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        title: "Bluetooth";
+                        status-text: root.bluetooth-available ? (root.bluetooth-enabled ? "Açık" : "Kapalı") : "Yok";
+                        active: root.bluetooth-available && root.bluetooth-enabled;
+                        available: root.bluetooth-available;
+                        is-liquid: root.is-liquid;
+                        card-bg: root.card-bg;
+                        active-tint: #1d7afc28;
+                        badge-active-bg: #1d7afc;
+                        clicked => { root.toggle-bluetooth(); }
+
+                        BluetoothIcon {
+                            width: 16px;
+                            height: 16px;
+                            icon-color: #ffffff;
+                        }
+                    }
+
+                    ControlToggleCard {
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        title: "Gece Işığı";
+                        status-text: root.night-light-available ? (root.night-light-enabled ? "Açık" : "Kapalı") : "Yok";
+                        active: root.night-light-available && root.night-light-enabled;
+                        available: root.night-light-available;
+                        is-liquid: root.is-liquid;
+                        card-bg: root.card-bg;
+                        active-tint: #f59e0b26;
+                        badge-active-bg: #f59e0b;
+                        clicked => { root.toggle-night-light(); }
+
+                        MoonIcon {
+                            width: 16px;
+                            height: 16px;
+                            icon-color: #ffffff;
+                        }
+                    }
+                }
+
+                // Row 2: Odak, Sesi Kapat, Pil
+                HorizontalLayout {
+                    height: 52px;
+                    spacing: 5px;
+
+                    ControlToggleCard {
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        title: "Odak";
+                        status-text: root.focus-available ? (root.focus-enabled ? "Açık" : "Kapalı") : "Yok";
+                        active: root.focus-available && root.focus-enabled;
+                        available: root.focus-available;
+                        is-liquid: root.is-liquid;
+                        card-bg: root.card-bg;
+                        active-tint: #a855f72a;
+                        badge-active-bg: #a855f7;
+                        clicked => { root.toggle-focus(); }
+
+                        BellOffIcon {
+                            width: 16px;
+                            height: 16px;
+                            icon-color: #ffffff;
+                        }
+                    }
+
+                    ControlToggleCard {
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        title: "Sesi Kapat";
+                        status-text: root.volume-muted ? "Sessiz" : "Ses Açık";
+                        active: root.volume-muted;
+                        available: true;
+                        is-liquid: root.is-liquid;
+                        card-bg: root.card-bg;
+                        active-tint: #ef444426;
+                        badge-active-bg: #ef4444;
+                        clicked => { root.toggle-volume-mute(); }
+
+                        if root.volume-muted: VolumeMuteIcon {
+                            width: 16px;
+                            height: 16px;
+                            icon-color: #ffffff;
+                        }
+
+                        if !root.volume-muted: VolumeIcon {
+                            width: 16px;
+                            height: 16px;
+                            icon-color: #ffffff;
+                        }
+                    }
+
+                    ControlToggleCard {
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        title: root.battery-has-battery ? ("%" + root.battery-percent) : "AC Güç";
+                        status-text: root.battery-has-battery
+                            ? (root.battery-plugged-in ? "Şarjda" : "Pilde")
+                            : "Masaüstü";
+                        active: true;
+                        available: true;
+                        clickable: false;
+                        is-liquid: root.is-liquid;
+                        card-bg: root.card-bg;
+                        active-tint: #22c55e1c;
+                        badge-active-bg: #22c55e;
+
+                        if root.battery-plugged-in: BatteryChargingIcon {
+                            width: 16px;
+                            height: 16px;
+                            icon-color: #ffffff;
+                        }
+
+                        if !root.battery-plugged-in: BatteryIcon {
+                            width: 16px;
+                            height: 16px;
+                            icon-color: #ffffff;
+                        }
+                    }
+                }
+            }
+        }
+
+        // Bottom full-width 3-option Power Mode segmented control (Pil | Dengeli | Performans)
+        Rectangle {
+            height: 26px;
+            border-radius: 13px;
+            background: root.is-liquid ? rgba(255, 255, 255, 0.08) : #0b0b0e;
+            border-width: 1px;
+            border-color: @linear-gradient(180deg, rgba(255, 255, 255, 0.10) 0%, rgba(255, 255, 255, 0.03) 50%, rgba(255, 255, 255, 0.0) 100%);
+
+            HorizontalLayout {
+                padding: 2px;
+                spacing: 2px;
+
+                for item in [
+                    { id: 0, label: "Pil" },
+                    { id: 1, label: "Dengeli" },
+                    { id: 2, label: "Performans" },
+                ]: Rectangle {
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                    height: 22px;
+                    border-radius: 11px;
+                    background: root.power-mode == item.id
+                        ? #eaeaea
+                        : (pm-ta.has-hover ? #ffffff14 : transparent);
+
+                    Text {
+                        width: 100%;
+                        height: 100%;
+                        text: item.label;
+                        color: root.power-mode == item.id ? #09090b : #a1a1aa;
+                        font-size: 11px;
+                        font-weight: root.power-mode == item.id ? 600 : 500;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+
+                    pm-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.set-power-mode(item.id); }
+                    }
+                }
+            }
+        }
+    }
+
+    // Transient compact error banner when a hardware toggle fails and reverts optimistically
+    if root.error-text != "": Rectangle {
+        x: 0px;
+        y: parent.height - 26px;
+        width: parent.width;
+        height: 26px;
+        border-radius: 13px;
+        background: #2b1114;
+        border-width: 1px;
+        border-color: #ef444466;
+
+        Text {
+            x: 10px;
+            width: parent.width - 20px;
+            height: 100%;
+            text: root.error-text;
+            color: #fca5a5;
+            font-size: 10.5px;
+            font-weight: 500;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            overflow: elide;
+        }
     }
 }

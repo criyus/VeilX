@@ -7,6 +7,7 @@ import {
     PauseIcon,
     TrashIcon,
     FolderIcon,
+    FileIcon,
     PowerIcon,
     MicIcon,
     MicMutedIcon,
@@ -27,6 +28,8 @@ import {
     ScissorsIcon,
     PlusIcon,
     ShelfFileIcon,
+    SparklesIcon,
+    SendIcon,
 } from "icons.slint";
 import { VeilIconButton, VeilPillButton, VeilScrollArrow, VeilDivider } from "components.slint";
 import { TodoItemData, WidgetGrid, WidgetSlotState } from "widgets.slint";
@@ -37,9 +40,10 @@ import {
     IslandTopNavBar,
     IslandMediaView,
     IslandGameStripView,
+    IslandControlsView,
 } from "island_views.slint";
 export { TodoItemData, WidgetSlotState } from "widgets.slint";
-export { MonitorOptionData, SettingsWindow, WeatherLocationData } from "settings.slint";
+export { MonitorOptionData, ReleaseNoteLine, SettingsWindow, WeatherLocationData } from "settings.slint";
 export { PhoneShareWindow } from "phone_share.slint";
 
 export struct ShelfItemData {
@@ -183,8 +187,8 @@ export component IslandWindow inherits Window {
     in property <string> media-remaining-text: "-0:00";
 
     // Real Windows Core Audio master output & microphone state
-    in property <float> audio-volume: 0.5;
-    in property <bool> audio-muted: false;
+    in-out property <float> audio-volume: 0.5;
+    in-out property <bool> audio-muted: false;
     in property <bool> mic-available: false;
     in property <bool> mic-muted: false;
 
@@ -240,6 +244,21 @@ export component IslandWindow inherits Window {
     in property <string> widget-sys-cpu-text: "0%";
     in property <string> widget-sys-ram-text: "0%";
 
+    // Controls tab (Tab 8) hardware/system state (sampled strictly on-demand; 0% idle CPU)
+    in property <bool> ctrl-brightness-available: false;
+    in-out property <int> ctrl-brightness-percent: 80;
+    in property <bool> ctrl-wifi-available: false;
+    in property <bool> ctrl-wifi-enabled: false;
+    in property <bool> ctrl-bluetooth-available: false;
+    in property <bool> ctrl-bluetooth-enabled: false;
+    in property <bool> ctrl-night-light-available: false;
+    in property <bool> ctrl-night-light-enabled: false;
+    in property <bool> ctrl-focus-available: false;
+    in property <bool> ctrl-focus-enabled: false;
+    in property <bool> ctrl-battery-plugged-in: true;
+    in property <int> ctrl-power-mode: 1;
+    in property <string> ctrl-error-text: "";
+
     in property <bool> deck-running: false;
     in property <string> deck-url: "";
     in property <string> deck-address: "";
@@ -258,6 +277,16 @@ export component IslandWindow inherits Window {
     in-out property <bool> timer-editing: false;
     in-out property <string> timer-edit-min-text: "25";
     in-out property <string> timer-edit-sec-text: "00";
+
+    // On-demand Assistant state (Tab 7; hidden when disabled, zero idle CPU/network)
+    in property <bool> assistant-enabled: false;
+    in-out property <string> assistant-prompt: "";
+    in-out property <bool> assistant-editing: false;
+    in property <bool> assistant-loading: false;
+    in property <string> assistant-reply: "";
+    in property <string> assistant-action-badge: "";
+    in property <bool> assistant-error: false;
+    in property <string> assistant-profile-name: "Ollama";
 
     function open-timer-editor() {
         root.timer-edit-min-text = "" + clamp(floor(root.timer-selected-secs / 60), 0, 180);
@@ -318,6 +347,15 @@ export component IslandWindow inherits Window {
     callback launcher-slot-clicked(int);
     callback launcher-slot-remove(int);
     callback widget-todo-adding-changed(bool);
+    callback assistant-editing-changed(bool);
+    callback assistant-submit(string);
+    callback controls-set-brightness(int);
+    callback controls-set-volume(int);
+    callback controls-toggle-wifi();
+    callback controls-toggle-bluetooth();
+    callback controls-toggle-night-light();
+    callback controls-toggle-focus();
+    callback controls-set-power-mode(int);
     callback widget-todo-add(string);
     callback widget-todo-toggle(int);
     callback widget-todo-delete(int);
@@ -354,9 +392,9 @@ export component IslandWindow inherits Window {
             ? (root.view-mode == 4 ? #0d0f14e6 : #00000000)
             : root.active-surface;
         border-width: 0px;
-        drop-shadow-blur: root.is-liquid ? 0px : (root.is-notch ? 10px : 16px);
-        drop-shadow-offset-y: root.is-liquid ? 0px : (root.is-notch ? 2px : 4px);
-        drop-shadow-color: root.is-liquid ? transparent : (root.is-notch ? #00000066 : #00000088);
+        drop-shadow-blur: root.is-liquid ? 0px : (root.is-notch ? 6px : 10px);
+        drop-shadow-offset-y: root.is-liquid ? 0px : (root.is-notch ? 2px : 3px);
+        drop-shadow-color: root.is-liquid ? transparent : (root.is-notch ? #00000059 : #0000007a);
 
         animate width, height, border-top-left-radius, border-top-right-radius, border-bottom-left-radius, border-bottom-right-radius {
             duration: 180ms;
@@ -670,10 +708,16 @@ export component IslandWindow inherits Window {
                 deck-running: root.deck-running;
                 timer-running: root.timer-running;
                 timer-finished: root.timer-finished;
+                assistant-enabled: root.assistant-enabled;
+                assistant-loading: root.assistant-loading;
                 mic-available: root.mic-available;
                 mic-muted: root.mic-muted;
                 select-tab(tab) => {
                     if (tab != 4 && root.timer-editing) { root.cancel-timer-edit(); }
+                    if (tab != 7 && root.assistant-editing) {
+                        root.assistant-editing = false;
+                        root.assistant-editing-changed(false);
+                    }
                     root.select-tab(tab);
                 }
                 mic-toggle-mute => { root.mic-toggle-mute(); }
@@ -1165,11 +1209,17 @@ export component IslandWindow inherits Window {
                                             y: (parent.height - self.height) / 2;
                                             icon-color: item.color-swatch;
                                         }
-                                        if item.card-kind == 4: ShelfIcon {
+                                        if item.card-kind == 4 && item.is-dir: FolderIcon {
                                             width: 11px;
                                             height: 11px;
                                             y: (parent.height - self.height) / 2;
-                                            icon-color: item.is-dir ? #fbbf24 : #a78bfa;
+                                            icon-color: #fbbf24;
+                                        }
+                                        if item.card-kind == 4 && !item.is-dir: FileIcon {
+                                            width: 11px;
+                                            height: 11px;
+                                            y: (parent.height - self.height) / 2;
+                                            icon-color: #a78bfa;
                                         }
 
                                         Text {
@@ -2260,6 +2310,292 @@ export component IslandWindow inherits Window {
                 timer-reset(slot) => { root.widget-timer-reset(slot); }
                 timer-add-secs(slot, s) => { root.widget-timer-add-secs(slot, s); }
                 photo-pick-requested(slot) => { root.widget-photo-pick-requested(slot); }
+            }
+
+            // --- TAB 7: MODEL-AGNOSTIC ASSISTANT (Local + Cloud OpenAI-Compatible) ---
+            if root.active-tab == 7: FocusScope {
+                x: 16px;
+                y: 42px;
+                width: 408px;
+                height: 142px;
+
+                key-pressed(ev) => {
+                    if (ev.text == Key.Escape && root.assistant-editing) {
+                        root.assistant-editing = false;
+                        root.assistant-editing-changed(false);
+                        return EventResult.accept;
+                    }
+                    EventResult.reject
+                }
+
+                VerticalLayout {
+                    width: 100%;
+                    height: 100%;
+                    spacing: 8px;
+
+                    // Prompt input bar + Send button
+                    HorizontalLayout {
+                        height: 34px;
+                        spacing: 6px;
+
+                        Rectangle {
+                            horizontal-stretch: 1;
+                            min-width: 0px;
+                            height: 34px;
+                            border-radius: 10px;
+                            background: root.is-liquid ? #ffffff14 : root.surface-card-bg;
+                            border-width: 1px;
+                            border-color: assistant-input.has-focus
+                                ? root.accent-color
+                                : (root.is-liquid ? #ffffff28 : root.surface-border);
+                            animate border-color { duration: 120ms; easing: ease-out; }
+
+                            TouchArea {
+                                mouse-cursor: text;
+                                clicked => {
+                                    root.assistant-editing = true;
+                                    root.assistant-editing-changed(true);
+                                    assistant-input.focus();
+                                }
+                            }
+
+                            HorizontalLayout {
+                                padding-left: 10px;
+                                padding-right: 10px;
+                                spacing: 6px;
+
+                                SparklesIcon {
+                                    width: 14px;
+                                    height: 14px;
+                                    y: (parent.height - self.height) / 2;
+                                    icon-color: root.assistant-loading ? root.accent-color : #a1a1aa;
+                                }
+
+                                Rectangle {
+                                    horizontal-stretch: 1;
+                                    min-width: 0px;
+                                    clip: true;
+                                    background: transparent;
+
+                                    if root.assistant-prompt == "": Text {
+                                        width: 100%;
+                                        height: 100%;
+                                        text: "VeilX Asistan'a komut ver veya sor...";
+                                        color: #71717a;
+                                        font-size: 12px;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                    }
+
+                                    assistant-input := TextInput {
+                                        width: 100%;
+                                        height: 100%;
+                                        text <=> root.assistant-prompt;
+                                        color: #f4f4f6;
+                                        selection-background-color: #ffffff33;
+                                        selection-foreground-color: #ffffff;
+                                        font-size: 12px;
+                                        vertical-alignment: center;
+                                        single-line: true;
+                                        init => {
+                                            root.assistant-editing = true;
+                                            root.assistant-editing-changed(true);
+                                            self.focus();
+                                        }
+                                        changed has-focus => {
+                                            if (self.has-focus) {
+                                                root.assistant-editing = true;
+                                                root.assistant-editing-changed(true);
+                                            }
+                                        }
+                                        key-pressed(ev) => {
+                                            if (ev.text == Key.Escape) {
+                                                root.assistant-editing = false;
+                                                root.assistant-editing-changed(false);
+                                                return EventResult.accept;
+                                            }
+                                            EventResult.reject
+                                        }
+                                        accepted => {
+                                            if (root.assistant-prompt != "") {
+                                                root.assistant-submit(root.assistant-prompt);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        send-btn := VeilIconButton {
+                            width: 34px;
+                            height: 34px;
+                            corner-radius: 10px;
+                            bg: (root.assistant-prompt != "")
+                                ? root.accent-color
+                                : (root.is-liquid ? #ffffff14 : root.surface-card-bg);
+                            hover-bg: (root.assistant-prompt != "")
+                                ? root.accent-color
+                                : #ffffff1c;
+                            pressed-bg: root.accent-color;
+                            clicked => {
+                                if (root.assistant-prompt != "") {
+                                    root.assistant-submit(root.assistant-prompt);
+                                }
+                            }
+
+                            SendIcon {
+                                width: 15px;
+                                height: 15px;
+                                icon-color: (root.assistant-prompt != "")
+                                    ? #09090b
+                                    : #a1a1aa;
+                            }
+                        }
+                    }
+
+                    // Compact reply & action badge card
+                    Rectangle {
+                        vertical-stretch: 1;
+                        border-radius: 11px;
+                        background: root.is-liquid ? #ffffff10 : root.surface-card-bg;
+                        border-width: 1px;
+                        border-color: root.assistant-error
+                            ? #ef444444
+                            : (root.is-liquid ? #ffffff22 : root.surface-border);
+                        clip: true;
+
+                        VerticalLayout {
+                            width: 100%;
+                            height: 100%;
+                            padding-left: 11px;
+                            padding-right: 11px;
+                            padding-top: 8px;
+                            padding-bottom: 8px;
+                            spacing: 6px;
+                            alignment: start;
+
+                            // Top metadata strip: active profile + loading / executed action badge
+                            HorizontalLayout {
+                                height: 20px;
+                                spacing: 6px;
+                                alignment: space-between;
+
+                                Text {
+                                    horizontal-stretch: 1;
+                                    min-width: 0px;
+                                    text: root.assistant-profile-name;
+                                    color: #8e8e98;
+                                    font-size: 10.5px;
+                                    font-weight: 500;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+
+                                if root.assistant-loading: Rectangle {
+                                    height: 18px;
+                                    border-radius: 5px;
+                                    background: #ffffff18;
+                                    border-width: 1px;
+                                    border-color: #ffffff28;
+
+                                    HorizontalLayout {
+                                        padding-left: 7px;
+                                        padding-right: 7px;
+
+                                        Text {
+                                            text: "Yanıt bekleniyor...";
+                                            color: #f4f4f6;
+                                            font-size: 10px;
+                                            font-weight: 600;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                }
+
+                                if !root.assistant-loading && root.assistant-action-badge != "": Rectangle {
+                                    height: 18px;
+                                    border-radius: 5px;
+                                    background: root.assistant-error ? #ef444426 : #ffffff18;
+                                    border-width: 1px;
+                                    border-color: root.assistant-error ? #ef44444d : #ffffff2c;
+
+                                    HorizontalLayout {
+                                        padding-left: 7px;
+                                        padding-right: 7px;
+
+                                        Text {
+                                            text: root.assistant-action-badge;
+                                            color: root.assistant-error ? #fca5a5 : #ffffff;
+                                            font-size: 10px;
+                                            font-weight: 600;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                }
+                            }
+
+                            // 1-2 sentence reply or friendly usage hint
+                            Text {
+                                vertical-stretch: 1;
+                                width: 100%;
+                                text: root.assistant-loading
+                                    ? "Komut işleniyor..."
+                                    : (root.assistant-reply != ""
+                                        ? root.assistant-reply
+                                        : "Örn: \"25 dk odak sayacı başlat\", \"sesi %40 yap\", \"CPU ve pil durumu\"");
+                                color: root.assistant-error
+                                    ? #fca5a5
+                                    : (root.assistant-reply != "" ? #e4e4ea : #71717a);
+                                font-size: 11.5px;
+                                font-weight: 400;
+                                wrap: word-wrap;
+                                overflow: elide;
+                            }
+                        }
+                    }
+                }
+            }
+
+            // --- TAB 8: CONTROLS (Windows 11 System & Hardware Controls) ---
+            if root.active-tab == 8: IslandControlsView {
+                x: 16px;
+                y: 42px;
+                is-liquid: root.is-liquid;
+                card-bg: root.surface-card-bg;
+                brightness-available: root.ctrl-brightness-available;
+                brightness-percent: root.ctrl-brightness-percent;
+                volume-percent: Math.round(Math.clamp(root.audio-volume, 0.0, 1.0) * 100);
+                volume-muted: root.audio-muted;
+                wifi-available: root.ctrl-wifi-available;
+                wifi-enabled: root.ctrl-wifi-enabled;
+                bluetooth-available: root.ctrl-bluetooth-available;
+                bluetooth-enabled: root.ctrl-bluetooth-enabled;
+                night-light-available: root.ctrl-night-light-available;
+                night-light-enabled: root.ctrl-night-light-enabled;
+                focus-available: root.ctrl-focus-available;
+                focus-enabled: root.ctrl-focus-enabled;
+                battery-has-battery: root.battery-has-battery;
+                battery-percent: root.battery-percent;
+                battery-plugged-in: root.ctrl-battery-plugged-in;
+                power-mode: root.ctrl-power-mode;
+                error-text: root.ctrl-error-text;
+                set-brightness(pct) => {
+                    root.ctrl-brightness-percent = pct;
+                    root.controls-set-brightness(pct);
+                }
+                set-volume(pct) => {
+                    root.audio-volume = pct / 100.0;
+                    if (pct > 0) {
+                        root.audio-muted = false;
+                    }
+                    root.controls-set-volume(pct);
+                }
+                toggle-volume-mute => { root.audio-toggle-mute(); }
+                toggle-wifi => { root.controls-toggle-wifi(); }
+                toggle-bluetooth => { root.controls-toggle-bluetooth(); }
+                toggle-night-light => { root.controls-toggle-night-light(); }
+                toggle-focus => { root.controls-toggle-focus(); }
+                set-power-mode(mode) => { root.controls-set-power-mode(mode); }
             }
         }
 

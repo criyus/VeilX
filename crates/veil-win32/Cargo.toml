@@ -13,6 +13,9 @@ thiserror = { workspace = true }
 tokio = { workspace = true, features = ["rt", "sync", "time"] }
 tracing = { workspace = true }
 windows = { workspace = true, features = [
+    "Devices_Radios",
+    "Foundation_Collections",
+    "Win32_Devices_Display",
     "Win32_Graphics_Direct3D",
     "Win32_Graphics_Direct3D11",
     "Win32_Graphics_Direct3D_Fxc",
@@ -20,8 +23,11 @@ windows = { workspace = true, features = [
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Dxgi",
     "Win32_Graphics_Dxgi_Common",
+    "Win32_Security_Credentials",
+    "Win32_System_IO",
     "Win32_System_Power",
     "Win32_System_SystemInformation",
+    "Win32_System_Wmi",
     "Win32_UI_Controls",
 ] }
 windows-core = { workspace = true }

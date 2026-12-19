@@ -40,6 +40,8 @@ pub enum ActiveTab {
     Timer,
     Launcher,
     Widgets,
+    Assistant,
+    Controls,
 }
 
 /// Central state of the Dynamic Island overlay.
