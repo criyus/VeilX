@@ -8,6 +8,9 @@ use windows::Win32::System::Threading::CreateMutexW;
 use crate::error::Win32Error;
 
 /// Default named Win32 mutex preventing multiple concurrent VeilX instances.
+/// Must match `AppMutex` in `installer/VeilX.iss` verbatim.
+pub const VEILX_SINGLE_INSTANCE_MUTEX_NAME: &str = r"Local\VeilX_SingleInstance_Mutex";
+
 const VEILX_MUTEX_WIDE: PCWSTR = w!(r"Local\VeilX_SingleInstance_Mutex");
 
 /// RAII guard owning the named Win32 mutex for single-instance enforcement.
@@ -24,7 +27,13 @@ impl SingleInstanceGuard {
     /// Returns `Ok(guard)` if this process is the primary instance, or
     /// `Err(Win32Error::AlreadyRunning)` if another VeilX instance is already running.
     pub fn acquire() -> Result<Self, Win32Error> {
-        Self::acquire_pcwstr(VEILX_MUTEX_WIDE, r"Local\VeilX_SingleInstance_Mutex")
+        Self::acquire_pcwstr(VEILX_MUTEX_WIDE, VEILX_SINGLE_INSTANCE_MUTEX_NAME)
+    }
+
+    /// Explicitly releases and closes the Win32 mutex handle immediately (e.g. right before
+    /// launching the Inno Setup updater so its `AppMutex` check does not block).
+    pub fn release(self) {
+        drop(self);
     }
 
     /// Acquires a custom named Win32 mutex (used by unit tests).

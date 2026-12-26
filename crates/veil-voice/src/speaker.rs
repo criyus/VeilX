@@ -19,7 +19,7 @@ use rustfft::num_complex::Complex;
 use rustfft::{Fft, FftPlanner};
 use serde::{Deserialize, Serialize};
 
-use crate::vad::{shared_ort_env, SileroVad, VAD_WINDOW_SAMPLES};
+use crate::vad::{build_low_mem_cpu_session, SileroVad, VAD_WINDOW_SAMPLES};
 use crate::VoiceError;
 
 /// Default model identifier stored in [`VoiceProfile`] to prevent cross-model mismatches.
@@ -42,6 +42,22 @@ pub const CAMPLUS_EMBEDDING_DIM: usize = 192;
 
 /// Default cosine-similarity acceptance threshold (calibrated for real mic vs foreign speaker gap).
 pub const DEFAULT_SPEAKER_THRESHOLD: f32 = 0.52;
+
+/// Minimum clip length (1.5 s at 16 kHz) above which [`SpeakerVerifier::verify`] evaluates
+/// overlapping sliding windows to protect against overlapping background speech.
+pub const SPEAKER_SLIDING_MIN_CLIP_SAMPLES: usize = 24_000;
+
+/// Sliding window length for long-clip speaker verification (1.2 s at 16 kHz).
+pub const SPEAKER_SLIDING_WINDOW_SAMPLES: usize = 19_200;
+
+/// Sliding window stride/hop for long-clip speaker verification (0.4 s at 16 kHz).
+pub const SPEAKER_SLIDING_HOP_SAMPLES: usize = 6_400;
+
+/// Hard upper bound on the number of sliding windows evaluated per verification call.
+pub const SPEAKER_SLIDING_MAX_WINDOWS: usize = 5;
+
+/// Minimum RMS energy for a sliding window to be treated as active speech (skips silence).
+pub const SPEAKER_SLIDING_MIN_RMS: f32 = 0.008;
 
 /// Short 5 ms (80-sample) fade applied at splice joins between disjoint VAD speech segments
 /// to prevent broadband click artifacts in Kaldi Fbank.
@@ -585,17 +601,7 @@ impl SpeakerVerifier {
             return Err(VoiceError::ModelNotFound(path.to_path_buf()));
         }
 
-        let env = shared_ort_env()?;
-        let mut builder = Session::builder(env)
-            .map_err(|e| VoiceError::SpeakerVerification(e.to_string()))?
-            .with_intra_threads(1)
-            .map_err(|e| VoiceError::SpeakerVerification(e.to_string()))?
-            .with_inter_threads(1)
-            .map_err(|e| VoiceError::SpeakerVerification(e.to_string()))?;
-
-        let session = builder
-            .commit_from_file(path)
-            .map_err(|e| VoiceError::SpeakerVerification(e.to_string()))?;
+        let session = build_low_mem_cpu_session(path, VoiceError::SpeakerVerification)?;
 
         let (input_name, output_name) = validate_camplus_session(&session)?;
 
@@ -700,20 +706,113 @@ impl SpeakerVerifier {
     }
 
     /// Verifies a 16 kHz mono recording (`>= 1.0 s`) against an enrolled [`VoiceProfile`].
+    ///
+    /// For clips longer than 1.5 s, evaluates up to 5 active 1.2 s sliding windows (0.4 s stride,
+    /// skipping silent low-energy windows) and takes the **maximum** cosine similarity so brief
+    /// background speech or noise does not cause false rejections.
     pub fn verify(
         &mut self,
         profile: &VoiceProfile,
         pcm_16k: &[f32],
     ) -> Result<VerificationResult, VoiceError> {
         profile.validate(&self.model_id, CAMPLUS_EMBEDDING_DIM)?;
-        let emb = self.extract_embedding(pcm_16k)?;
-        let score = cosine_similarity(&profile.vector, &emb)?;
+        if pcm_16k.len() < MIN_SPEAKER_AUDIO_SAMPLES {
+            return Err(VoiceError::AudioTooShort {
+                got_samples: pcm_16k.len(),
+                min_samples: MIN_SPEAKER_AUDIO_SAMPLES,
+            });
+        }
+
+        let windows = select_verification_windows(pcm_16k);
+        let mut best_score = f32::NEG_INFINITY;
+        for (start, end) in windows {
+            let emb = self.extract_embedding(&pcm_16k[start..end])?;
+            let score = cosine_similarity(&profile.vector, &emb)?;
+            if score > best_score {
+                best_score = score;
+            }
+        }
+
+        if !best_score.is_finite() {
+            best_score = -1.0;
+        }
+
         Ok(VerificationResult {
-            score,
+            score: best_score,
             threshold: profile.threshold,
-            accepted: score >= profile.threshold,
+            accepted: best_score >= profile.threshold,
         })
     }
+}
+
+/// Computes root-mean-square energy of a PCM slice, ignoring any non-finite samples.
+fn window_rms(slice: &[f32]) -> f32 {
+    if slice.is_empty() {
+        return 0.0;
+    }
+    let mut sum_sq = 0.0f64;
+    for &s in slice {
+        if s.is_finite() {
+            let v = f64::from(s);
+            sum_sq += v * v;
+        }
+    }
+    (sum_sq / (slice.len() as f64)).sqrt() as f32
+}
+
+/// Selects candidate `(start, end)` sample slices for CAM++ verification:
+/// - Clips `<= 1.5 s` (`24,000` samples) return a single full-clip slice `[(0, pcm.len())]`.
+/// - Clips `> 1.5 s` are segmented into `1.2 s` (`19,200`-sample) windows with `0.4 s`
+///   (`6,400`-sample) stride, filtering out silent windows (`rms < SPEAKER_SLIDING_MIN_RMS`)
+///   and capping the result to at most `SPEAKER_SLIDING_MAX_WINDOWS` (5) evenly distributed
+///   active windows.
+/// - If every candidate window is below the silence floor, falls back safely to the full clip.
+#[must_use]
+pub fn select_verification_windows(pcm_16k: &[f32]) -> Vec<(usize, usize)> {
+    let len = pcm_16k.len();
+    if len == 0 {
+        return Vec::new();
+    }
+    if len <= SPEAKER_SLIDING_MIN_CLIP_SAMPLES || len < SPEAKER_SLIDING_WINDOW_SAMPLES {
+        return vec![(0, len)];
+    }
+
+    let mut active: Vec<(usize, usize)> = Vec::new();
+    let mut start = 0usize;
+    while start + SPEAKER_SLIDING_WINDOW_SAMPLES <= len {
+        let end = start + SPEAKER_SLIDING_WINDOW_SAMPLES;
+        if window_rms(&pcm_16k[start..end]) >= SPEAKER_SLIDING_MIN_RMS {
+            active.push((start, end));
+        }
+        start = start.saturating_add(SPEAKER_SLIDING_HOP_SAMPLES);
+    }
+
+    // Ensure the trailing 1.2 s tail is also represented if the stride didn't land on `len`.
+    let tail_start = len - SPEAKER_SLIDING_WINDOW_SAMPLES;
+    let already_has_tail = active.last().is_some_and(|&(s, _)| s == tail_start);
+    if !already_has_tail && window_rms(&pcm_16k[tail_start..len]) >= SPEAKER_SLIDING_MIN_RMS {
+        active.push((tail_start, len));
+    }
+
+    if active.is_empty() {
+        return vec![(0, len)];
+    }
+
+    if active.len() <= SPEAKER_SLIDING_MAX_WINDOWS {
+        return active;
+    }
+
+    // Spread the 5 selected windows evenly across the active speech span (including first & last).
+    let last_idx = active.len() - 1;
+    let mut picked = Vec::with_capacity(SPEAKER_SLIDING_MAX_WINDOWS);
+    for slot in 0..SPEAKER_SLIDING_MAX_WINDOWS {
+        let idx = (slot * last_idx) / (SPEAKER_SLIDING_MAX_WINDOWS - 1);
+        let win = active[idx];
+        if picked.last().copied() != Some(win) {
+            picked.push(win);
+        }
+    }
+    picked
 }
 
 /// Averages equal-length embedding vectors and L2-normalizes the centroid.
@@ -972,6 +1071,50 @@ mod tests {
     fn missing_camplus_model_returns_model_not_found() {
         let err = SpeakerVerifier::new(PathBuf::from("missing_camplus_model.onnx"));
         assert!(matches!(err, Err(VoiceError::ModelNotFound(_))));
+    }
+
+    #[test]
+    fn sliding_windows_keeps_short_clip_whole_and_segments_long_clips_with_silence_skip() {
+        // 1. Short clip (1.2 s <= 1.5 s) -> single full-clip window.
+        let short_clip = vec![0.1f32; 19_200];
+        assert_eq!(select_verification_windows(&short_clip), vec![(0, 19_200)]);
+
+        // 2. Boundary clip (exactly 1.5 s) -> still single full-clip window.
+        let boundary_clip = vec![0.1f32; SPEAKER_SLIDING_MIN_CLIP_SAMPLES];
+        assert_eq!(
+            select_verification_windows(&boundary_clip),
+            vec![(0, SPEAKER_SLIDING_MIN_CLIP_SAMPLES)]
+        );
+
+        // 3. Long active clip (4.0 s = 64,000 samples) -> 1.2 s windows, capped at <= 5.
+        let long_active = vec![0.15f32; 64_000];
+        let windows = select_verification_windows(&long_active);
+        assert_eq!(windows.len(), SPEAKER_SLIDING_MAX_WINDOWS);
+        assert_eq!(windows[0], (0, SPEAKER_SLIDING_WINDOW_SAMPLES));
+        assert_eq!(
+            windows[windows.len() - 1],
+            (64_000 - SPEAKER_SLIDING_WINDOW_SAMPLES, 64_000)
+        );
+        for &(s, e) in &windows {
+            assert_eq!(e - s, SPEAKER_SLIDING_WINDOW_SAMPLES);
+        }
+
+        // 4. Long clip with 2.0 s silence followed by 1.5 s active speech -> skips silent windows.
+        let mut mixed = vec![0.0f32; 32_000];
+        mixed.extend(std::iter::repeat_n(0.2f32, 24_000));
+        let mixed_windows = select_verification_windows(&mixed);
+        assert!(!mixed_windows.is_empty());
+        assert!(mixed_windows.len() <= SPEAKER_SLIDING_MAX_WINDOWS);
+        for &(s, e) in &mixed_windows {
+            assert!(
+                window_rms(&mixed[s..e]) >= SPEAKER_SLIDING_MIN_RMS,
+                "silent window ({s}..{e}) should have been skipped"
+            );
+        }
+
+        // 5. Long all-silent clip -> safely falls back to full clip instead of returning empty.
+        let all_silent = vec![0.0f32; 48_000];
+        assert_eq!(select_verification_windows(&all_silent), vec![(0, 48_000)]);
     }
 
     #[test]

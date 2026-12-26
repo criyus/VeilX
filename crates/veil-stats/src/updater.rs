@@ -47,7 +47,7 @@ struct GitHubAssetDto {
 fn build_user_agent(current_version: &str) -> String {
     let trimmed = current_version.trim();
     if trimmed.is_empty() {
-        "VeilX/0.4.0".to_owned()
+        concat!("VeilX/", env!("CARGO_PKG_VERSION")).to_owned()
     } else {
         format!("VeilX/{trimmed}")
     }
@@ -245,61 +245,117 @@ pub fn download_and_verify_installer(
 
     let actual_hex = hex::encode(hasher.finalize());
 
-    if let Some(checksum_url) = release.checksum_url.as_deref() {
-        if !is_allowed_release_download_url(checksum_url) {
+    let Some(checksum_url) = release.checksum_url.as_deref() else {
+        let _ = std::fs::remove_file(&dest_path);
+        return Err(
+            "SHA-256 doğrulama dosyası (SHA256SUMS.txt) bulunamadı; kurulum güvenlik nedeniyle iptal edildi."
+                .to_owned(),
+        );
+    };
+
+    if !is_allowed_release_download_url(checksum_url) {
+        let _ = std::fs::remove_file(&dest_path);
+        return Err("SHA-256 doğrulama adresi güvenilir değil.".to_owned());
+    }
+
+    let sum_resp = match agent
+        .get(checksum_url)
+        .set("User-Agent", &user_agent)
+        .call()
+    {
+        Ok(resp) => resp,
+        Err(_) => {
             let _ = std::fs::remove_file(&dest_path);
-            return Err("SHA-256 doğrulama adresi güvenilir değil.".to_owned());
+            return Err("SHA-256 özet dosyası indirilemedi.".to_owned());
         }
+    };
 
-        let sum_resp = match agent
-            .get(checksum_url)
-            .set("User-Agent", &user_agent)
-            .call()
-        {
-            Ok(resp) => resp,
-            Err(_) => {
-                let _ = std::fs::remove_file(&dest_path);
-                return Err("SHA-256 özet dosyası indirilemedi.".to_owned());
-            }
-        };
+    if !is_allowed_release_download_url(sum_resp.get_url()) {
+        let _ = std::fs::remove_file(&dest_path);
+        return Err("SHA-256 yönlendirme adresi güvenilir değil.".to_owned());
+    }
 
-        if !is_allowed_release_download_url(sum_resp.get_url()) {
+    let mut sum_bytes = Vec::new();
+    let read_ok = sum_resp
+        .into_reader()
+        .take(MAX_CHECKSUM_BYTES)
+        .read_to_end(&mut sum_bytes)
+        .is_ok();
+    let sum_text = if read_ok {
+        String::from_utf8_lossy(&sum_bytes).into_owned()
+    } else {
+        let _ = std::fs::remove_file(&dest_path);
+        return Err("SHA-256 özet dosyası okunamadı.".to_owned());
+    };
+
+    match parse_sha256_for_asset(&sum_text, installer_name) {
+        Some(expected_hex) if expected_hex == actual_hex => {}
+        _ => {
             let _ = std::fs::remove_file(&dest_path);
-            return Err("SHA-256 yönlendirme adresi güvenilir değil.".to_owned());
-        }
-
-        let mut sum_bytes = Vec::new();
-        let read_ok = sum_resp
-            .into_reader()
-            .take(MAX_CHECKSUM_BYTES)
-            .read_to_end(&mut sum_bytes)
-            .is_ok();
-        let sum_text = if read_ok {
-            String::from_utf8_lossy(&sum_bytes).into_owned()
-        } else {
-            let _ = std::fs::remove_file(&dest_path);
-            return Err("SHA-256 özet dosyası okunamadı.".to_owned());
-        };
-
-        match parse_sha256_for_asset(&sum_text, installer_name) {
-            Some(expected_hex) if expected_hex == actual_hex => {}
-            _ => {
-                let _ = std::fs::remove_file(&dest_path);
-                return Err(
-                    "İndirilen dosyanın SHA-256 bütünlük doğrulaması başarısız oldu.".to_owned(),
-                );
-            }
+            return Err(
+                "İndirilen dosyanın SHA-256 bütünlük doğrulaması başarısız oldu.".to_owned(),
+            );
         }
     }
 
     Ok(dest_path)
 }
 
-/// Launches the verified Inno Setup installer silently so it closes and restarts VeilX cleanly.
+/// Canonical Inno Setup CLI flags ensuring silent update, graceful app close, and automatic relaunch.
+#[must_use]
+pub const fn build_installer_args() -> [&'static str; 3] {
+    ["/SILENT", "/CLOSEAPPLICATIONS", "/RESTARTAPPLICATIONS"]
+}
+
+/// Coordinates the deterministic update handoff sequence:
+/// 1. Shut down local child servers (`whisper-server.exe`, `llama-server.exe`).
+/// 2. Release the single-instance mutex so Inno Setup's `AppMutex` check never triggers.
+/// 3. Spawn the verified installer detached (never inside a `JobGuard`).
+/// 4. If spawning fails, immediately re-acquire the single-instance mutex and return `Err`
+///    so VeilX stays alive and displays the error to the user.
+pub fn execute_installer_handoff<FShutdown, FRelease, FReacquire, FSpawn>(
+    shutdown_children: FShutdown,
+    release_mutex: FRelease,
+    reacquire_mutex: FReacquire,
+    spawn_installer: FSpawn,
+) -> Result<(), String>
+where
+    FShutdown: FnOnce(),
+    FRelease: FnOnce(),
+    FReacquire: FnOnce(),
+    FSpawn: FnOnce() -> Result<(), String>,
+{
+    shutdown_children();
+    release_mutex();
+    match spawn_installer() {
+        Ok(()) => Ok(()),
+        Err(err) => {
+            reacquire_mutex();
+            Err(err)
+        }
+    }
+}
+
+/// Launches the SHA-256-verified Inno Setup installer as a detached process (never bound to a
+/// `JobGuard`) so it survives VeilX's exit, completes installation, and restarts VeilX cleanly.
 pub fn launch_silent_installer(installer_path: &Path) -> Result<(), String> {
-    Command::new(installer_path)
-        .args(["/SILENT", "/CLOSEAPPLICATIONS", "/RESTARTAPPLICATIONS"])
-        .spawn()
+    if !installer_path.is_file() {
+        return Err("Doğrulanmış kurulum dosyası bulunamadı.".to_owned());
+    }
+
+    let mut cmd = Command::new(installer_path);
+    cmd.args(build_installer_args());
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // `CREATE_NEW_PROCESS_GROUP` (0x0000_0200): cleanly detaches installer from VeilX's
+        // process group without binding to any JobGuard so it survives VeilX shutdown.
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        cmd.creation_flags(CREATE_NEW_PROCESS_GROUP);
+    }
+
+    cmd.spawn()
         .map(|_| ())
         .map_err(|_| "Kurulum programı başlatılamadı.".to_owned())
 }
@@ -358,5 +414,53 @@ mod tests {
         };
         assert_eq!(info.html_url, GITHUB_RELEASES_PAGE_URL);
         assert_eq!(info.installer_url, None);
+    }
+
+    #[test]
+    fn installer_args_include_close_and_restart_applications() {
+        let args = build_installer_args();
+        assert!(args.contains(&"/SILENT"));
+        assert!(args.contains(&"/CLOSEAPPLICATIONS"));
+        assert!(args.contains(&"/RESTARTAPPLICATIONS"));
+    }
+
+    #[test]
+    fn installer_handoff_orders_shutdown_then_mutex_release_and_recovers_on_spawn_failure() {
+        use std::cell::RefCell;
+
+        let events = RefCell::new(Vec::new());
+        let ok_res = execute_installer_handoff(
+            || events.borrow_mut().push("shutdown"),
+            || events.borrow_mut().push("release_mutex"),
+            || events.borrow_mut().push("reacquire_mutex"),
+            || {
+                events.borrow_mut().push("spawn");
+                Ok(())
+            },
+        );
+        assert!(ok_res.is_ok());
+        assert_eq!(
+            events.into_inner(),
+            vec!["shutdown", "release_mutex", "spawn"]
+        );
+
+        let fail_events = RefCell::new(Vec::new());
+        let err_res = execute_installer_handoff(
+            || fail_events.borrow_mut().push("shutdown"),
+            || fail_events.borrow_mut().push("release_mutex"),
+            || fail_events.borrow_mut().push("reacquire_mutex"),
+            || {
+                fail_events.borrow_mut().push("spawn_fail");
+                Err("spawn error".to_owned())
+            },
+        );
+        assert_eq!(err_res, Err("spawn error".to_owned()));
+        assert_eq!(
+            fail_events.into_inner(),
+            vec!["shutdown", "release_mutex", "spawn_fail", "reacquire_mutex"]
+        );
+
+        let missing = launch_silent_installer(Path::new("nonexistent_veilx_setup_0.5.0.exe"));
+        assert!(missing.is_err());
     }
 }

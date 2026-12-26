@@ -56,6 +56,36 @@ pub(crate) fn shared_ort_env() -> Result<&'static Environment, VoiceError> {
     }
 }
 
+/// Builds a minimal-footprint single-threaded CPU ONNX Runtime session shared across all
+/// real-time voice models (`silero_vad`, `openWakeWord`, `camplus`):
+/// - `intra_threads = 1`, `inter_threads = 1`, `parallel_execution = false`
+/// - `memory_pattern = false` and CPU arena allocator disabled (`with_arena_allocator(false)`)
+///   so small audio models never bloat process RSS and return freed memory promptly on drop.
+pub(crate) fn build_low_mem_cpu_session(
+    path: &Path,
+    map_err: impl Fn(String) -> VoiceError,
+) -> Result<Session, VoiceError> {
+    let env = shared_ort_env()?;
+    let mut builder = Session::builder(env)
+        .map_err(|e| map_err(e.to_string()))?
+        .with_intra_threads(1)
+        .map_err(|e| map_err(e.to_string()))?
+        .with_inter_threads(1)
+        .map_err(|e| map_err(e.to_string()))?
+        .with_parallel_execution(false)
+        .map_err(|e| map_err(e.to_string()))?
+        .with_memory_pattern(false)
+        .map_err(|e| map_err(e.to_string()))?
+        .with_execution_providers([ort::ep::CPU::default()
+            .with_arena_allocator(false)
+            .build()])
+        .map_err(|e| map_err(e.to_string()))?;
+
+    builder
+        .commit_from_file(path)
+        .map_err(|e| map_err(e.to_string()))
+}
+
 /// Stateful Silero VAD v5 inference wrapper operating on 16 kHz 512-sample windows.
 pub struct SileroVad {
     session: Session,
@@ -74,17 +104,7 @@ impl SileroVad {
             return Err(VoiceError::ModelNotFound(path.to_path_buf()));
         }
 
-        let env = shared_ort_env()?;
-        let mut builder = Session::builder(env)
-            .map_err(|e| VoiceError::VadInference(e.to_string()))?
-            .with_intra_threads(1)
-            .map_err(|e| VoiceError::VadInference(e.to_string()))?
-            .with_inter_threads(1)
-            .map_err(|e| VoiceError::VadInference(e.to_string()))?;
-
-        let session = builder
-            .commit_from_file(path)
-            .map_err(|e| VoiceError::VadInference(e.to_string()))?;
+        let session = build_low_mem_cpu_session(path, VoiceError::VadInference)?;
 
         let sr_is_1d = assert_silero_v5_io_signature(&session)?;
 

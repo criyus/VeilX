@@ -437,14 +437,19 @@ impl VoiceController {
 
         rt_handle.spawn_blocking(move || {
             // 1. Always stop & drop previous engine/whisper FIRST off the UI thread so WASAPI
-            //    releases the mic cleanly before any new stream opens (0% idle CPU when disabled).
+            //    releases the mic cleanly and all 5 ONNX sessions are dropped before any new
+            //    stream opens (0% idle CPU when disabled).
+            let had_engine = old_engine.is_some();
             if let Some(mut engine) = old_engine {
                 engine.stop();
                 drop(engine);
-                info!("VeilX VoiceEngine stopped (0% CPU)");
+                info!("VeilX VoiceEngine stopped (0% CPU, ONNX sessions dropped)");
             }
             if let Some(mgr) = old_whisper {
                 mgr.shutdown();
+            }
+            if !should_run && had_engine {
+                veil_win32::trim_process_working_set();
             }
 
             // 2. Execute any requested off-thread pre-sync I/O (Credential Manager / file delete).

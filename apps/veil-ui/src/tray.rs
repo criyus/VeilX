@@ -37,6 +37,22 @@ pub type RgbaBuffer = (u32, u32, Vec<u8>);
 /// Keyed collection of background-decoded image buffers (`None` marks a negative cache entry).
 pub type NamedRgbaEntries = Vec<(String, Option<RgbaBuffer>)>;
 
+/// Result of a single blocking OS/Win32/COM/disk action executed off the STA UI thread for
+/// `TrayUiMessage::AssistantCompleted` so the UI event loop stays strictly within 16 ms.
+#[derive(Debug, Clone)]
+pub struct PreExecutedOsAction {
+    pub action_index: usize,
+    pub outcome: Result<String, String>,
+    pub applied_volume_percent: Option<u8>,
+    pub updated_brightness: Option<u8>,
+    pub updated_wifi: Option<bool>,
+    pub updated_bluetooth: Option<bool>,
+    pub updated_night_light: Option<bool>,
+    pub updated_power_mode: Option<veil_core::PowerMode>,
+    pub resolved_launcher_add_path: Option<PathBuf>,
+    pub resolved_shelf_add_item: Option<ShelfItem>,
+}
+
 /// Messages sent from menu callbacks, external Settings window, or background FSM events to the STA UI handler.
 #[derive(Debug, Clone)]
 pub enum TrayUiMessage {
@@ -167,6 +183,7 @@ pub enum TrayUiMessage {
         system_snapshot: Option<(veil_win32::SystemStatsSnapshot, veil_win32::SystemPowerInfo)>,
         controls_snapshot: Option<veil_win32::ControlsSnapshot>,
         resolved_weather: Option<veil_stats::AssistantWeatherResolution>,
+        pre_executed_os_actions: Option<Vec<PreExecutedOsAction>>,
     },
     ControlsTabVisibilityChanged(bool),
     ControlsSyncTick,

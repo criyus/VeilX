@@ -1,6 +1,6 @@
 #define MyAppName "VeilX"
 #ifndef MyAppVersion
-  #define MyAppVersion "0.4.0"
+  #define MyAppVersion "0.5.0"
 #endif
 #define MyAppPublisher "Criyus"
 #define MyAppExeName "VeilX.exe"
@@ -27,7 +27,7 @@ WizardStyle=modern
 AppMutex=Local\VeilX_SingleInstance_Mutex
 CloseApplications=yes
 CloseApplicationsFilter={#MyAppExeName}
-RestartApplications=no
+RestartApplications=yes
 
 [Languages]
 Name: "turkish"; MessagesFile: "compiler:Languages\Turkish.isl"

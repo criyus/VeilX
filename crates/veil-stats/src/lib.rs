@@ -37,8 +37,8 @@ pub use sampler::{
 };
 pub use service::{StatsHandle, StatsService, DEFAULT_SAMPLE_INTERVAL};
 pub use updater::{
-    check_latest_release, download_and_verify_installer, launch_silent_installer,
-    parse_github_release_json,
+    build_installer_args, check_latest_release, download_and_verify_installer,
+    execute_installer_handoff, launch_silent_installer, parse_github_release_json,
 };
 pub use weather::{
     fetch_weather_once, normalize_weather_city, parse_forecast_json,

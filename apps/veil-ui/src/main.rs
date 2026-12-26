@@ -79,10 +79,10 @@ use veil_shelf::{
 use veil_smtc::{SmtcError, SmtcService};
 use veil_stats::{
     check_latest_release, default_llm_models_dir, download_and_verify_installer,
-    download_local_llm_assets, fetch_weather_once, is_llama_server_installed, is_local_llm_ready,
-    launch_silent_installer, list_provider_models, remove_local_llm_files,
-    resolve_assistant_weather_live, search_locations, send_assistant_prompt,
-    test_assistant_profile, AssistantCallSuccess, AssistantRequestTarget,
+    download_local_llm_assets, execute_installer_handoff, fetch_weather_once,
+    is_llama_server_installed, is_local_llm_ready, launch_silent_installer, list_provider_models,
+    remove_local_llm_files, resolve_assistant_weather_live, search_locations,
+    send_assistant_prompt, test_assistant_profile, AssistantCallSuccess, AssistantRequestTarget,
     AssistantWeatherResolution, LlmChildJobBinder,
     LocalLlmDownloadProgress, LocalLlmManager, LocalLlmManagerConfig, StatsError, StatsService,
     WeatherWatcher, DEFAULT_GGUF_BYTES, LLAMA_SERVER_ZIP_BYTES, LOCAL_LLM_NOT_INSTALLED_ERR,
@@ -130,9 +130,9 @@ use crate::shelf_thumb::{
     decode_shelf_thumbnail_rgba, decode_widget_photo_rgba, load_widget_photo_image, ShelfThumbCache,
 };
 use crate::tray::{
-    GameStripMetricKind, NamedRgbaEntries, SystemTray, TrayError, TrayUiMessage, ID_AUTOSTART,
-    ID_OPEN_CONFIG, ID_OPEN_SETTINGS, ID_QUIT, ID_TOGGLE_DECK, ID_TOGGLE_GAME_STRIP,
-    ID_TOGGLE_MIC, ID_TOGGLE_VISIBILITY,
+    GameStripMetricKind, NamedRgbaEntries, PreExecutedOsAction, SystemTray, TrayError,
+    TrayUiMessage, ID_AUTOSTART, ID_OPEN_CONFIG, ID_OPEN_SETTINGS, ID_QUIT, ID_TOGGLE_DECK,
+    ID_TOGGLE_GAME_STRIP, ID_TOGGLE_MIC, ID_TOGGLE_VISIBILITY,
 };
 use crate::voice_bridge::{
     model_spec_for, resolve_effective_stt_config, run_enrollment_job, VoiceController,
@@ -1011,14 +1011,15 @@ fn main() {
         }
     };
 
+    let instance_guard = Rc::new(RefCell::new(Some(instance_guard)));
     let paths = AppPaths::resolve();
     let log_guard = init_tracing(&paths.logs_dir);
 
-    match run_app(paths, recovered_tdr) {
+    match run_app(paths, recovered_tdr, Rc::clone(&instance_guard)) {
         Ok(AppExitAction::Normal) => {}
         Ok(AppExitAction::RestartAfterTdr) => {
             // Release singleton mutex and flush logs before spawning the fresh replacement process.
-            drop(instance_guard);
+            drop(instance_guard.borrow_mut().take());
             drop(log_guard);
             if let Ok(exe_path) = std::env::current_exe() {
                 let _ = std::process::Command::new(exe_path)
@@ -1146,7 +1147,274 @@ fn format_local_date_turkish() -> String {
     format!("{} {} {}, {}", now.day(), month, now.year(), weekday)
 }
 
-fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiError> {
+/// Returns `true` when executing `action` touches blocking OS / COM / WMI / WinRT / disk APIs
+/// that must run on `spawn_blocking` rather than the STA Slint UI thread (16 ms frame budget).
+fn action_requires_blocking_os_exec(action: &AssistantAction, has_media: bool) -> bool {
+    match action {
+        AssistantAction::VolumeSet { .. }
+        | AssistantAction::VolumeAdjust { .. }
+        | AssistantAction::VolumeMute { .. }
+        | AssistantAction::LauncherAdd { .. }
+        | AssistantAction::LauncherOpen { .. }
+        | AssistantAction::ShelfAdd { .. }
+        | AssistantAction::BrightnessSet { .. }
+        | AssistantAction::WifiSet { .. }
+        | AssistantAction::BluetoothSet { .. }
+        | AssistantAction::NightLightSet { .. }
+        | AssistantAction::PowerModeSet { .. } => true,
+        AssistantAction::MediaControl { .. } => !has_media,
+        _ => false,
+    }
+}
+
+/// Executes all blocking OS actions for an `AssistantCompleted` turn strictly off the UI thread.
+fn execute_blocking_os_actions(
+    actions: &[AssistantAction],
+    has_media: bool,
+    mut ctrl_snap: ControlsSnapshot,
+    launcher_slots: &[Option<LauncherApp>],
+    existing_shelf_paths: &[PathBuf],
+    mut next_shelf_id: u64,
+) -> Vec<PreExecutedOsAction> {
+    let mut results = Vec::new();
+    for (idx, action) in actions.iter().take(MAX_ASSISTANT_ACTIONS_PER_TURN).enumerate() {
+        if !action_requires_blocking_os_exec(action, has_media) {
+            continue;
+        }
+        let mut entry = PreExecutedOsAction {
+            action_index: idx,
+            outcome: Ok(String::new()),
+            applied_volume_percent: None,
+            updated_brightness: None,
+            updated_wifi: None,
+            updated_bluetooth: None,
+            updated_night_light: None,
+            updated_power_mode: None,
+            resolved_launcher_add_path: None,
+            resolved_shelf_add_item: None,
+        };
+        match action {
+            AssistantAction::VolumeSet { level } => {
+                match set_system_master_volume_percent(*level) {
+                    Ok(applied) => {
+                        entry.applied_volume_percent = Some(applied);
+                        entry.outcome = Ok(format!("Ses %{applied}"));
+                    }
+                    Err(err) => {
+                        warn!(error = %err, "assistant volume_set failed");
+                        entry.outcome = Err(format!("Ses ayarlanamadı: {err}"));
+                    }
+                }
+            }
+            AssistantAction::VolumeAdjust { delta } => {
+                match adjust_system_master_volume_percent(*delta) {
+                    Ok(applied) => {
+                        entry.applied_volume_percent = Some(applied);
+                        entry.outcome = Ok(format!("Ses %{applied}"));
+                    }
+                    Err(err) => {
+                        warn!(error = %err, "assistant volume_adjust failed");
+                        entry.outcome = Err(format!("Ses değiştirilemedi: {err}"));
+                    }
+                }
+            }
+            AssistantAction::VolumeMute { muted } => {
+                let res = match muted {
+                    Some(target) => set_system_master_mute(*target),
+                    None => toggle_system_master_mute(),
+                };
+                entry.outcome = match res {
+                    Ok(is_muted) => Ok(if is_muted {
+                        "Ses Kapalı".to_owned()
+                    } else {
+                        "Ses Açık".to_owned()
+                    }),
+                    Err(err) => {
+                        warn!(error = %err, "assistant volume_mute failed");
+                        Err(format!("Ses susturma değiştirilemedi: {err}"))
+                    }
+                };
+            }
+            AssistantAction::MediaControl { command } => {
+                let (ok_label, err_label) = match command {
+                    AssistantMediaCommand::Play => (
+                        "Medya · Oynat",
+                        "Medya oynatma komutu gönderilemedi.",
+                    ),
+                    AssistantMediaCommand::Pause => (
+                        "Medya · Duraklat",
+                        "Medya duraklatma komutu gönderilemedi.",
+                    ),
+                    AssistantMediaCommand::Next => (
+                        "Medya · Sonraki",
+                        "Sonraki parça komutu gönderilemedi.",
+                    ),
+                    AssistantMediaCommand::Previous => (
+                        "Medya · Önceki",
+                        "Önceki parça komutu gönderilemedi.",
+                    ),
+                };
+                entry.outcome = send_media_transport_key(*command)
+                    .map(|()| ok_label.to_owned())
+                    .map_err(|_| err_label.to_owned());
+            }
+            AssistantAction::LauncherAdd { query } => match resolve_app_shortcut(query) {
+                None => {
+                    entry.outcome = Err(format!("'{query}' uygulaması bilgisayarda bulunamadı."));
+                }
+                Some(path) => {
+                    entry.resolved_launcher_add_path = Some(path);
+                }
+            },
+            AssistantAction::LauncherOpen { query } => {
+                let needle = fold_turkish_lower(query);
+                let pinned = launcher_slots
+                    .iter()
+                    .flatten()
+                    .find(|app| {
+                        let nf = fold_turkish_lower(&app.name);
+                        nf == needle || nf.contains(&needle)
+                    })
+                    .map(|app| (app.name.clone(), PathBuf::from(&app.path)));
+                let resolved = pinned.or_else(|| {
+                    resolve_app_shortcut(query).map(|p| {
+                        let p_str = p.to_string_lossy().into_owned();
+                        (launcher_app_name_from_path(&p_str), p)
+                    })
+                });
+                entry.outcome = match resolved {
+                    None => Err(format!("'{query}' uygulaması bulunamadı.")),
+                    Some((label, target_path)) => match launch_target_path(&target_path) {
+                        Ok(()) => Ok(format!("Açıldı · {label}")),
+                        Err(err) => {
+                            warn!(
+                                path = %target_path.display(),
+                                error = %err,
+                                "assistant launcher_open failed"
+                            );
+                            Err(format!("'{label}' başlatılamadı: {err}"))
+                        }
+                    },
+                };
+            }
+            AssistantAction::ShelfAdd { path } => match resolve_user_path(path) {
+                None => {
+                    entry.outcome = Err(format!("'{path}' yolu veya dosyası bulunamadı."));
+                }
+                Some(resolved) => {
+                    let file_name = resolved
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| resolved.to_string_lossy().into_owned());
+                    if existing_shelf_paths.iter().any(|p| p == &resolved) {
+                        entry.outcome = Ok(format!("Raf · {file_name} (Ekli)"));
+                    } else {
+                        let meta = std::fs::metadata(&resolved);
+                        let is_dir = meta
+                            .as_ref()
+                            .map(|m| m.is_dir())
+                            .unwrap_or_else(|_| resolved.is_dir());
+                        let size_bytes = if is_dir {
+                            0
+                        } else {
+                            meta.map(|m| m.len()).unwrap_or(0)
+                        };
+                        let item = ShelfItem {
+                            id: next_shelf_id,
+                            path: resolved,
+                            file_name: file_name.clone(),
+                            size_bytes,
+                            is_dir,
+                        };
+                        next_shelf_id = next_shelf_id.saturating_add(1);
+                        entry.resolved_shelf_add_item = Some(item);
+                        entry.outcome = Ok(format!("Raf · +{file_name}"));
+                    }
+                }
+            },
+            AssistantAction::BrightnessSet { level, delta } => {
+                let target = if let Some(abs) = level {
+                    *abs
+                } else if let Some(d) = delta {
+                    let cur = ctrl_snap.brightness.unwrap_or(50);
+                    apply_brightness_delta(cur, *d)
+                } else {
+                    50
+                };
+                match set_brightness(target) {
+                    Ok(applied) => {
+                        ctrl_snap.brightness = Some(applied);
+                        entry.updated_brightness = Some(applied);
+                        entry.outcome = Ok(format!("Parlaklık %{applied}"));
+                    }
+                    Err(err) => entry.outcome = Err(err),
+                }
+            }
+            AssistantAction::WifiSet { enabled } => {
+                let target = enabled.unwrap_or(!ctrl_snap.wifi_enabled.unwrap_or(false));
+                match set_wifi_enabled(target) {
+                    Ok(next) => {
+                        ctrl_snap.wifi_enabled = Some(next);
+                        entry.updated_wifi = Some(next);
+                        entry.outcome = Ok(if next {
+                            "Wi-Fi Açık".to_owned()
+                        } else {
+                            "Wi-Fi Kapalı".to_owned()
+                        });
+                    }
+                    Err(err) => entry.outcome = Err(err),
+                }
+            }
+            AssistantAction::BluetoothSet { enabled } => {
+                let target = enabled.unwrap_or(!ctrl_snap.bluetooth_enabled.unwrap_or(false));
+                match set_bluetooth_enabled(target) {
+                    Ok(next) => {
+                        ctrl_snap.bluetooth_enabled = Some(next);
+                        entry.updated_bluetooth = Some(next);
+                        entry.outcome = Ok(if next {
+                            "Bluetooth Açık".to_owned()
+                        } else {
+                            "Bluetooth Kapalı".to_owned()
+                        });
+                    }
+                    Err(err) => entry.outcome = Err(err),
+                }
+            }
+            AssistantAction::NightLightSet { enabled } => {
+                let target = enabled.unwrap_or(!ctrl_snap.night_light_enabled.unwrap_or(false));
+                match set_night_light_enabled(target) {
+                    Ok(next) => {
+                        ctrl_snap.night_light_enabled = Some(next);
+                        entry.updated_night_light = Some(next);
+                        entry.outcome = Ok(if next {
+                            "Gece Işığı Açık".to_owned()
+                        } else {
+                            "Gece Işığı Kapalı".to_owned()
+                        });
+                    }
+                    Err(err) => entry.outcome = Err(err),
+                }
+            }
+            AssistantAction::PowerModeSet { mode } => match set_power_mode(*mode) {
+                Ok(applied) => {
+                    ctrl_snap.power_mode = applied;
+                    entry.updated_power_mode = Some(applied);
+                    entry.outcome = Ok(format!("Güç · {}", applied.label_tr()));
+                }
+                Err(err) => entry.outcome = Err(err),
+            },
+            _ => {}
+        }
+        results.push(entry);
+    }
+    results
+}
+
+fn run_app(
+    paths: AppPaths,
+    recovered_tdr: bool,
+    instance_guard: Rc<RefCell<Option<SingleInstanceGuard>>>,
+) -> Result<AppExitAction, UiError> {
     let process_started_at = Instant::now();
     info!(
         config_path = %paths.config_path.display(),
@@ -1386,6 +1654,7 @@ fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiErro
         let mut fullscreen_hook_active = false;
         let mut gamestrip_hook_active = false;
         let restart_after_tdr_loop = Rc::clone(&restart_after_tdr);
+        let instance_guard_loop = Rc::clone(&instance_guard);
         let gpu_reset_cb_loop = Arc::clone(&gpu_reset_callback);
         let hwnd_for_loop = Arc::clone(&island_hwnd);
         let anim_for_loop = Arc::clone(&anim_state);
@@ -3569,9 +3838,36 @@ fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiErro
                         }
                     }
                     TrayUiMessage::UpdateInstallerReady(installer_path) => {
-                        match launch_silent_installer(&installer_path) {
+                        let handoff_res = execute_installer_handoff(
+                            || {
+                                // 1. Cleanly terminate local child servers (`whisper-server.exe` &
+                                //    `llama-server.exe`) so no helper holds files or ports.
+                                voice_cell.borrow_mut().shutdown();
+                                local_llm_manager.shutdown();
+                            },
+                            || {
+                                // 2. Release the single-instance Win32 mutex BEFORE spawning Inno
+                                //    Setup so its `AppMutex` check never flags VeilX as running.
+                                if let Some(guard) = instance_guard_loop.borrow_mut().take() {
+                                    guard.release();
+                                }
+                            },
+                            || {
+                                // 4. If spawning failed, re-acquire single-instance protection so
+                                //    VeilX keeps running safely without exiting.
+                                if let Ok(guard) = SingleInstanceGuard::acquire() {
+                                    *instance_guard_loop.borrow_mut() = Some(guard);
+                                }
+                            },
+                            || {
+                                // 3. Launch verified installer detached (outside any JobGuard).
+                                launch_silent_installer(&installer_path)
+                            },
+                        );
+
+                        match handoff_res {
                             Ok(()) => {
-                                info!(path = %installer_path.display(), "launched verified silent installer; exiting VeilX for update");
+                                info!(path = %installer_path.display(), "launched verified detached installer after releasing single-instance mutex; exiting VeilX for update");
                                 let _ = slint::quit_event_loop();
                             }
                             Err(err) => {
@@ -3745,6 +4041,7 @@ fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiErro
                                         system_snapshot: None,
                                         controls_snapshot: None,
                                         resolved_weather: None,
+                                        pre_executed_os_actions: None,
                                     });
                                 }
                                 FastPathMatch::LocalDate => {
@@ -3764,6 +4061,7 @@ fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiErro
                                         system_snapshot: None,
                                         controls_snapshot: None,
                                         resolved_weather: None,
+                                        pre_executed_os_actions: None,
                                     });
                                 }
                                 FastPathMatch::LocalDateTime => {
@@ -3787,6 +4085,7 @@ fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiErro
                                         system_snapshot: None,
                                         controls_snapshot: None,
                                         resolved_weather: None,
+                                        pre_executed_os_actions: None,
                                     });
                                 }
                                 FastPathMatch::Command(cmd) => {
@@ -3854,6 +4153,7 @@ fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiErro
                                                 system_snapshot: None,
                                                 controls_snapshot: None,
                                                 resolved_weather: None,
+                                                pre_executed_os_actions: None,
                                             });
                                         });
                                     } else {
@@ -3869,6 +4169,7 @@ fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiErro
                                             system_snapshot: None,
                                             controls_snapshot: None,
                                             resolved_weather: None,
+                                            pre_executed_os_actions: None,
                                         });
                                     }
                                 }
@@ -3924,6 +4225,7 @@ fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiErro
                                             system_snapshot: None,
                                             controls_snapshot: None,
                                             resolved_weather,
+                                            pre_executed_os_actions: None,
                                         });
                                     });
                                 }
@@ -4203,6 +4505,7 @@ fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiErro
                                 system_snapshot: Some((stats, power)),
                                 controls_snapshot: Some(ctrl_snap),
                                 resolved_weather,
+                                pre_executed_os_actions: None,
                             });
                         });
                     }
@@ -4213,6 +4516,7 @@ fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiErro
                         system_snapshot,
                         controls_snapshot,
                         resolved_weather,
+                        pre_executed_os_actions,
                     } => {
                         if request_id != active_assistant_request_id
                             || turn_id != assistant_turn_id.load(Ordering::Acquire)
@@ -4223,6 +4527,58 @@ fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiErro
                             last_controls_snapshot = snap;
                             if let Some(ui) = app_weak.upgrade() {
                                 apply_controls_snapshot_to_island(&ui, &last_controls_snapshot);
+                            }
+                        }
+                        // Stage 1: if any action touches blocking OS/COM/WMI/WinRT/disk APIs and
+                        // has not been executed off-thread yet, offload strictly to `spawn_blocking`
+                        // so the STA UI thread stays well within the 16 ms frame budget.
+                        if pre_executed_os_actions.is_none() {
+                            if let Ok(ref success) = result {
+                                let has_media = app_weak
+                                    .upgrade()
+                                    .is_some_and(|ui| ui.get_has_media());
+                                let needs_bg = success
+                                    .command
+                                    .actions
+                                    .iter()
+                                    .take(MAX_ASSISTANT_ACTIONS_PER_TURN)
+                                    .any(|a| action_requires_blocking_os_exec(a, has_media));
+                                if needs_bg {
+                                    let actions_bg = success.command.actions.clone();
+                                    let ctrl_bg = last_controls_snapshot.clone();
+                                    let launcher_slots_bg = config.launcher_slots.clone();
+                                    let shelf_paths_bg: Vec<PathBuf> = cached_shelf_items
+                                        .iter()
+                                        .map(|item| item.path.clone())
+                                        .collect();
+                                    let next_shelf_id = cached_shelf_items
+                                        .iter()
+                                        .map(|i| i.id)
+                                        .max()
+                                        .unwrap_or(0)
+                                        .saturating_add(1);
+                                    let tx = loop_msg_tx.clone();
+                                    rt_handle_for_loop.spawn_blocking(move || {
+                                        let executed = execute_blocking_os_actions(
+                                            &actions_bg,
+                                            has_media,
+                                            ctrl_bg,
+                                            &launcher_slots_bg,
+                                            &shelf_paths_bg,
+                                            next_shelf_id,
+                                        );
+                                        let _ = tx.send(TrayUiMessage::AssistantCompleted {
+                                            request_id,
+                                            turn_id,
+                                            result,
+                                            system_snapshot,
+                                            controls_snapshot: None,
+                                            resolved_weather,
+                                            pre_executed_os_actions: Some(executed),
+                                        });
+                                    });
+                                    continue;
+                                }
                             }
                         }
                         if let Some(ref weather_res) = resolved_weather {
@@ -4252,66 +4608,43 @@ fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiErro
                                 let mut badges: Vec<String> = Vec::new();
                                 let mut errors: Vec<String> = Vec::new();
                                 let mut status_details: Vec<String> = Vec::new();
+                                let mut pre_os_map: HashMap<usize, PreExecutedOsAction> =
+                                    pre_executed_os_actions
+                                        .unwrap_or_default()
+                                        .into_iter()
+                                        .map(|item| (item.action_index, item))
+                                        .collect();
 
-                                for action in success
+                                for (action_idx, action) in success
                                     .command
                                     .actions
                                     .iter()
                                     .take(MAX_ASSISTANT_ACTIONS_PER_TURN)
+                                    .enumerate()
                                 {
                                     let exec_res: Result<String, String> = match action {
                                         AssistantAction::Chat => Ok(String::new()),
-                                        AssistantAction::VolumeSet { level } => {
-                                            match set_system_master_volume_percent(*level) {
-                                                Ok(applied) => {
+                                        AssistantAction::VolumeSet { .. }
+                                        | AssistantAction::VolumeAdjust { .. } => {
+                                            if let Some(pre) = pre_os_map.remove(&action_idx) {
+                                                if let Some(applied) = pre.applied_volume_percent {
                                                     let _ = tray_cmd_tx.try_send(
                                                         IslandCommand::SetMasterVolume(
                                                             f32::from(applied) / 100.0,
                                                         ),
                                                     );
-                                                    Ok(format!("Ses %{applied}"))
                                                 }
-                                                Err(err) => {
-                                                    warn!(error = %err, "assistant volume_set failed");
-                                                    Err(format!("Ses ayarlanamadı: {err}"))
-                                                }
+                                                pre.outcome
+                                            } else {
+                                                Err("Ses işlemi tamamlanamadı.".to_owned())
                                             }
                                         }
-                                        AssistantAction::VolumeAdjust { delta } => {
-                                            match adjust_system_master_volume_percent(*delta) {
-                                                Ok(applied) => {
-                                                    let _ = tray_cmd_tx.try_send(
-                                                        IslandCommand::SetMasterVolume(
-                                                            f32::from(applied) / 100.0,
-                                                        ),
-                                                    );
-                                                    Ok(format!("Ses %{applied}"))
-                                                }
-                                                Err(err) => {
-                                                    warn!(error = %err, "assistant volume_adjust failed");
-                                                    Err(format!("Ses değiştirilemedi: {err}"))
-                                                }
-                                            }
-                                        }
-                                        AssistantAction::VolumeMute { muted } => {
-                                            let res = match muted {
-                                                Some(target) => set_system_master_mute(*target),
-                                                None => toggle_system_master_mute(),
-                                            };
-                                            match res {
-                                                Ok(is_muted) => Ok(if is_muted {
-                                                    "Ses Kapalı".to_owned()
-                                                } else {
-                                                    "Ses Açık".to_owned()
-                                                }),
-                                                Err(err) => {
-                                                    warn!(error = %err, "assistant volume_mute failed");
-                                                    Err(format!(
-                                                        "Ses susturma değiştirilemedi: {err}"
-                                                    ))
-                                                }
-                                            }
-                                        }
+                                        AssistantAction::VolumeMute { .. } => pre_os_map
+                                            .remove(&action_idx)
+                                            .map(|pre| pre.outcome)
+                                            .unwrap_or_else(|| {
+                                                Err("Ses susturma işlemi tamamlanamadı.".to_owned())
+                                            }),
                                         AssistantAction::MicMute { muted } => {
                                             if let Some(ui) = app_weak.upgrade() {
                                                 if !ui.get_mic_available() {
@@ -4336,81 +4669,38 @@ fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiErro
                                             }
                                         }
                                         AssistantAction::MediaControl { command } => {
-                                            let (has_media, is_playing) = app_weak
-                                                .upgrade()
-                                                .map(|ui| {
-                                                    (ui.get_has_media(), ui.get_media_playing())
-                                                })
-                                                .unwrap_or((false, false));
-                                            match command {
-                                                AssistantMediaCommand::Play => {
-                                                    if has_media {
+                                            if let Some(pre) = pre_os_map.remove(&action_idx) {
+                                                pre.outcome
+                                            } else {
+                                                let is_playing = app_weak
+                                                    .upgrade()
+                                                    .is_some_and(|ui| ui.get_media_playing());
+                                                match command {
+                                                    AssistantMediaCommand::Play => {
                                                         if !is_playing {
                                                             let _ = tray_cmd_tx.try_send(
                                                                 IslandCommand::MediaPlayPause,
                                                             );
                                                         }
                                                         Ok("Medya · Oynat".to_owned())
-                                                    } else {
-                                                        send_media_transport_key(
-                                                            AssistantMediaCommand::Play,
-                                                        )
-                                                        .map(|()| "Medya · Oynat".to_owned())
-                                                        .map_err(|_| {
-                                                            "Medya oynatma komutu gönderilemedi."
-                                                                .to_owned()
-                                                        })
                                                     }
-                                                }
-                                                AssistantMediaCommand::Pause => {
-                                                    if has_media {
+                                                    AssistantMediaCommand::Pause => {
                                                         if is_playing {
                                                             let _ = tray_cmd_tx.try_send(
                                                                 IslandCommand::MediaPlayPause,
                                                             );
                                                         }
                                                         Ok("Medya · Duraklat".to_owned())
-                                                    } else {
-                                                        send_media_transport_key(
-                                                            AssistantMediaCommand::Pause,
-                                                        )
-                                                        .map(|()| "Medya · Duraklat".to_owned())
-                                                        .map_err(|_| {
-                                                            "Medya duraklatma komutu gönderilemedi."
-                                                                .to_owned()
-                                                        })
                                                     }
-                                                }
-                                                AssistantMediaCommand::Next => {
-                                                    if has_media {
+                                                    AssistantMediaCommand::Next => {
                                                         let _ = tray_cmd_tx
                                                             .try_send(IslandCommand::MediaNext);
                                                         Ok("Medya · Sonraki".to_owned())
-                                                    } else {
-                                                        send_media_transport_key(
-                                                            AssistantMediaCommand::Next,
-                                                        )
-                                                        .map(|()| "Medya · Sonraki".to_owned())
-                                                        .map_err(|_| {
-                                                            "Sonraki parça komutu gönderilemedi."
-                                                                .to_owned()
-                                                        })
                                                     }
-                                                }
-                                                AssistantMediaCommand::Previous => {
-                                                    if has_media {
+                                                    AssistantMediaCommand::Previous => {
                                                         let _ = tray_cmd_tx
                                                             .try_send(IslandCommand::MediaPrevious);
                                                         Ok("Medya · Önceki".to_owned())
-                                                    } else {
-                                                        send_media_transport_key(
-                                                            AssistantMediaCommand::Previous,
-                                                        )
-                                                        .map(|()| "Medya · Önceki".to_owned())
-                                                        .map_err(|_| {
-                                                            "Önceki parça komutu gönderilemedi."
-                                                                .to_owned()
-                                                        })
                                                     }
                                                 }
                                             }
@@ -4600,12 +4890,12 @@ fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiErro
                                                 Ok("Ekran Kaydı".to_owned())
                                             }
                                         },
-                                        AssistantAction::LauncherAdd { query } => {
-                                            match resolve_app_shortcut(query) {
-                                                None => Err(format!(
-                                                    "'{query}' uygulaması bilgisayarda bulunamadı."
-                                                )),
-                                                Some(path) => {
+                                        AssistantAction::LauncherAdd { .. } => {
+                                            match pre_os_map.remove(&action_idx) {
+                                                Some(PreExecutedOsAction {
+                                                    resolved_launcher_add_path: Some(path),
+                                                    ..
+                                                }) => {
                                                     let path_str =
                                                         path.to_string_lossy().into_owned();
                                                     let app_name =
@@ -4657,6 +4947,11 @@ fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiErro
                                                         Err("Tüm hızlı bağlantı yuvaları dolu (6/6). Önce bir uygulama kaldırın.".to_owned())
                                                     }
                                                 }
+                                                Some(pre) => pre.outcome,
+                                                None => {
+                                                    Err("Uygulama ekleme işlemi tamamlanamadı."
+                                                        .to_owned())
+                                                }
                                             }
                                         }
                                         AssistantAction::LauncherRemove { query } => {
@@ -4699,101 +4994,31 @@ fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiErro
                                                 )),
                                             }
                                         }
-                                        AssistantAction::LauncherOpen { query } => {
-                                            let needle = fold_turkish_lower(query);
-                                            let pinned = config
-                                                .launcher_slots
-                                                .iter()
-                                                .flatten()
-                                                .find(|app| {
-                                                    let nf = fold_turkish_lower(&app.name);
-                                                    nf == needle || nf.contains(&needle)
-                                                })
-                                                .map(|app| {
-                                                    (app.name.clone(), PathBuf::from(&app.path))
-                                                });
-                                            let resolved = pinned.or_else(|| {
-                                                resolve_app_shortcut(query).map(|p| {
-                                                    let p_str = p.to_string_lossy().into_owned();
-                                                    (launcher_app_name_from_path(&p_str), p)
-                                                })
-                                            });
-                                            match resolved {
-                                                None => Err(format!(
-                                                    "'{query}' uygulaması bulunamadı."
-                                                )),
-                                                Some((label, target_path)) => {
-                                                    match launch_target_path(&target_path) {
-                                                        Ok(()) => Ok(format!("Açıldı · {label}")),
-                                                        Err(err) => {
-                                                            warn!(
-                                                                path = %target_path.display(),
-                                                                error = %err,
-                                                                "assistant launcher_open failed"
-                                                            );
-                                                            Err(format!(
-                                                                "'{label}' başlatılamadı: {err}"
-                                                            ))
-                                                        }
+                                        AssistantAction::LauncherOpen { .. } => pre_os_map
+                                            .remove(&action_idx)
+                                            .map(|pre| pre.outcome)
+                                            .unwrap_or_else(|| {
+                                                Err("Uygulama başlatma işlemi tamamlanamadı."
+                                                    .to_owned())
+                                            }),
+                                        AssistantAction::ShelfAdd { .. } => {
+                                            match pre_os_map.remove(&action_idx) {
+                                                Some(PreExecutedOsAction {
+                                                    resolved_shelf_add_item: Some(item),
+                                                    outcome,
+                                                    ..
+                                                }) => match event_tx_for_widgets.try_send(
+                                                    IslandEvent::ShelfFilesDropped(vec![item]),
+                                                ) {
+                                                    Ok(()) => outcome,
+                                                    Err(_) => {
+                                                        Err("Dosya rafa gönderilemedi.".to_owned())
                                                     }
-                                                }
-                                            }
-                                        }
-                                        AssistantAction::ShelfAdd { path } => {
-                                            match resolve_user_path(path) {
-                                                None => Err(format!(
-                                                    "'{path}' yolu veya dosyası bulunamadı."
-                                                )),
-                                                Some(resolved) => {
-                                                    let file_name = resolved
-                                                        .file_name()
-                                                        .map(|n| n.to_string_lossy().into_owned())
-                                                        .unwrap_or_else(|| {
-                                                            resolved.to_string_lossy().into_owned()
-                                                        });
-                                                    if cached_shelf_items
-                                                        .iter()
-                                                        .any(|item| item.path == resolved)
-                                                    {
-                                                        Ok(format!("Raf · {file_name} (Ekli)"))
-                                                    } else {
-                                                        let meta = std::fs::metadata(&resolved);
-                                                        let is_dir = meta
-                                                            .as_ref()
-                                                            .map(|m| m.is_dir())
-                                                            .unwrap_or_else(|_| resolved.is_dir());
-                                                        let size_bytes = if is_dir {
-                                                            0
-                                                        } else {
-                                                            meta.map(|m| m.len()).unwrap_or(0)
-                                                        };
-                                                        let next_id = cached_shelf_items
-                                                            .iter()
-                                                            .map(|i| i.id)
-                                                            .max()
-                                                            .unwrap_or(0)
-                                                            .saturating_add(1);
-                                                        let item = ShelfItem {
-                                                            id: next_id,
-                                                            path: resolved,
-                                                            file_name: file_name.clone(),
-                                                            size_bytes,
-                                                            is_dir,
-                                                        };
-                                                        match event_tx_for_widgets.try_send(
-                                                            IslandEvent::ShelfFilesDropped(vec![
-                                                                item,
-                                                            ]),
-                                                        ) {
-                                                            Ok(()) => Ok(format!(
-                                                                "Raf · +{file_name}"
-                                                            )),
-                                                            Err(_) => Err(
-                                                                "Dosya rafa gönderilemedi."
-                                                                    .to_owned(),
-                                                            ),
-                                                        }
-                                                    }
+                                                },
+                                                Some(pre) => pre.outcome,
+                                                None => {
+                                                    Err("Rafa ekleme işlemi tamamlanamadı."
+                                                        .to_owned())
                                                 }
                                             }
                                         }
@@ -5312,19 +5537,9 @@ fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiErro
                                             status_details.push(metrics_line);
                                             Ok(badge)
                                         }
-                                        AssistantAction::BrightnessSet { level, delta } => {
-                                            let target = if let Some(abs) = level {
-                                                *abs
-                                            } else if let Some(d) = delta {
-                                                let cur = last_controls_snapshot
-                                                    .brightness
-                                                    .unwrap_or(50);
-                                                apply_brightness_delta(cur, *d)
-                                            } else {
-                                                50
-                                            };
-                                            match set_brightness(target) {
-                                                Ok(applied) => {
+                                        AssistantAction::BrightnessSet { .. } => {
+                                            if let Some(pre) = pre_os_map.remove(&action_idx) {
+                                                if let Some(applied) = pre.updated_brightness {
                                                     last_controls_snapshot.brightness =
                                                         Some(applied);
                                                     if let Some(ui) = app_weak.upgrade() {
@@ -5333,19 +5548,15 @@ fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiErro
                                                             &last_controls_snapshot,
                                                         );
                                                     }
-                                                    Ok(format!("Parlaklık %{applied}"))
                                                 }
-                                                Err(err) => Err(err),
+                                                pre.outcome
+                                            } else {
+                                                Err("Parlaklık işlemi tamamlanamadı.".to_owned())
                                             }
                                         }
-                                        AssistantAction::WifiSet { enabled } => {
-                                            let target = enabled.unwrap_or(
-                                                !last_controls_snapshot
-                                                    .wifi_enabled
-                                                    .unwrap_or(false),
-                                            );
-                                            match set_wifi_enabled(target) {
-                                                Ok(next) => {
+                                        AssistantAction::WifiSet { .. } => {
+                                            if let Some(pre) = pre_os_map.remove(&action_idx) {
+                                                if let Some(next) = pre.updated_wifi {
                                                     last_controls_snapshot.wifi_enabled =
                                                         Some(next);
                                                     if let Some(ui) = app_weak.upgrade() {
@@ -5354,23 +5565,15 @@ fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiErro
                                                             &last_controls_snapshot,
                                                         );
                                                     }
-                                                    Ok(if next {
-                                                        "Wi-Fi Açık".to_owned()
-                                                    } else {
-                                                        "Wi-Fi Kapalı".to_owned()
-                                                    })
                                                 }
-                                                Err(err) => Err(err),
+                                                pre.outcome
+                                            } else {
+                                                Err("Wi-Fi işlemi tamamlanamadı.".to_owned())
                                             }
                                         }
-                                        AssistantAction::BluetoothSet { enabled } => {
-                                            let target = enabled.unwrap_or(
-                                                !last_controls_snapshot
-                                                    .bluetooth_enabled
-                                                    .unwrap_or(false),
-                                            );
-                                            match set_bluetooth_enabled(target) {
-                                                Ok(next) => {
+                                        AssistantAction::BluetoothSet { .. } => {
+                                            if let Some(pre) = pre_os_map.remove(&action_idx) {
+                                                if let Some(next) = pre.updated_bluetooth {
                                                     last_controls_snapshot.bluetooth_enabled =
                                                         Some(next);
                                                     if let Some(ui) = app_weak.upgrade() {
@@ -5379,23 +5582,15 @@ fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiErro
                                                             &last_controls_snapshot,
                                                         );
                                                     }
-                                                    Ok(if next {
-                                                        "Bluetooth Açık".to_owned()
-                                                    } else {
-                                                        "Bluetooth Kapalı".to_owned()
-                                                    })
                                                 }
-                                                Err(err) => Err(err),
+                                                pre.outcome
+                                            } else {
+                                                Err("Bluetooth işlemi tamamlanamadı.".to_owned())
                                             }
                                         }
-                                        AssistantAction::NightLightSet { enabled } => {
-                                            let target = enabled.unwrap_or(
-                                                !last_controls_snapshot
-                                                    .night_light_enabled
-                                                    .unwrap_or(false),
-                                            );
-                                            match set_night_light_enabled(target) {
-                                                Ok(next) => {
+                                        AssistantAction::NightLightSet { .. } => {
+                                            if let Some(pre) = pre_os_map.remove(&action_idx) {
+                                                if let Some(next) = pre.updated_night_light {
                                                     last_controls_snapshot.night_light_enabled =
                                                         Some(next);
                                                     if let Some(ui) = app_weak.upgrade() {
@@ -5404,13 +5599,10 @@ fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiErro
                                                             &last_controls_snapshot,
                                                         );
                                                     }
-                                                    Ok(if next {
-                                                        "Gece Işığı Açık".to_owned()
-                                                    } else {
-                                                        "Gece Işığı Kapalı".to_owned()
-                                                    })
                                                 }
-                                                Err(err) => Err(err),
+                                                pre.outcome
+                                            } else {
+                                                Err("Gece Işığı işlemi tamamlanamadı.".to_owned())
                                             }
                                         }
                                         AssistantAction::FocusModeSet { .. } => {
@@ -5418,9 +5610,9 @@ fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiErro
                                                 .send(ControlsWorkerCmd::OpenFocusSettings);
                                             Err("Windows 11 harici uygulamadan Rahatsız Etme değişimine izin vermiyor; bildirim ayarları açıldı.".to_owned())
                                         }
-                                        AssistantAction::PowerModeSet { mode } => {
-                                            match set_power_mode(*mode) {
-                                                Ok(applied) => {
+                                        AssistantAction::PowerModeSet { .. } => {
+                                            if let Some(pre) = pre_os_map.remove(&action_idx) {
+                                                if let Some(applied) = pre.updated_power_mode {
                                                     last_controls_snapshot.power_mode = applied;
                                                     if let Some(ui) = app_weak.upgrade() {
                                                         apply_controls_snapshot_to_island(
@@ -5428,9 +5620,10 @@ fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiErro
                                                             &last_controls_snapshot,
                                                         );
                                                     }
-                                                    Ok(format!("Güç · {}", applied.label_tr()))
                                                 }
-                                                Err(err) => Err(err),
+                                                pre.outcome
+                                            } else {
+                                                Err("Güç modu işlemi tamamlanamadı.".to_owned())
                                             }
                                         }
                                         AssistantAction::OpenQuickLink { name } => {

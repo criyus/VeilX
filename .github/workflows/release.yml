@@ -79,13 +79,36 @@ jobs:
           }
           Get-Item $setupPath | Format-Table Name, Length
 
+      - name: Stage verified hey_veil.onnx wake-word asset
+        shell: pwsh
+        run: |
+          $expectedSha = "f879e71ab1ca5ed3a992a11783e2d22f446233625feb5484da97c18a48ff3d64"
+          $dest = "Output\hey_veil.onnx"
+          if (Test-Path "models\hey_veil.onnx") {
+            Copy-Item "models\hey_veil.onnx" $dest -Force
+          } else {
+            Invoke-WebRequest -Uri "https://github.com/Criyus/VeilX/releases/latest/download/hey_veil.onnx" -OutFile $dest
+          }
+          $actualSha = (Get-FileHash -Path $dest -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actualSha -ne $expectedSha) {
+            Write-Error "hey_veil.onnx SHA-256 mismatch! Expected $expectedSha, got $actualSha"
+            exit 1
+          }
+          Write-Host "Verified hey_veil.onnx ($actualSha)"
+
       - name: Generate SHA256SUMS.txt
         shell: pwsh
         run: |
           $ver = "${{ steps.version.outputs.value }}"
           $setupFile = Get-Item "Output\VeilX-Setup-$ver.exe"
-          $hash = (Get-FileHash -Path $setupFile.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
-          "$hash  $($setupFile.Name)" | Out-File -FilePath "Output\SHA256SUMS.txt" -Encoding ascii -NoNewline
+          $setupHash = (Get-FileHash -Path $setupFile.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          $wwFile = Get-Item "Output\hey_veil.onnx"
+          $wwHash = (Get-FileHash -Path $wwFile.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          $lines = @(
+            "$setupHash  $($setupFile.Name)"
+            "$wwHash  $($wwFile.Name)"
+          )
+          ($lines -join "`n") | Out-File -FilePath "Output\SHA256SUMS.txt" -Encoding ascii -NoNewline
           Get-Content "Output\SHA256SUMS.txt"
 
       - name: Publish GitHub Release
@@ -99,4 +122,5 @@ jobs:
           make_latest: "true"
           files: |
             Output/VeilX-Setup-${{ steps.version.outputs.value }}.exe
+            Output/hey_veil.onnx
             Output/SHA256SUMS.txt

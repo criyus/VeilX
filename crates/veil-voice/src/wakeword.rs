@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use ort::session::Session;
 use ort::value::TensorRef;
 
-use crate::vad::shared_ort_env;
+use crate::vad::build_low_mem_cpu_session;
 use crate::VoiceError;
 
 /// Number of new 16 kHz mono samples consumed per openWakeWord step (80 ms).
@@ -409,17 +409,7 @@ fn build_single_thread_session(path: &Path) -> Result<Session, VoiceError> {
         return Err(VoiceError::ModelNotFound(path.to_path_buf()));
     }
 
-    let env = shared_ort_env()?;
-    let mut builder = Session::builder(env)
-        .map_err(|e| VoiceError::WakeWordInference(e.to_string()))?
-        .with_intra_threads(1)
-        .map_err(|e| VoiceError::WakeWordInference(e.to_string()))?
-        .with_inter_threads(1)
-        .map_err(|e| VoiceError::WakeWordInference(e.to_string()))?;
-
-    builder
-        .commit_from_file(path)
-        .map_err(|e| VoiceError::WakeWordInference(e.to_string()))
+    build_low_mem_cpu_session(path, VoiceError::WakeWordInference)
 }
 
 fn dim_matches(actual: i64, expected: i64) -> bool {
