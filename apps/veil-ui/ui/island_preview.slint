@@ -1,11 +1,20 @@
-// VeilX — Shared 1:1 Isolated Live Island Preview Banner (`IslandPreviewBanner`)
+// VeilX — Interactive 1:1 Live Island Preview Banner (`IslandPreviewBanner`)
 // Renders the EXACT shared Slint components from `island_views.slint` and `widgets.slint`
 // (`IslandCollapsedView`, `IslandTopNavBar`, `IslandMediaView`, `IslandGameStripView`,
-// `WidgetGrid`, `NotchEarLeft`, `NotchEarRight`) once at the top of `SettingsWindow`
-// across `Görünüm`, `GameStrip`, and `Widget'lar` tabs.
+// `IslandControlsView`, `IslandAudioView`, `IslandQuickLinksView`, `IslandNotificationsView`,
+// `WidgetGrid`, `NotchEarLeft`, `NotchEarRight`) once at the top of `SettingsWindow`.
 // Zero Win32 D3D11/DXGI overhead, zero idle timers, strictly isolated from desktop island.
 
 import { Theme } from "theme.slint";
+import {
+    ShelfIcon,
+    ClipboardIcon,
+    DeckIcon,
+    TimerIcon,
+    LauncherIcon,
+    SparklesIcon,
+    SettingsIcon,
+} from "icons.slint";
 import { TodoItemData, WidgetGrid, WidgetSlotState } from "widgets.slint";
 import {
     NotchEarLeft,
@@ -14,12 +23,21 @@ import {
     IslandTopNavBar,
     IslandMediaView,
     IslandGameStripView,
+    IslandControlsView,
+    IslandAudioView,
+    IslandQuickLinksView,
+    IslandNotificationsView,
 } from "island_views.slint";
 
 export component IslandPreviewBanner inherits Rectangle {
-    // 0 = Görünüm (Kapalı / Açık toggle), 1 = GameStrip (480x26), 2 = Widget'lar (440x195 WidgetGrid)
+    // 0 = Normal (Kapalı / Açık), 1 = GameStrip (480x26)
     in property <int> preview-mode: 0;
-    in-out property <bool> expanded: false;
+    in property <bool> expanded: true;
+    // Active tab shown inside the expanded 1:1 preview (0..11)
+    in property <int> preview-tab: 0;
+    // Highlights Mic or Settings gear icon when their settings panel is active
+    in property <bool> mic-tab-active: false;
+    in property <bool> settings-tab-active: false;
     in property <bool> assistant-enabled: false;
 
     // Appearance & surface theme
@@ -85,12 +103,17 @@ export component IslandPreviewBanner inherits Rectangle {
     in property <string> sys-cpu-text: "0%";
     in property <string> sys-ram-text: "0%";
 
+    callback preview-tab-selected(int);
+    callback preview-mic-clicked();
+    callback preview-settings-clicked();
+
     property <bool> is-notch: root.corner-style == 1;
     property <bool> is-gamestrip: root.preview-mode == 1;
-    property <bool> is-widgets: root.preview-mode == 2;
-    property <bool> show-expanded: (root.preview-mode == 0 && root.expanded) || root.is-widgets;
-    property <bool> show-media-ambient: root.preview-mode == 0
-        && root.expanded
+    property <bool> show-expanded: root.preview-mode == 0 && root.expanded;
+    property <string> hovered-tooltip-text: "";
+    property <bool> show-media-ambient: root.show-expanded
+        && !root.settings-tab-active
+        && root.preview-tab == 0
         && !root.is-liquid
         && root.accent-mode == 1
         && root.has-media-ambient-art;
@@ -136,10 +159,9 @@ export component IslandPreviewBanner inherits Rectangle {
     clip: true;
     border-width: 1px;
     border-color: root.surface-border;
-    // Soft dark abstract wallpaper gradient so both solid dark surfaces and Liquid glass stand out
     background: @linear-gradient(135deg, #101526 0%, #1c132b 52%, #0e1e2b 100%);
 
-    // Abstract ambient glows behind the simulated island (pure Slint, zero external textures)
+    // Abstract ambient glows behind the simulated island
     Rectangle {
         x: -36px;
         y: -48px;
@@ -170,10 +192,10 @@ export component IslandPreviewBanner inherits Rectangle {
         y: root.is-notch
             ? 0px
             : (root.show-expanded
-                ? clamp(root.top-margin-px, 0, 14) * 1px
+                ? clamp(root.top-margin-px, 0, 12) * 1px
                 : (root.is-gamestrip
-                    ? (6px + clamp(root.top-margin-px, 0, 14) * 1px)
-                    : (10px + root.top-margin-px * 1px)));
+                    ? (12px + clamp(root.top-margin-px, 0, 10) * 1px)
+                    : (14px + clamp(root.top-margin-px, 0, 12) * 1px)));
         width: root.is-gamestrip
             ? 480px
             : (root.show-expanded
@@ -203,7 +225,6 @@ export component IslandPreviewBanner inherits Rectangle {
             easing: ease-out;
         }
 
-        // Inner clipping container keeps content bounded to shell radii without clipping outer shadow
         Rectangle {
             width: 100%;
             height: 100%;
@@ -213,7 +234,6 @@ export component IslandPreviewBanner inherits Rectangle {
             border-bottom-right-radius: parent.border-bottom-right-radius;
             clip: true;
 
-            // Pure Slint specular glass highlight when Liquid is active
             if root.is-liquid && !root.is-gamestrip: Rectangle {
                 width: 100%;
                 height: 100%;
@@ -225,7 +245,7 @@ export component IslandPreviewBanner inherits Rectangle {
                 );
             }
 
-            // === 1:1 COLLAPSED VIEW (Görünüm -> Kapalı) ===
+            // === 1:1 COLLAPSED VIEW (Kapalı Mod) ===
             if root.preview-mode == 0 && !root.expanded: IslandCollapsedView {
                 idle-display: root.idle-display;
                 idle-font-family: root.idle-font-family;
@@ -237,7 +257,7 @@ export component IslandPreviewBanner inherits Rectangle {
                 mic-available: true;
             }
 
-            // === 1:1 EXPANDED VIEW (Görünüm -> Açık OR Widget'lar) ===
+            // === 1:1 INTERACTIVE EXPANDED VIEW (Açık Mod) ===
             if root.show-expanded: Rectangle {
                 width: 440px;
                 height: 195px;
@@ -245,7 +265,6 @@ export component IslandPreviewBanner inherits Rectangle {
                 y: 0px;
                 background: transparent;
 
-                // Exact 1:1 anisotropic horizontal-band ambient album backdrop in Media + AlbumArt mode
                 if root.show-media-ambient: Image {
                     x: 0px;
                     y: 0px;
@@ -256,20 +275,65 @@ export component IslandPreviewBanner inherits Rectangle {
                     image-rendering: smooth;
                 }
 
-                // Exact 1:1 top navigation bar
-                IslandTopNavBar {
+                // Exact 1:1 clickable top navigation bar (Mic mute button hidden in Settings preview)
+                preview-nav := IslandTopNavBar {
                     x: 0px;
                     y: 8px;
-                    active-tab: root.is-widgets ? 6 : 0;
-                    interactive: false;
+                    active-tab: root.settings-tab-active ? -1 : root.preview-tab;
+                    interactive: true;
+                    show-assistant-always: true;
+                    show-mic-button: false;
+                    mic-tab-active: false;
+                    settings-tab-active: root.settings-tab-active;
                     accent-color: root.accent-color;
                     assistant-enabled: root.assistant-enabled;
                     mic-available: true;
                     mic-muted: false;
+                    select-tab(tab) => { root.preview-tab-selected(tab); }
+                    mic-toggle-mute => { root.preview-mic-clicked(); }
+                    open-settings-requested => { root.preview-settings-clicked(); }
+                    changed hovered-tooltip => { root.hovered-tooltip-text = self.hovered-tooltip; }
                 }
 
-                // Exact 1:1 Media Tab 0 content (Görünüm -> Açık)
-                if root.preview-mode == 0: IslandMediaView {
+                // Settings gear selected: show Genel & Sistem preview card instead of stale tab
+                if root.settings-tab-active: Rectangle {
+                    x: 16px;
+                    y: 44px;
+                    width: 408px;
+                    height: 140px;
+                    border-radius: 14px;
+                    background: root.inner-card-bg;
+                    border-width: 1px;
+                    border-color: root.inner-card-border;
+
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 6px;
+
+                        SettingsIcon {
+                            width: 22px;
+                            height: 22px;
+                            x: (parent.width - self.width) / 2;
+                            icon-color: #f4f4f5;
+                        }
+                        Text {
+                            text: "Genel & Sistem";
+                            color: #f4f4f5;
+                            font-size: 12.5px;
+                            font-weight: 600;
+                            horizontal-alignment: center;
+                        }
+                        Text {
+                            text: "Başlangıç, tam ekran davranışı, hedef monitör ve mikrofon kısayolu";
+                            color: #8e8e98;
+                            font-size: 10px;
+                            horizontal-alignment: center;
+                        }
+                    }
+                }
+
+                // Tab 0: Media (1:1 shared component)
+                if !root.settings-tab-active && root.preview-tab == 0: IslandMediaView {
                     x: 18px;
                     y: 44px;
                     interactive: false;
@@ -291,8 +355,194 @@ export component IslandPreviewBanner inherits Rectangle {
                     audio-muted: root.audio-muted;
                 }
 
-                // Exact 1:1 Widgets Tab 6 content (Widget'lar)
-                if root.is-widgets: WidgetGrid {
+                // Tab 1: Shelf preview
+                if !root.settings-tab-active && root.preview-tab == 1: Rectangle {
+                    x: 16px;
+                    y: 44px;
+                    width: 408px;
+                    height: 140px;
+                    border-radius: 14px;
+                    background: root.inner-card-bg;
+                    border-width: 1px;
+                    border-color: root.inner-card-border;
+
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 6px;
+
+                        ShelfIcon {
+                            width: 22px;
+                            height: 22px;
+                            x: (parent.width - self.width) / 2;
+                            icon-color: #d4d4d8;
+                        }
+                        Text {
+                            text: "Dosya Rafı";
+                            color: #f4f4f5;
+                            font-size: 12px;
+                            font-weight: 600;
+                            horizontal-alignment: center;
+                        }
+                        Text {
+                            text: "Dosyaları çentiğe sürükleyip bırakın veya telefonla paylaşın";
+                            color: #8e8e98;
+                            font-size: 10px;
+                            horizontal-alignment: center;
+                        }
+                    }
+                }
+
+                // Tab 2: Clipboard preview
+                if !root.settings-tab-active && root.preview-tab == 2: Rectangle {
+                    x: 16px;
+                    y: 44px;
+                    width: 408px;
+                    height: 140px;
+                    border-radius: 14px;
+                    background: root.inner-card-bg;
+                    border-width: 1px;
+                    border-color: root.inner-card-border;
+
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 6px;
+
+                        ClipboardIcon {
+                            width: 22px;
+                            height: 22px;
+                            x: (parent.width - self.width) / 2;
+                            icon-color: #d4d4d8;
+                        }
+                        Text {
+                            text: "Pano Geçmişi";
+                            color: #f4f4f5;
+                            font-size: 12px;
+                            font-weight: 600;
+                            horizontal-alignment: center;
+                        }
+                        Text {
+                            text: "Kopyalanan metin, görsel, renk ve dosyalar otomatik listelenir";
+                            color: #8e8e98;
+                            font-size: 10px;
+                            horizontal-alignment: center;
+                        }
+                    }
+                }
+
+                // Tab 3: Phone Deck preview
+                if !root.settings-tab-active && root.preview-tab == 3: Rectangle {
+                    x: 16px;
+                    y: 44px;
+                    width: 408px;
+                    height: 140px;
+                    border-radius: 14px;
+                    background: root.inner-card-bg;
+                    border-width: 1px;
+                    border-color: root.inner-card-border;
+
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 6px;
+
+                        DeckIcon {
+                            width: 22px;
+                            height: 22px;
+                            x: (parent.width - self.width) / 2;
+                            icon-color: #d4d4d8;
+                        }
+                        Text {
+                            text: "Telefon · VeilDeck";
+                            color: #f4f4f5;
+                            font-size: 12px;
+                            font-weight: 600;
+                            horizontal-alignment: center;
+                        }
+                        Text {
+                            text: "QR kod ile yerel ağdan telefonunuzu dokunmatik kumandaya çevirin";
+                            color: #8e8e98;
+                            font-size: 10px;
+                            horizontal-alignment: center;
+                        }
+                    }
+                }
+
+                // Tab 4: Timer preview
+                if !root.settings-tab-active && root.preview-tab == 4: Rectangle {
+                    x: 16px;
+                    y: 44px;
+                    width: 408px;
+                    height: 140px;
+                    border-radius: 14px;
+                    background: root.inner-card-bg;
+                    border-width: 1px;
+                    border-color: root.inner-card-border;
+
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 4px;
+
+                        TimerIcon {
+                            width: 18px;
+                            height: 18px;
+                            x: (parent.width - self.width) / 2;
+                            icon-color: #a1a1aa;
+                        }
+                        Text {
+                            text: "25:00";
+                            color: #f4f4f5;
+                            font-family: Theme.font-mono;
+                            font-size: 28px;
+                            font-weight: 700;
+                            horizontal-alignment: center;
+                        }
+                        Text {
+                            text: "Odak ve Pomodoro geri sayım sayacı";
+                            color: #8e8e98;
+                            font-size: 10px;
+                            horizontal-alignment: center;
+                        }
+                    }
+                }
+
+                // Tab 5: Launcher / Deck preview
+                if !root.settings-tab-active && root.preview-tab == 5: Rectangle {
+                    x: 16px;
+                    y: 44px;
+                    width: 408px;
+                    height: 140px;
+                    border-radius: 14px;
+                    background: root.inner-card-bg;
+                    border-width: 1px;
+                    border-color: root.inner-card-border;
+
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 6px;
+
+                        LauncherIcon {
+                            width: 22px;
+                            height: 22px;
+                            x: (parent.width - self.width) / 2;
+                            icon-color: #d4d4d8;
+                        }
+                        Text {
+                            text: "Deck & Hızlı Başlatıcı";
+                            color: #f4f4f5;
+                            font-size: 12px;
+                            font-weight: 600;
+                            horizontal-alignment: center;
+                        }
+                        Text {
+                            text: "Ekran görüntüsü, kırpma, kayıt ve 6 sabitlenmiş uygulama yuvası";
+                            color: #8e8e98;
+                            font-size: 10px;
+                            horizontal-alignment: center;
+                        }
+                    }
+                }
+
+                // Tab 6: Widgets (1:1 shared WidgetGrid)
+                if !root.settings-tab-active && root.preview-tab == 6: WidgetGrid {
                     x: 16px;
                     y: 42px;
                     interactive: false;
@@ -324,9 +574,148 @@ export component IslandPreviewBanner inherits Rectangle {
                     sys-cpu-text: root.sys-cpu-text;
                     sys-ram-text: root.sys-ram-text;
                 }
+
+                // Tab 7: Assistant preview
+                if !root.settings-tab-active && root.preview-tab == 7: Rectangle {
+                    x: 16px;
+                    y: 44px;
+                    width: 408px;
+                    height: 140px;
+                    border-radius: 14px;
+                    background: root.inner-card-bg;
+                    border-width: 1px;
+                    border-color: root.inner-card-border;
+
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 6px;
+
+                        SparklesIcon {
+                            width: 22px;
+                            height: 22px;
+                            x: (parent.width - self.width) / 2;
+                            icon-color: root.assistant-enabled ? #f4f4f5 : #71717a;
+                        }
+                        Text {
+                            text: root.assistant-enabled ? "VeilX Asistan · Aktif" : "VeilX Asistan · Kapalı";
+                            color: #f4f4f5;
+                            font-size: 12px;
+                            font-weight: 600;
+                            horizontal-alignment: center;
+                        }
+                        Text {
+                            text: "Yerel (Ollama, LM Studio) veya Bulut modellerle 36 sistem komutu";
+                            color: #8e8e98;
+                            font-size: 10px;
+                            horizontal-alignment: center;
+                        }
+                    }
+                }
+
+                // Tab 8: Controls (1:1 shared IslandControlsView)
+                if !root.settings-tab-active && root.preview-tab == 8: IslandControlsView {
+                    x: 16px;
+                    y: 42px;
+                    is-liquid: root.is-liquid;
+                    card-bg: root.inner-card-bg;
+                    brightness-available: true;
+                    brightness-percent: 80;
+                    volume-percent: 68;
+                    volume-muted: false;
+                    wifi-available: true;
+                    wifi-enabled: true;
+                    wifi-signal-level: 4;
+                    wifi-signal-percent: 92;
+                    bluetooth-available: true;
+                    bluetooth-enabled: true;
+                    night-light-available: true;
+                    night-light-enabled: false;
+                    focus-available: true;
+                    focus-enabled: false;
+                    battery-has-battery: root.battery-has-battery;
+                    battery-percent: root.battery-percent;
+                    battery-plugged-in: true;
+                    power-mode: 1;
+                }
+
+                // Tab 9: Audio Center (1:1 shared IslandAudioView)
+                if !root.settings-tab-active && root.preview-tab == 9: IslandAudioView {
+                    x: 16px;
+                    y: 42px;
+                    is-liquid: root.is-liquid;
+                    card-bg: root.inner-card-bg;
+                    mic-available: true;
+                    mic-muted: false;
+                    mic-level: 0.35;
+                    selected-speaker-name: "Hoparlörler (Varsayılan)";
+                    selected-mic-name: "Mikrofon (Varsayılan)";
+                }
+
+                // Tab 10: Quick Links (1:1 shared IslandQuickLinksView)
+                if !root.settings-tab-active && root.preview-tab == 10: IslandQuickLinksView {
+                    x: 16px;
+                    y: 42px;
+                    links: [
+                        {
+                            id: "yt-music",
+                            title: "YT Music",
+                            domain: "music.youtube.com",
+                            url: "https://music.youtube.com",
+                            initial: "Y",
+                            accent-color: #ff0033,
+                            card-bg-start: #450b16,
+                            card-bg-end: #16090c,
+                        },
+                        {
+                            id: "youtube",
+                            title: "YouTube",
+                            domain: "youtube.com",
+                            url: "https://www.youtube.com",
+                            initial: "Y",
+                            accent-color: #ff0000,
+                            card-bg-start: #450a0a,
+                            card-bg-end: #160909,
+                        },
+                        {
+                            id: "spotify",
+                            title: "Spotify",
+                            domain: "open.spotify.com",
+                            url: "https://open.spotify.com",
+                            initial: "S",
+                            accent-color: #1db954,
+                            card-bg-start: #0e351c,
+                            card-bg-end: #0a140e,
+                        },
+                    ];
+                }
+
+                // Tab 11: Notifications (1:1 shared IslandNotificationsView)
+                if !root.settings-tab-active && root.preview-tab == 11: IslandNotificationsView {
+                    x: 16px;
+                    y: 42px;
+                    summary-text: "2 bildirim";
+                    notifications: [
+                        {
+                            id: 1,
+                            title: "Asistan tamamlandı",
+                            body: "Ses seviyesi %50 olarak ayarlandı.",
+                            category: 0,
+                            age-label: "şimdi",
+                            unread: true,
+                        },
+                        {
+                            id: 2,
+                            title: "Raf güncellendi",
+                            body: "sunum.pdf rafa eklendi",
+                            category: 3,
+                            age-label: "2 dk",
+                            unread: false,
+                        },
+                    ];
+                }
             }
 
-            // === 1:1 GAME STRIP VIEW (GameStrip tab) ===
+            // === 1:1 GAME STRIP VIEW ===
             if root.is-gamestrip: IslandGameStripView {
                 x: (parent.width - self.width) / 2;
                 y: 0px;
@@ -369,87 +758,45 @@ export component IslandPreviewBanner inherits Rectangle {
         opacity: (root.is-gamestrip && !root.game-strip-enabled) ? 0.36 : 1.0;
     }
 
-    // Dedicated bottom-right Kapalı / Açık segmented toggle (Görünüm tab only, cleanly separated below card)
-    if root.preview-mode == 0: Rectangle {
-        x: parent.width - 114px;
-        y: parent.height - 32px;
-        width: 104px;
-        height: 24px;
-        border-radius: 12px;
-        background: #09090bd9;
+    // Hover tooltip pill placed cleanly OUTSIDE the black dock body in the bottom-center wallpaper gap
+    if root.show-expanded && root.hovered-tooltip-text != "": Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: parent.height - 22px;
+        width: tip-lbl.preferred-width + 16px;
+        height: 18px;
+        border-radius: 9px;
+        background: #09090be6;
         border-width: 1px;
-        border-color: #ffffff26;
+        border-color: #ffffff28;
 
-        HorizontalLayout {
-            padding: 2px;
-            spacing: 2px;
-
-            Rectangle {
-                horizontal-stretch: 1;
-                height: 20px;
-                border-radius: 10px;
-                background: !root.expanded
-                    ? #eaeaea
-                    : (closed-ta.has-hover ? #ffffff1a : transparent);
-                animate background { duration: 110ms; easing: ease-out; }
-
-                Text {
-                    text: "Kapalı";
-                    color: !root.expanded ? #09090b : #d4d4d8;
-                    font-size: 10px;
-                    font-weight: !root.expanded ? 700 : 500;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
-                }
-
-                closed-ta := TouchArea {
-                    mouse-cursor: pointer;
-                    clicked => { root.expanded = false; }
-                }
-            }
-
-            Rectangle {
-                horizontal-stretch: 1;
-                height: 20px;
-                border-radius: 10px;
-                background: root.expanded
-                    ? #eaeaea
-                    : (open-ta.has-hover ? #ffffff1a : transparent);
-                animate background { duration: 110ms; easing: ease-out; }
-
-                Text {
-                    text: "Açık";
-                    color: root.expanded ? #09090b : #d4d4d8;
-                    font-size: 10px;
-                    font-weight: root.expanded ? 700 : 500;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
-                }
-
-                open-ta := TouchArea {
-                    mouse-cursor: pointer;
-                    clicked => { root.expanded = true; }
-                }
-            }
+        tip-lbl := Text {
+            text: root.hovered-tooltip-text;
+            color: #f4f4f5;
+            font-size: 9.5px;
+            font-weight: 600;
+            horizontal-alignment: center;
+            vertical-alignment: center;
         }
     }
 
-    // Discreet bottom-right status badge in GameStrip and Widget'lar modes (cleanly below card)
-    if root.preview-mode != 0: Rectangle {
-        x: parent.width - (root.is-gamestrip && !root.game-strip-enabled ? 92px : 72px);
-        y: parent.height - 26px;
-        width: root.is-gamestrip && !root.game-strip-enabled ? 82px : 62px;
-        height: 18px;
-        border-radius: 7px;
+    // Discreet bottom-right mode hint pill (hidden while tooltip is active to avoid clutter)
+    if !(root.show-expanded && root.hovered-tooltip-text != ""): Rectangle {
+        x: parent.width - hint-lbl.preferred-width - 24px;
+        y: parent.height - 22px;
+        width: hint-lbl.preferred-width + 14px;
+        height: 17px;
+        border-radius: 8px;
         background: #09090bcc;
         border-width: 1px;
-        border-color: #ffffff22;
+        border-color: #ffffff20;
 
-        Text {
-            text: root.is-gamestrip && !root.game-strip-enabled ? "Devre Dışı" : "Önizleme";
-            color: root.is-gamestrip && !root.game-strip-enabled ? #fca5a5 : #d4d4d8;
-            font-size: 9.5px;
-            font-weight: 600;
+        hint-lbl := Text {
+            text: root.is-gamestrip
+                ? (root.game-strip-enabled ? "GameStrip · 1:1" : "GameStrip · Kapalı")
+                : (root.expanded ? "Ayarlamak için bir sekmeye tıklayın" : "Boşta Önizleme");
+            color: (root.is-gamestrip && !root.game-strip-enabled) ? #fca5a5 : #a1a1aa;
+            font-size: 9px;
+            font-weight: 500;
             horizontal-alignment: center;
             vertical-alignment: center;
         }

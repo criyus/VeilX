@@ -12,6 +12,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
 use crate::config::SurfaceTheme;
+use crate::notifications::NotificationCategory;
 use crate::widgets::{WidgetKind, WorldClockPreset, WORLD_CLOCK_PRESETS};
 
 /// Default per-request HTTP timeout in seconds for assistant profiles.
@@ -38,12 +39,12 @@ Yalnızca ve kesinlikle geçerli tek bir JSON nesnesi döndür (markdown, kod bl
 - Tek işlem: {"action":"<aksiyon>","params":{...},"reply":"<1-2 cümle doğal Türkçe yanıt>"}
 - Çoklu işlem (tek cümlede birden fazla komut, en fazla 4): {"actions":[{"action":"<aksiyon>","params":{...}}, ...],"reply":"<1-2 cümle doğal Türkçe yanıt>"}
 
-Desteklenen 31 aksiyon ve kesin `params` şeması:
-1. "chat" -> {} (sohbet ve [Durum: ...] içindeki saat, tarih, hava, CPU/RAM/pil, parlaklık, Wi-Fi/BT/Gece Işığı/Odak/Güç, görev, raf, hızlı bağlantı sorularını yanıtlama)
+Desteklenen 36 aksiyon ve kesin `params` şeması:
+1. "chat" -> {} (sohbet ve [Durum: ...] içindeki saat, tarih, hava, CPU/RAM/pil, parlaklık, Wi-Fi/BT/Gece Işığı/Odak/Güç, görev, raf, hızlı bağlantı, bildirim sorularını yanıtlama)
 2. "volume_set" -> {"level": <0..100 tam sayı>}
 3. "volume_adjust" -> {"delta": <-100..100 tam sayı>}
 4. "volume_mute" -> {"muted": <true|false|null>} (null ise değiştir/toggle)
-5. "mic_mute" -> {"muted": <true|false|null>} (null ise değiştir/toggle)
+5. "mic_mute" (veya "set_mic_mute") -> {"muted": <true|false|null>} (null ise değiştir/toggle)
 6. "media_control" -> {"command": "play"|"pause"|"next"|"previous"}
 7. "timer_start" -> {"minutes": <1..1440 tam sayı>, "label": "<kısa etiket>"}
 8. "timer_control" -> {"command": "stop"|"pause"|"resume"|"reset"}
@@ -62,7 +63,7 @@ Desteklenen 31 aksiyon ve kesin `params` şeması:
 21. "widget_set" -> {"slot": "top_left"|"top_right"|"bottom_left"|"bottom_right"|"auto", "widget": "clock"|"todo"|"weather"|"battery"|"timer"|"system"|"photo"|"empty", "city": "<isteğe bağlı dünya saati şehri veya null>"}
 22. "widget_toggle" -> {"widget": "clock"|"media"|"system_monitor"|"pomodoro"|"weather"|"todo"|"battery"|"photo", "visible": <true|false>}
 23. "theme_set" -> {"theme": "<Siyah|Grafit|Rosé|Lavanta|Şeftali|Sakura|Liquid>"}
-24. "tab_open" -> {"tab": "media"|"shelf"|"clipboard"|"timer"|"launcher"|"widgets"|"assistant"|"controls"|"settings"}
+24. "tab_open" -> {"tab": "media"|"shelf"|"clipboard"|"timer"|"launcher"|"widgets"|"assistant"|"controls"|"audio"|"quick_links"|"notifications"|"settings"}
 25. "system_status" -> {"metric": "cpu"|"ram"|"battery"|"all"}
 26. "brightness_set" -> {"level": <0..100 tam sayı veya null>, "delta": <-100..100 tam sayı veya null>}
 27. "wifi_set" -> {"enabled": <true|false|null>} (null ise değiştir/toggle)
@@ -70,6 +71,11 @@ Desteklenen 31 aksiyon ve kesin `params` şeması:
 29. "night_light_set" -> {"enabled": <true|false|null>} (null ise değiştir/toggle)
 30. "focus_mode_set" -> {"enabled": <true|false|null>} (null ise değiştir/toggle; Rahatsız Etme / Odak)
 31. "power_mode_set" -> {"mode": "battery"|"balanced"|"performance"}
+32. "open_quick_link" -> {"name": "<site başlığı veya alan adı>"}
+33. "add_quick_link" -> {"title": "<kısa başlık>", "url": "<https://... adresi>"}
+34. "push_notification" -> {"title": "<başlık>", "body": "<kısa içerik>", "category": "agent"|"system"|"voice"|"shelf"|"custom"}
+35. "clear_notifications" -> {}
+36. "switch_audio_device" -> {"kind": "speaker"|"microphone", "device_name": "<cihaz adı parçası>"}
 
 Kurallar:
 - Saat, tarih, hava durumu, sistem yükü, pil, ses, parlaklık, Wi-Fi, Bluetooth, Gece Işığı, Odak, güç modu, görevler, raf ve hızlı uygulamalarla ilgili bilgi sorularını kullanıcı mesajının başındaki `[Durum: ...]` verisinden okuyup `"action": "chat"` ile doğrudan yanıtla.
@@ -821,6 +827,30 @@ impl PowerMode {
     }
 }
 
+/// Audio endpoint role targeted by `switch_audio_device`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AudioDeviceKind {
+    Speaker,
+    Microphone,
+}
+
+impl AudioDeviceKind {
+    /// Parses Turkish/English speaker or microphone names.
+    pub fn parse_name(raw: &str) -> Option<Self> {
+        let folded = fold_turkish_lower(raw);
+        let compact: String = folded
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric())
+            .collect();
+        match compact.as_str() {
+            "speaker" | "speakers" | "output" | "hoparlor" | "hoparlorler" | "cikis"
+            | "kulaklik" => Some(Self::Speaker),
+            "microphone" | "mic" | "input" | "mikrofon" | "giris" => Some(Self::Microphone),
+            _ => None,
+        }
+    }
+}
+
 /// Target dock tab or Settings window opened by `tab_open`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AssistantTabTarget {
@@ -832,6 +862,9 @@ pub enum AssistantTabTarget {
     Widgets,
     Assistant,
     Controls,
+    Audio,
+    QuickLinks,
+    Notifications,
     Settings,
 }
 
@@ -937,6 +970,23 @@ pub enum AssistantAction {
     PowerModeSet {
         mode: PowerMode,
     },
+    OpenQuickLink {
+        name: String,
+    },
+    AddQuickLink {
+        title: String,
+        url: String,
+    },
+    PushNotification {
+        title: String,
+        body: String,
+        category: NotificationCategory,
+    },
+    ClearNotifications,
+    SwitchAudioDevice {
+        kind: AudioDeviceKind,
+        device_name: String,
+    },
 }
 
 /// Parsed actions (1..=4) + concise Turkish reply returned by [`parse_assistant_response`].
@@ -979,6 +1029,8 @@ pub struct AssistantLiveContext {
     pub night_light_enabled: Option<bool>,
     pub focus_enabled: Option<bool>,
     pub power_mode: Option<PowerMode>,
+    pub quick_links: Vec<String>,
+    pub unread_notifications: usize,
 }
 
 fn format_compact_list(items: &[String], max_items: usize) -> Option<String> {
@@ -1113,6 +1165,12 @@ pub fn format_user_message_with_context(user_prompt: &str, ctx: &AssistantLiveCo
     }
     if let Some(pm) = ctx.power_mode {
         parts.push(format!("Güç={}", pm.label_tr()));
+    }
+    if let Some(links) = format_compact_list(&ctx.quick_links, 6) {
+        parts.push(format!("Siteler=[{links}]"));
+    }
+    if ctx.unread_notifications > 0 {
+        parts.push(format!("Okunmamış Bildirim={}", ctx.unread_notifications));
     }
 
     if parts.is_empty() {
@@ -1394,6 +1452,40 @@ struct PowerModeSetParamsDto {
 }
 
 #[derive(Debug, Default, Deserialize)]
+struct AddQuickLinkParamsDto {
+    #[serde(default, deserialize_with = "deserialize_opt_string_flexible")]
+    title: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_opt_string_flexible")]
+    name: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_opt_string_flexible")]
+    url: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct PushNotificationParamsDto {
+    #[serde(default, deserialize_with = "deserialize_opt_string_flexible")]
+    title: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_opt_string_flexible")]
+    body: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_opt_string_flexible")]
+    message: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_opt_string_flexible")]
+    category: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct SwitchAudioDeviceParamsDto {
+    #[serde(default, deserialize_with = "deserialize_opt_string_flexible")]
+    kind: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_opt_string_flexible")]
+    device_name: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_opt_string_flexible")]
+    device: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_opt_string_flexible")]
+    name: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
 struct WidgetToggleParamsDto {
     #[serde(default, deserialize_with = "deserialize_opt_string_flexible")]
     widget: Option<String>,
@@ -1614,7 +1706,7 @@ fn parse_single_action(raw_action: &str, params: &Value) -> AssistantAction {
             let dto: MuteParamsDto = parse_params_or_default(params);
             AssistantAction::VolumeMute { muted: dto.muted }
         }
-        "mic_mute" => {
+        "mic_mute" | "set_mic_mute" => {
             let dto: MuteParamsDto = parse_params_or_default(params);
             AssistantAction::MicMute { muted: dto.muted }
         }
@@ -1876,6 +1968,22 @@ fn parse_single_action(raw_action: &str, params: &Value) -> AssistantAction {
                 ) => AssistantAction::TabOpen {
                     tab: AssistantTabTarget::Controls,
                 },
+                Some("audio" | "ses" | "sesmerkezi" | "audiocenter" | "sound") => {
+                    AssistantAction::TabOpen {
+                        tab: AssistantTabTarget::Audio,
+                    }
+                }
+                Some(
+                    "quicklinks" | "quicklink" | "links" | "baglantilar" | "hizlibaglantilar"
+                    | "siteler",
+                ) => AssistantAction::TabOpen {
+                    tab: AssistantTabTarget::QuickLinks,
+                },
+                Some("notifications" | "notification" | "bildirimler" | "bildirim") => {
+                    AssistantAction::TabOpen {
+                        tab: AssistantTabTarget::Notifications,
+                    }
+                }
                 Some("settings" | "ayarlar" | "ayar") => AssistantAction::TabOpen {
                     tab: AssistantTabTarget::Settings,
                 },
@@ -1932,6 +2040,73 @@ fn parse_single_action(raw_action: &str, params: &Value) -> AssistantAction {
             match dto.mode.as_deref().and_then(PowerMode::parse_name) {
                 Some(mode) => AssistantAction::PowerModeSet { mode },
                 None => AssistantAction::Chat,
+            }
+        }
+        "open_quick_link" => {
+            let dto: QueryParamsDto = parse_params_or_default(params);
+            match dto.resolve_query() {
+                Some(name) => AssistantAction::OpenQuickLink { name },
+                None => AssistantAction::Chat,
+            }
+        }
+        "add_quick_link" => {
+            let dto: AddQuickLinkParamsDto = parse_params_or_default(params);
+            let url = dto
+                .url
+                .map(|u| u.trim().to_owned())
+                .filter(|u| !u.is_empty());
+            let title = [dto.title, dto.name]
+                .into_iter()
+                .flatten()
+                .map(|t| t.trim().to_owned())
+                .find(|t| !t.is_empty());
+            match (title, url) {
+                (Some(title), Some(url)) => AssistantAction::AddQuickLink { title, url },
+                (None, Some(url)) => AssistantAction::AddQuickLink {
+                    title: url.clone(),
+                    url,
+                },
+                _ => AssistantAction::Chat,
+            }
+        }
+        "push_notification" => {
+            let dto: PushNotificationParamsDto = parse_params_or_default(params);
+            let title = dto
+                .title
+                .map(|t| truncate_chars(&t, 72))
+                .filter(|t| !t.is_empty())
+                .unwrap_or_else(|| "VeilX".to_owned());
+            let body = [dto.body, dto.message]
+                .into_iter()
+                .flatten()
+                .map(|b| truncate_chars(&b, 180))
+                .find(|b| !b.is_empty())
+                .unwrap_or_default();
+            let category = dto
+                .category
+                .as_deref()
+                .map(NotificationCategory::parse_name)
+                .unwrap_or(NotificationCategory::Agent);
+            AssistantAction::PushNotification {
+                title,
+                body,
+                category,
+            }
+        }
+        "clear_notifications" => AssistantAction::ClearNotifications,
+        "switch_audio_device" => {
+            let dto: SwitchAudioDeviceParamsDto = parse_params_or_default(params);
+            let kind = dto.kind.as_deref().and_then(AudioDeviceKind::parse_name);
+            let device_name = [dto.device_name, dto.device, dto.name]
+                .into_iter()
+                .flatten()
+                .map(|s| s.trim().to_owned())
+                .find(|s| !s.is_empty());
+            match (kind, device_name) {
+                (Some(kind), Some(device_name)) => {
+                    AssistantAction::SwitchAudioDevice { kind, device_name }
+                }
+                _ => AssistantAction::Chat,
             }
         }
         _ => AssistantAction::Chat,
@@ -2567,6 +2742,8 @@ mod tests {
             night_light_enabled: Some(true),
             focus_enabled: Some(false),
             power_mode: Some(PowerMode::Performance),
+            quick_links: vec!["YT Music".to_owned(), "Spotify".to_owned()],
+            unread_notifications: 2,
         };
         let rendered = format_user_message_with_context("durum ne", &full);
         assert!(rendered.contains("Tarih=16.12.2026 Çar 18:15"));
@@ -2734,5 +2911,79 @@ mod tests {
             reloaded.provider_state_for(AssistantProviderPreset::Gemini),
             gemini_state
         );
+    }
+
+    #[test]
+    fn parses_paket2_audio_quick_link_and_notification_actions() {
+        let open_ql = parse_assistant_response(
+            r#"{"action":"open_quick_link","params":{"name":"Spotify"},"reply":"Açılıyor."}"#,
+        );
+        assert_eq!(
+            open_ql.primary_action(),
+            &AssistantAction::OpenQuickLink {
+                name: "Spotify".to_owned()
+            }
+        );
+
+        let add_ql = parse_assistant_response(
+            r#"{"action":"add_quick_link","params":{"title":"GitHub","url":"https://github.com"},"reply":"Eklendi."}"#,
+        );
+        assert_eq!(
+            add_ql.primary_action(),
+            &AssistantAction::AddQuickLink {
+                title: "GitHub".to_owned(),
+                url: "https://github.com".to_owned()
+            }
+        );
+
+        let push_n = parse_assistant_response(
+            r#"{"action":"push_notification","params":{"title":"Görev","body":"Tamamlandı","category":"system"},"reply":"Bildirildi."}"#,
+        );
+        assert_eq!(
+            push_n.primary_action(),
+            &AssistantAction::PushNotification {
+                title: "Görev".to_owned(),
+                body: "Tamamlandı".to_owned(),
+                category: NotificationCategory::System,
+            }
+        );
+
+        let clear_n = parse_assistant_response(
+            r#"{"action":"clear_notifications","params":{},"reply":"Temizlendi."}"#,
+        );
+        assert_eq!(clear_n.primary_action(), &AssistantAction::ClearNotifications);
+
+        let switch_audio = parse_assistant_response(
+            r#"{"action":"switch_audio_device","params":{"kind":"speaker","device_name":"Realtek"},"reply":"Değiştirildi."}"#,
+        );
+        assert_eq!(
+            switch_audio.primary_action(),
+            &AssistantAction::SwitchAudioDevice {
+                kind: AudioDeviceKind::Speaker,
+                device_name: "Realtek".to_owned(),
+            }
+        );
+
+        let mic_alias = parse_assistant_response(
+            r#"{"action":"set_mic_mute","params":{"muted":true},"reply":"Susturuldu."}"#,
+        );
+        assert_eq!(
+            mic_alias.primary_action(),
+            &AssistantAction::MicMute { muted: Some(true) }
+        );
+
+        for (tab_str, expected) in [
+            ("audio", AssistantTabTarget::Audio),
+            ("ses merkezi", AssistantTabTarget::Audio),
+            ("quick_links", AssistantTabTarget::QuickLinks),
+            ("hizli baglantilar", AssistantTabTarget::QuickLinks),
+            ("notifications", AssistantTabTarget::Notifications),
+            ("bildirimler", AssistantTabTarget::Notifications),
+        ] {
+            let cmd = parse_assistant_response(&format!(
+                r#"{{"action":"tab_open","params":{{"tab":"{tab_str}"}},"reply":"Tamam."}}"#
+            ));
+            assert_eq!(cmd.primary_action(), &AssistantAction::TabOpen { tab: expected });
+        }
     }
 }

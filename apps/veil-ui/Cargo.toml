@@ -23,6 +23,7 @@ veil-deck = { path = "../../crates/veil-deck" }
 veil-shelf = { path = "../../crates/veil-shelf" }
 veil-smtc = { path = "../../crates/veil-smtc" }
 veil-stats = { path = "../../crates/veil-stats" }
+veil-voice = { path = "../../crates/veil-voice" }
 veil-win32 = { path = "../../crates/veil-win32" }
 qrcode = { workspace = true }
 raw-window-handle = { workspace = true }

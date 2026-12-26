@@ -13,6 +13,7 @@ pub mod event;
 pub mod fsm;
 pub mod media;
 pub mod monitor;
+pub mod notifications;
 pub mod shelf;
 pub mod state;
 pub mod stats;
@@ -25,12 +26,11 @@ pub use assistant::{
     normalize_chat_completions_url, normalize_models_endpoint_urls, parse_assistant_response,
     parse_surface_theme_name, AssistantAction, AssistantCaptureMode, AssistantCommand,
     AssistantConfig, AssistantLiveContext, AssistantMediaCommand, AssistantProfile,
-    AssistantProviderKind, AssistantProviderPreset, AssistantProviderState, AssistantStatusMetric, AssistantTabTarget,
-    AssistantTimerCommand, AssistantWidgetSlot, AssistantWidgetTarget, PowerMode,
-    ASSISTANT_SYSTEM_PROMPT,
-    DEFAULT_ASSISTANT_TIMEOUT_SECS, MAX_ASSISTANT_ACTIONS_PER_TURN,
-    MAX_ASSISTANT_CONTEXT_LIST_ITEMS, MAX_ASSISTANT_FALLBACK_CHARS, MAX_ASSISTANT_TIMEOUT_SECS,
-    MAX_ASSISTANT_TIMER_MINUTES, MIN_ASSISTANT_TIMEOUT_SECS,
+    AssistantProviderKind, AssistantProviderPreset, AssistantProviderState, AssistantStatusMetric,
+    AssistantTabTarget, AssistantTimerCommand, AssistantWidgetSlot, AssistantWidgetTarget,
+    AudioDeviceKind, PowerMode, ASSISTANT_SYSTEM_PROMPT, DEFAULT_ASSISTANT_TIMEOUT_SECS,
+    MAX_ASSISTANT_ACTIONS_PER_TURN, MAX_ASSISTANT_CONTEXT_LIST_ITEMS, MAX_ASSISTANT_FALLBACK_CHARS,
+    MAX_ASSISTANT_TIMEOUT_SECS, MAX_ASSISTANT_TIMER_MINUTES, MIN_ASSISTANT_TIMEOUT_SECS,
 };
 pub use audio::{clamp_scalar_volume, AudioState, MicState};
 pub use clipboard::{
@@ -38,14 +38,19 @@ pub use clipboard::{
     ClipboardKind,
 };
 pub use config::{
-    default_launcher_slots, format_hex_rgb, hsv_to_rgb, launcher_app_name_from_path, map_wmo_code,
-    normalize_hex_color, parse_hex_rgb, rgb_to_hsv, AccentMode, AppConfig, AppearanceConfig,
-    BorderStyle, CornerStyle, GameStripMetricsConfig, HotkeyModifiers, HotkeySpec, IdleDisplayMode,
-    IdleFontStyle, LauncherApp, SurfacePalette, SurfaceTheme, WeatherKind,
-    WeatherLocationCandidate, WeatherSnapshot, DEFAULT_ACCENT_ALPHA, DEFAULT_BG_OPACITY,
-    DEFAULT_CUSTOM_ACCENT_HEX, DEFAULT_LIQUID_TRANSPARENCY, DEFAULT_MIC_MUTE_HOTKEY,
-    DEFAULT_TOP_MARGIN_PX, DEFAULT_WEATHER_CITY, LAUNCHER_SLOT_COUNT, MAX_ACCENT_ALPHA,
-    MAX_BG_OPACITY, MAX_LIQUID_TRANSPARENCY, MAX_TOP_MARGIN_PX, MIN_ACCENT_ALPHA, MIN_BG_OPACITY,
+    brightness_icon_level, default_accent_for_domain, default_launcher_slots, default_quick_links,
+    format_hex_rgb, hsv_to_rgb, launcher_app_name_from_path, map_wmo_code,
+    map_wmo_code_with_context, normalize_hex_color, normalize_quick_link_url, parse_hex_rgb,
+    quick_link_short_domain, rgb_to_hsv, volume_icon_level, wifi_signal_icon_level, AccentMode,
+    AppConfig, AppearanceConfig, BorderStyle, CornerStyle, GameStripMetricsConfig, HotkeyModifiers,
+    HotkeySpec, IdleDisplayMode, IdleFontStyle, LauncherApp, QuickLink, SurfacePalette,
+    SurfaceTheme, VoiceSettingsConfig, WeatherKind, WeatherLocationCandidate, WeatherSnapshot,
+    DEFAULT_ACCENT_ALPHA, DEFAULT_BG_OPACITY, DEFAULT_CUSTOM_ACCENT_HEX,
+    DEFAULT_LIQUID_TRANSPARENCY, DEFAULT_MIC_MUTE_HOTKEY, DEFAULT_TOP_MARGIN_PX,
+    DEFAULT_VOICE_SPEAKER_THRESHOLD, DEFAULT_VOICE_STT_BASE_URL, DEFAULT_VOICE_STT_MODEL,
+    DEFAULT_VOICE_WAKEWORD_THRESHOLD, DEFAULT_WEATHER_CITY, LAUNCHER_SLOT_COUNT, MAX_ACCENT_ALPHA,
+    MAX_BG_OPACITY, MAX_LIQUID_TRANSPARENCY, MAX_QUICK_LINKS, MAX_TOP_MARGIN_PX, MIN_ACCENT_ALPHA,
+    MIN_BG_OPACITY,
 };
 pub use deck::{DeckInputEvent, DeckSessionInfo, InputInjector, MediaKeyKind, MouseButton};
 pub use error::CoreError;
@@ -56,6 +61,10 @@ pub use event::{
 pub use fsm::StateMachine;
 pub use media::{MediaMetadata, MediaPlaybackStatus, MediaThumbnail, MediaTimeline};
 pub use monitor::{resolve_target_monitor, MonitorInfo, MonitorPreference};
+pub use notifications::{
+    format_notification_age, NotificationCategory, NotificationItem, NotificationStore,
+    MAX_NOTIFICATIONS, MAX_NOTIFICATION_BODY_CHARS, MAX_NOTIFICATION_TITLE_CHARS,
+};
 pub use shelf::{
     classify_shelf_extension, classify_shelf_item, middle_truncate_filename, ShelfFileKind,
     ShelfItem,

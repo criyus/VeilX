@@ -9,6 +9,7 @@ members = [
     "crates/veil-clipboard",
     "crates/veil-shelf",
     "crates/veil-deck",
+    "crates/veil-voice",
     "apps/veil-ui",
 ]
 

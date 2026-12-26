@@ -13,6 +13,8 @@ import {
     PauseIcon,
     NextIcon,
     VolumeIcon,
+    VolumeLowIcon,
+    VolumeOffIcon,
     VolumeMuteIcon,
     MicIcon,
     MicMutedIcon,
@@ -25,13 +27,33 @@ import {
     SparklesIcon,
     SlidersIcon,
     WeatherSunIcon,
+    SunDimIcon,
+    SunMediumIcon,
     WifiIcon,
+    WifiHighIcon,
+    WifiLowIcon,
+    WifiZeroIcon,
     WifiOffIcon,
     BluetoothIcon,
     MoonIcon,
+    MoonStarIcon,
+    LeafIcon,
+    ScaleIcon,
+    BoltIcon,
     BellOffIcon,
     BatteryIcon,
     BatteryChargingIcon,
+    HeadphonesIcon,
+    GlobeIcon,
+    BellIcon,
+    TerminalIcon,
+    VideoCameraIcon,
+    ChevronDownIcon,
+    ChevronUpIcon,
+    CheckIcon,
+    CloseIcon,
+    PlusIcon,
+    TrashIcon,
 } from "icons.slint";
 import { VeilIconButton, VeilDivider } from "components.slint";
 import { WeatherGlyph } from "widgets.slint";
@@ -68,6 +90,33 @@ export component NotchEarRight inherits Path {
     commands: "M 0 0 L 13 0 Q 1 0 1 12 L 0 12 Z";
 }
 
+export struct AudioDeviceOptionData {
+    id: string,
+    name: string,
+    is-default: bool,
+}
+
+export struct QuickLinkItemData {
+    id: string,
+    title: string,
+    domain: string,
+    url: string,
+    initial: string,
+    accent-color: color,
+    card-bg-start: color,
+    card-bg-end: color,
+}
+
+export struct NotificationItemData {
+    id: int,
+    title: string,
+    body: string,
+    // 0 = Agent, 1 = System, 2 = Voice, 3 = Shelf, 4 = Custom
+    category: int,
+    age-label: string,
+    unread: bool,
+}
+
 component NavIconButton inherits Rectangle {
     in property <bool> active: false;
     in property <bool> badge: false;
@@ -75,8 +124,9 @@ component NavIconButton inherits Rectangle {
     in property <bool> interactive: true;
     out property <bool> hovered: root.interactive && ta.has-hover;
     callback clicked();
+    callback hover-changed(bool);
 
-    width: 28px;
+    width: 24px;
     height: 28px;
     background: transparent;
 
@@ -97,7 +147,7 @@ component NavIconButton inherits Rectangle {
         width: 4px;
         height: 4px;
         border-radius: 2px;
-        x: 21px;
+        x: 18px;
         y: 2px;
         background: root.badge-color;
     }
@@ -106,6 +156,7 @@ component NavIconButton inherits Rectangle {
         enabled: root.interactive;
         mouse-cursor: root.interactive ? pointer : default;
         clicked => { root.clicked(); }
+        changed has-hover => { root.hover-changed(root.interactive && self.has-hover); }
     }
 }
 
@@ -242,9 +293,33 @@ export component IslandTopNavBar inherits HorizontalLayout {
     in property <bool> timer-running: false;
     in property <bool> timer-finished: false;
     in property <bool> assistant-enabled: false;
+    in property <bool> show-assistant-always: false;
     in property <bool> assistant-loading: false;
+    in property <bool> has-unread-notifications: false;
+    in property <bool> show-mic-button: true;
     in property <bool> mic-available: true;
     in property <bool> mic-muted: false;
+    in property <bool> mic-tab-active: false;
+    in property <bool> settings-tab-active: false;
+    property <bool> assistant-hovered: false;
+    property <bool> mic-hovered: false;
+
+    out property <string> hovered-tooltip:
+        nav-media.hovered ? "Medya"
+        : nav-quick-links.hovered ? "Hızlı Bağlantılar"
+        : nav-notifications.hovered ? "Bildirimler"
+        : nav-shelf.hovered ? "Raf"
+        : nav-clipboard.hovered ? "Pano"
+        : nav-widgets.hovered ? "Widget'lar"
+        : nav-controls.hovered ? "Kontrol Paneli"
+        : nav-launcher.hovered ? "Deck"
+        : nav-audio.hovered ? "Ses Merkezi"
+        : nav-timer.hovered ? "Zamanlayıcı"
+        : nav-deck.hovered ? "Telefon"
+        : root.assistant-hovered ? "Asistan"
+        : root.mic-hovered ? "Mikrofon"
+        : (root.interactive && settings-top-ta.has-hover) ? "Genel & Sistem"
+        : "";
 
     callback select-tab(int);
     callback mic-toggle-mute();
@@ -253,7 +328,7 @@ export component IslandTopNavBar inherits HorizontalLayout {
     width: 100%;
     height: 28px;
     alignment: center;
-    spacing: 5px;
+    spacing: 3px;
 
     nav-media := NavIconButton {
         active: root.active-tab == 0;
@@ -261,13 +336,47 @@ export component IslandTopNavBar inherits HorizontalLayout {
         clicked => { root.select-tab(0); }
 
         MediaIcon {
-            width: 17px;
-            height: 17px;
+            width: 15.5px;
+            height: 15.5px;
             x: (parent.width - self.width) / 2;
-            y: 3px;
+            y: 4px;
             icon-color: root.active-tab == 0
                 ? Theme.icon-active
                 : (nav-media.hovered ? Theme.icon-hover : Theme.icon-inactive);
+        }
+    }
+
+    nav-quick-links := NavIconButton {
+        active: root.active-tab == 10;
+        interactive: root.interactive;
+        clicked => { root.select-tab(10); }
+
+        GlobeIcon {
+            width: 15.5px;
+            height: 15.5px;
+            x: (parent.width - self.width) / 2;
+            y: 4px;
+            icon-color: root.active-tab == 10
+                ? Theme.icon-active
+                : (nav-quick-links.hovered ? Theme.icon-hover : Theme.icon-inactive);
+        }
+    }
+
+    nav-notifications := NavIconButton {
+        active: root.active-tab == 11;
+        badge: root.has-unread-notifications;
+        badge-color: #ef4444;
+        interactive: root.interactive;
+        clicked => { root.select-tab(11); }
+
+        BellIcon {
+            width: 15.5px;
+            height: 15.5px;
+            x: (parent.width - self.width) / 2;
+            y: 4px;
+            icon-color: root.active-tab == 11
+                ? Theme.icon-active
+                : (nav-notifications.hovered ? Theme.icon-hover : Theme.icon-inactive);
         }
     }
 
@@ -279,10 +388,10 @@ export component IslandTopNavBar inherits HorizontalLayout {
         clicked => { root.select-tab(1); }
 
         ShelfIcon {
-            width: 17px;
-            height: 17px;
+            width: 15.5px;
+            height: 15.5px;
             x: (parent.width - self.width) / 2;
-            y: 3px;
+            y: 4px;
             icon-color: root.active-tab == 1
                 ? Theme.icon-active
                 : (nav-shelf.hovered ? Theme.icon-hover : Theme.icon-inactive);
@@ -295,65 +404,13 @@ export component IslandTopNavBar inherits HorizontalLayout {
         clicked => { root.select-tab(2); }
 
         ClipboardIcon {
-            width: 17px;
-            height: 17px;
+            width: 15.5px;
+            height: 15.5px;
             x: (parent.width - self.width) / 2;
-            y: 3px;
+            y: 4px;
             icon-color: root.active-tab == 2
                 ? Theme.icon-active
                 : (nav-clipboard.hovered ? Theme.icon-hover : Theme.icon-inactive);
-        }
-    }
-
-    nav-deck := NavIconButton {
-        active: root.active-tab == 3;
-        badge: root.deck-running;
-        badge-color: Theme.status-live;
-        interactive: root.interactive;
-        clicked => { root.select-tab(3); }
-
-        DeckIcon {
-            width: 17px;
-            height: 17px;
-            x: (parent.width - self.width) / 2;
-            y: 3px;
-            icon-color: root.active-tab == 3
-                ? Theme.icon-active
-                : (nav-deck.hovered ? Theme.icon-hover : Theme.icon-inactive);
-        }
-    }
-
-    nav-timer := NavIconButton {
-        active: root.active-tab == 4;
-        badge: root.timer-running || root.timer-finished;
-        badge-color: root.timer-finished ? #22c55e : root.accent-color;
-        interactive: root.interactive;
-        clicked => { root.select-tab(4); }
-
-        TimerIcon {
-            width: 17px;
-            height: 17px;
-            x: (parent.width - self.width) / 2;
-            y: 3px;
-            icon-color: root.active-tab == 4
-                ? Theme.icon-active
-                : (nav-timer.hovered ? Theme.icon-hover : Theme.icon-inactive);
-        }
-    }
-
-    nav-launcher := NavIconButton {
-        active: root.active-tab == 5;
-        interactive: root.interactive;
-        clicked => { root.select-tab(5); }
-
-        LauncherIcon {
-            width: 17px;
-            height: 17px;
-            x: (parent.width - self.width) / 2;
-            y: 3px;
-            icon-color: root.active-tab == 5
-                ? Theme.icon-active
-                : (nav-launcher.hovered ? Theme.icon-hover : Theme.icon-inactive);
         }
     }
 
@@ -363,10 +420,10 @@ export component IslandTopNavBar inherits HorizontalLayout {
         clicked => { root.select-tab(6); }
 
         WidgetsIcon {
-            width: 17px;
-            height: 17px;
+            width: 15.5px;
+            height: 15.5px;
             x: (parent.width - self.width) / 2;
-            y: 3px;
+            y: 4px;
             icon-color: root.active-tab == 6
                 ? Theme.icon-active
                 : (nav-widgets.hovered ? Theme.icon-hover : Theme.icon-inactive);
@@ -379,28 +436,98 @@ export component IslandTopNavBar inherits HorizontalLayout {
         clicked => { root.select-tab(8); }
 
         SlidersIcon {
-            width: 17px;
-            height: 17px;
+            width: 15.5px;
+            height: 15.5px;
             x: (parent.width - self.width) / 2;
-            y: 3px;
+            y: 4px;
             icon-color: root.active-tab == 8
                 ? Theme.icon-active
                 : (nav-controls.hovered ? Theme.icon-hover : Theme.icon-inactive);
         }
     }
 
-    if root.assistant-enabled: nav-assistant := NavIconButton {
+    nav-launcher := NavIconButton {
+        active: root.active-tab == 5;
+        interactive: root.interactive;
+        clicked => { root.select-tab(5); }
+
+        LauncherIcon {
+            width: 15.5px;
+            height: 15.5px;
+            x: (parent.width - self.width) / 2;
+            y: 4px;
+            icon-color: root.active-tab == 5
+                ? Theme.icon-active
+                : (nav-launcher.hovered ? Theme.icon-hover : Theme.icon-inactive);
+        }
+    }
+
+    nav-audio := NavIconButton {
+        active: root.active-tab == 9;
+        interactive: root.interactive;
+        clicked => { root.select-tab(9); }
+
+        HeadphonesIcon {
+            width: 15.5px;
+            height: 15.5px;
+            x: (parent.width - self.width) / 2;
+            y: 4px;
+            icon-color: root.active-tab == 9
+                ? Theme.icon-active
+                : (nav-audio.hovered ? Theme.icon-hover : Theme.icon-inactive);
+        }
+    }
+
+    nav-timer := NavIconButton {
+        active: root.active-tab == 4;
+        badge: root.timer-running || root.timer-finished;
+        badge-color: root.timer-finished ? #22c55e : root.accent-color;
+        interactive: root.interactive;
+        clicked => { root.select-tab(4); }
+
+        TimerIcon {
+            width: 15.5px;
+            height: 15.5px;
+            x: (parent.width - self.width) / 2;
+            y: 4px;
+            icon-color: root.active-tab == 4
+                ? Theme.icon-active
+                : (nav-timer.hovered ? Theme.icon-hover : Theme.icon-inactive);
+        }
+    }
+
+    nav-deck := NavIconButton {
+        active: root.active-tab == 3;
+        badge: root.deck-running;
+        badge-color: Theme.status-live;
+        interactive: root.interactive;
+        clicked => { root.select-tab(3); }
+
+        DeckIcon {
+            width: 15.5px;
+            height: 15.5px;
+            x: (parent.width - self.width) / 2;
+            y: 4px;
+            icon-color: root.active-tab == 3
+                ? Theme.icon-active
+                : (nav-deck.hovered ? Theme.icon-hover : Theme.icon-inactive);
+        }
+    }
+
+    if root.assistant-enabled || root.show-assistant-always: nav-assistant := NavIconButton {
         active: root.active-tab == 7;
         badge: root.assistant-loading;
         badge-color: root.accent-color;
         interactive: root.interactive;
+        opacity: root.assistant-enabled ? 1.0 : 0.45;
         clicked => { root.select-tab(7); }
+        hover-changed(h) => { root.assistant-hovered = h; }
 
         SparklesIcon {
-            width: 17px;
-            height: 17px;
+            width: 15.5px;
+            height: 15.5px;
             x: (parent.width - self.width) / 2;
-            y: 3px;
+            y: 4px;
             icon-color: root.active-tab == 7
                 ? Theme.icon-active
                 : (nav-assistant.hovered ? Theme.icon-hover : Theme.icon-inactive);
@@ -416,32 +543,44 @@ export component IslandTopNavBar inherits HorizontalLayout {
         divider-color: #ffffff26;
     }
 
-    // Microphone mute toggle button (28x28 hit area, 17px icon)
-    Rectangle {
-        width: 28px;
+    // Microphone mute toggle button (hidden in Settings preview when show-mic-button == false)
+    if root.show-mic-button: Rectangle {
+        width: 24px;
         height: 28px;
         background: transparent;
         opacity: root.mic-available ? (root.interactive && mic-top-ta.pressed ? 0.55 : 1.0) : 0.35;
 
         if root.mic-muted: MicMutedIcon {
-            width: 17px;
-            height: 17px;
+            width: 15.5px;
+            height: 15.5px;
             x: (parent.width - self.width) / 2;
-            y: 3px;
+            y: 4px;
             icon-color: #ef4444;
         }
 
         if !root.mic-muted: MicIcon {
-            width: 17px;
-            height: 17px;
+            width: 15.5px;
+            height: 15.5px;
             x: (parent.width - self.width) / 2;
-            y: 3px;
-            icon-color: (root.interactive && mic-top-ta.has-hover) ? Theme.icon-hover : Theme.icon-inactive;
+            y: 4px;
+            icon-color: root.mic-tab-active
+                ? Theme.icon-active
+                : ((root.interactive && mic-top-ta.has-hover) ? Theme.icon-hover : Theme.icon-inactive);
+        }
+
+        Rectangle {
+            width: 3px;
+            height: 3px;
+            border-radius: 1px;
+            x: (parent.width - self.width) / 2;
+            y: 24px;
+            background: root.mic-tab-active ? Theme.icon-active : transparent;
         }
 
         mic-top-ta := TouchArea {
             enabled: root.interactive;
             mouse-cursor: (root.interactive && root.mic-available) ? pointer : default;
+            changed has-hover => { root.mic-hovered = root.interactive && self.has-hover; }
             clicked => {
                 if root.mic-available {
                     root.mic-toggle-mute();
@@ -450,19 +589,30 @@ export component IslandTopNavBar inherits HorizontalLayout {
         }
     }
 
-    // Frameless gear button launching the external SettingsWindow (28x28 hit area, 17px icon)
+    // Frameless gear button launching Settings / Genel & Sistem (24x28 hit area, 15.5px icon)
     Rectangle {
-        width: 28px;
+        width: 24px;
         height: 28px;
         background: transparent;
         opacity: (root.interactive && settings-top-ta.pressed) ? 0.55 : 1.0;
 
         SettingsIcon {
-            width: 17px;
-            height: 17px;
+            width: 15.5px;
+            height: 15.5px;
             x: (parent.width - self.width) / 2;
-            y: 3px;
-            icon-color: (root.interactive && settings-top-ta.has-hover) ? Theme.icon-hover : Theme.icon-inactive;
+            y: 4px;
+            icon-color: root.settings-tab-active
+                ? Theme.icon-active
+                : ((root.interactive && settings-top-ta.has-hover) ? Theme.icon-hover : Theme.icon-inactive);
+        }
+
+        Rectangle {
+            width: 3px;
+            height: 3px;
+            border-radius: 1px;
+            x: (parent.width - self.width) / 2;
+            y: 24px;
+            background: root.settings-tab-active ? Theme.icon-active : transparent;
         }
 
         settings-top-ta := TouchArea {
@@ -806,16 +956,28 @@ export component IslandMediaView inherits Rectangle {
                     if (root.interactive) { root.audio-toggle-mute(); }
                 }
 
-                if !root.audio-muted && root.audio-volume > 0.005: VolumeIcon {
+                if root.audio-muted: VolumeMuteIcon {
+                    width: 13px;
+                    height: 13px;
+                    icon-color: #ffffff80;
+                }
+
+                if !root.audio-muted && root.audio-volume <= 0.005: VolumeOffIcon {
+                    width: 13px;
+                    height: 13px;
+                    icon-color: #ffffff80;
+                }
+
+                if !root.audio-muted && root.audio-volume > 0.005 && root.audio-volume <= 0.505: VolumeLowIcon {
                     width: 13px;
                     height: 13px;
                     icon-color: Theme.icon-active;
                 }
 
-                if root.audio-muted || root.audio-volume <= 0.005: VolumeMuteIcon {
+                if !root.audio-muted && root.audio-volume > 0.505: VolumeIcon {
                     width: 13px;
                     height: 13px;
-                    icon-color: #ffffff80;
+                    icon-color: Theme.icon-active;
                 }
             }
 
@@ -1244,6 +1406,9 @@ export component IslandControlsView inherits Rectangle {
     in property <bool> volume-muted: false;
     in property <bool> wifi-available: false;
     in property <bool> wifi-enabled: false;
+    // 0 = wifi-off, 1 = wifi-zero (0..20), 2 = wifi-low (21..55), 3 = wifi-high (56..80), 4 = wifi (81..100)
+    in property <int> wifi-signal-level: 0;
+    in property <int> wifi-signal-percent: -1;
     in property <bool> bluetooth-available: false;
     in property <bool> bluetooth-enabled: false;
     in property <bool> night-light-available: false;
@@ -1292,12 +1457,24 @@ export component IslandControlsView inherits Rectangle {
                     card-bg: root.card-bg;
                     value-changed(pct) => { root.set-brightness(pct); }
 
-                    WeatherSunIcon {
+                    if !root.brightness-available || root.brightness-percent <= 33: SunDimIcon {
                         width: 17px;
                         height: 17px;
                         icon-color: (root.brightness-available && root.brightness-percent > 18)
                             ? #09090b
                             : #f4f4f6;
+                    }
+
+                    if root.brightness-available && root.brightness-percent > 33 && root.brightness-percent <= 66: SunMediumIcon {
+                        width: 17px;
+                        height: 17px;
+                        icon-color: #09090b;
+                    }
+
+                    if root.brightness-available && root.brightness-percent > 66: WeatherSunIcon {
+                        width: 17px;
+                        height: 17px;
+                        icon-color: #09090b;
                     }
                 }
 
@@ -1308,16 +1485,28 @@ export component IslandControlsView inherits Rectangle {
                     card-bg: root.card-bg;
                     value-changed(pct) => { root.set-volume(pct); }
 
-                    if root.volume-muted || root.volume-percent == 0: VolumeMuteIcon {
+                    if root.volume-muted: VolumeMuteIcon {
                         width: 17px;
                         height: 17px;
                         icon-color: #f4f4f6;
                     }
 
-                    if !root.volume-muted && root.volume-percent > 0: VolumeIcon {
+                    if !root.volume-muted && root.volume-percent == 0: VolumeOffIcon {
+                        width: 17px;
+                        height: 17px;
+                        icon-color: #f4f4f6;
+                    }
+
+                    if !root.volume-muted && root.volume-percent > 0 && root.volume-percent <= 50: VolumeLowIcon {
                         width: 17px;
                         height: 17px;
                         icon-color: root.volume-percent > 18 ? #09090b : #f4f4f6;
+                    }
+
+                    if !root.volume-muted && root.volume-percent > 50: VolumeIcon {
+                        width: 17px;
+                        height: 17px;
+                        icon-color: #09090b;
                     }
                 }
             }
@@ -1338,7 +1527,11 @@ export component IslandControlsView inherits Rectangle {
                         horizontal-stretch: 1;
                         min-width: 0px;
                         title: "Wi-Fi";
-                        status-text: root.wifi-available ? (root.wifi-enabled ? "Açık" : "Kapalı") : "Yok";
+                        status-text: root.wifi-available
+                            ? (root.wifi-enabled
+                                ? (root.wifi-signal-percent >= 0 ? ("%" + root.wifi-signal-percent) : "Açık")
+                                : "Kapalı")
+                            : "Yok";
                         active: root.wifi-available && root.wifi-enabled;
                         available: root.wifi-available;
                         is-liquid: root.is-liquid;
@@ -1347,16 +1540,34 @@ export component IslandControlsView inherits Rectangle {
                         badge-active-bg: #1d7afc;
                         clicked => { root.toggle-wifi(); }
 
-                        if root.wifi-available && root.wifi-enabled: WifiIcon {
+                        if !root.wifi-available || !root.wifi-enabled || root.wifi-signal-level == 0: WifiOffIcon {
+                            width: 16px;
+                            height: 16px;
+                            icon-color: rgba(255, 255, 255, 0.72);
+                        }
+
+                        if root.wifi-available && root.wifi-enabled && root.wifi-signal-level == 1: WifiZeroIcon {
                             width: 16px;
                             height: 16px;
                             icon-color: #ffffff;
                         }
 
-                        if !root.wifi-available || !root.wifi-enabled: WifiOffIcon {
+                        if root.wifi-available && root.wifi-enabled && root.wifi-signal-level == 2: WifiLowIcon {
                             width: 16px;
                             height: 16px;
-                            icon-color: rgba(255, 255, 255, 0.72);
+                            icon-color: #ffffff;
+                        }
+
+                        if root.wifi-available && root.wifi-enabled && root.wifi-signal-level == 3: WifiHighIcon {
+                            width: 16px;
+                            height: 16px;
+                            icon-color: #ffffff;
+                        }
+
+                        if root.wifi-available && root.wifi-enabled && root.wifi-signal-level >= 4: WifiIcon {
+                            width: 16px;
+                            height: 16px;
+                            icon-color: #ffffff;
                         }
                     }
 
@@ -1393,7 +1604,13 @@ export component IslandControlsView inherits Rectangle {
                         badge-active-bg: #f59e0b;
                         clicked => { root.toggle-night-light(); }
 
-                        MoonIcon {
+                        if root.night-light-available && root.night-light-enabled: MoonStarIcon {
+                            width: 16px;
+                            height: 16px;
+                            icon-color: #ffffff;
+                        }
+
+                        if !root.night-light-available || !root.night-light-enabled: MoonIcon {
                             width: 16px;
                             height: 16px;
                             icon-color: #ffffff;
@@ -1445,7 +1662,19 @@ export component IslandControlsView inherits Rectangle {
                             icon-color: #ffffff;
                         }
 
-                        if !root.volume-muted: VolumeIcon {
+                        if !root.volume-muted && root.volume-percent == 0: VolumeOffIcon {
+                            width: 16px;
+                            height: 16px;
+                            icon-color: #ffffff;
+                        }
+
+                        if !root.volume-muted && root.volume-percent > 0 && root.volume-percent <= 50: VolumeLowIcon {
+                            width: 16px;
+                            height: 16px;
+                            icon-color: #ffffff;
+                        }
+
+                        if !root.volume-muted && root.volume-percent > 50: VolumeIcon {
                             width: 16px;
                             height: 16px;
                             icon-color: #ffffff;
@@ -1508,15 +1737,40 @@ export component IslandControlsView inherits Rectangle {
                         ? #eaeaea
                         : (pm-ta.has-hover ? #ffffff14 : transparent);
 
-                    Text {
+                    HorizontalLayout {
                         width: 100%;
                         height: 100%;
-                        text: item.label;
-                        color: root.power-mode == item.id ? #09090b : #a1a1aa;
-                        font-size: 11px;
-                        font-weight: root.power-mode == item.id ? 600 : 500;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
+                        alignment: center;
+                        spacing: 5px;
+
+                        if item.id == 0: LeafIcon {
+                            width: 12px;
+                            height: 12px;
+                            y: (parent.height - self.height) / 2;
+                            icon-color: root.power-mode == item.id ? #09090b : #a1a1aa;
+                        }
+
+                        if item.id == 1: ScaleIcon {
+                            width: 12px;
+                            height: 12px;
+                            y: (parent.height - self.height) / 2;
+                            icon-color: root.power-mode == item.id ? #09090b : #a1a1aa;
+                        }
+
+                        if item.id == 2: BoltIcon {
+                            width: 12px;
+                            height: 12px;
+                            y: (parent.height - self.height) / 2;
+                            icon-color: root.power-mode == item.id ? #09090b : #a1a1aa;
+                        }
+
+                        Text {
+                            text: item.label;
+                            color: root.power-mode == item.id ? #09090b : #a1a1aa;
+                            font-size: 11px;
+                            font-weight: root.power-mode == item.id ? 600 : 500;
+                            vertical-alignment: center;
+                        }
                     }
 
                     pm-ta := TouchArea {
@@ -1550,6 +1804,1000 @@ export component IslandControlsView inherits Rectangle {
             horizontal-alignment: center;
             vertical-alignment: center;
             overflow: elide;
+        }
+    }
+}
+
+/// Tab 9 — Ses Merkezi (Audio Center): Mic mute ring on left (live level strictly while open),
+/// Speakers & Microphone device selectors + Test buttons + Camera launch button on right.
+export component IslandAudioView inherits Rectangle {
+    in property <bool> is-liquid: false;
+    in property <color> card-bg: #0b0b0d;
+    in property <bool> mic-available: true;
+    in property <bool> mic-muted: false;
+    in property <bool> mic-loopback-active: false;
+    in property <float> mic-level: 0.0;
+    in property <string> mic-feedback: "";
+    in property <[AudioDeviceOptionData]> speaker-devices: [];
+    in property <[AudioDeviceOptionData]> mic-devices: [];
+    in property <string> selected-speaker-name: "Varsayılan Hoparlör";
+    in property <string> selected-mic-name: "Varsayılan Mikrofon";
+
+    property <int> open-picker: 0; // 0 = none, 1 = speakers, 2 = mic
+
+    callback mic-toggle-mute();
+    callback select-speaker(string);
+    callback select-mic(string);
+    callback test-speaker();
+    callback test-mic();
+    callback open-camera();
+
+    width: 408px;
+    height: 144px;
+    background: transparent;
+
+    HorizontalLayout {
+        width: 100%;
+        height: 100%;
+        spacing: 12px;
+
+        // Left: Large circular Mic Mute/Unmute button with live level-reactive green ring
+        VerticalLayout {
+            width: 132px;
+            alignment: center;
+            spacing: 8px;
+
+            Rectangle {
+                width: 82px;
+                height: 82px;
+                x: (parent.width - self.width) / 2;
+                background: transparent;
+
+                // Level-reactive outer ring (scales strictly when unmuted & Audio tab open)
+                Rectangle {
+                    property <length> grow: root.mic-muted ? 0px : Math.clamp(root.mic-level, 0.0, 1.0) * 10px;
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    width: 68px + grow;
+                    height: 68px + grow;
+                    border-radius: self.width / 2;
+                    background: root.mic-muted
+                        ? #ef44441a
+                        : rgba(34, 197, 94, 0.10 + Math.clamp(root.mic-level, 0.0, 1.0) * 0.25);
+                    border-width: root.mic-muted ? 1.5px : (1.5px + Math.clamp(root.mic-level, 0.0, 1.0) * 1.5px);
+                    border-color: root.mic-muted
+                        ? #ef444488
+                        : rgba(34, 197, 94, 0.45 + Math.clamp(root.mic-level, 0.0, 1.0) * 0.55);
+                }
+
+                // Inner circular button
+                Rectangle {
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    width: 58px;
+                    height: 58px;
+                    border-radius: 29px;
+                    background: root.mic-muted
+                        ? (mic-circle-ta.has-hover ? #3b1316 : #2a0f12)
+                        : (mic-circle-ta.has-hover ? #132c1d : #0f2217);
+                    border-width: 1px;
+                    border-color: root.mic-muted ? #ef444466 : #22c55e66;
+
+                    if root.mic-muted: MicMutedIcon {
+                        width: 24px;
+                        height: 24px;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        icon-color: #ef4444;
+                    }
+
+                    if !root.mic-muted: MicIcon {
+                        width: 24px;
+                        height: 24px;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        icon-color: #4ade80;
+                    }
+
+                    mic-circle-ta := TouchArea {
+                        mouse-cursor: root.mic-available ? pointer : default;
+                        clicked => {
+                            if (root.mic-available) {
+                                root.mic-toggle-mute();
+                            }
+                        }
+                    }
+                }
+            }
+
+            VerticalLayout {
+                spacing: 2px;
+
+                Text {
+                    text: root.mic-muted ? "Mikrofon kapalı" : "Seni duyuyor";
+                    color: root.mic-muted ? #fca5a5 : #f4f4f5;
+                    font-size: 11.5px;
+                    font-weight: 600;
+                    horizontal-alignment: center;
+                }
+
+                Text {
+                    text: root.mic-feedback != ""
+                        ? root.mic-feedback
+                        : (root.mic-muted ? "Açmak için tıkla" : "Susturmak için tıkla");
+                    color: #9ca3af;
+                    font-size: 9.5px;
+                    horizontal-alignment: center;
+                    overflow: elide;
+                }
+            }
+        }
+
+        // Right: Speakers dropdown + Test, Microphone dropdown + Test, Camera button
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 7px;
+
+            // Speakers row
+            VerticalLayout {
+                spacing: 3px;
+
+                Text {
+                    text: "Hoparlörler";
+                    color: #a1a1aa;
+                    font-size: 10px;
+                    font-weight: 500;
+                }
+
+                HorizontalLayout {
+                    spacing: 6px;
+                    height: 28px;
+
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        border-radius: 9px;
+                        background: spk-ta.has-hover ? #18181c : #0b0b0d;
+                        border-width: 1px;
+                        border-color: root.open-picker == 1 ? #ffffff44 : #ffffff18;
+
+                        Text {
+                            x: 9px;
+                            width: parent.width - 28px;
+                            height: 100%;
+                            text: root.selected-speaker-name;
+                            color: #f4f4f5;
+                            font-size: 10.5px;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+
+                        if root.open-picker != 1: ChevronDownIcon {
+                            width: 12px;
+                            height: 12px;
+                            x: parent.width - 18px;
+                            y: (parent.height - self.height) / 2;
+                            icon-color: #a1a1aa;
+                        }
+
+                        if root.open-picker == 1: ChevronUpIcon {
+                            width: 12px;
+                            height: 12px;
+                            x: parent.width - 18px;
+                            y: (parent.height - self.height) / 2;
+                            icon-color: #f4f4f5;
+                        }
+
+                        spk-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.open-picker = root.open-picker == 1 ? 0 : 1;
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        width: 48px;
+                        border-radius: 9px;
+                        background: spk-test-ta.has-hover ? #26262c : #151519;
+                        border-width: 1px;
+                        border-color: #ffffff1f;
+
+                        Text {
+                            width: 100%;
+                            height: 100%;
+                            text: "Test";
+                            color: #f4f4f5;
+                            font-size: 10.5px;
+                            font-weight: 600;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+
+                        spk-test-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.test-speaker(); }
+                        }
+                    }
+                }
+            }
+
+            // Microphone row
+            VerticalLayout {
+                spacing: 3px;
+
+                Text {
+                    text: "Mikrofon";
+                    color: #a1a1aa;
+                    font-size: 10px;
+                    font-weight: 500;
+                }
+
+                HorizontalLayout {
+                    spacing: 6px;
+                    height: 28px;
+
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        border-radius: 9px;
+                        background: mic-sel-ta.has-hover ? #18181c : #0b0b0d;
+                        border-width: 1px;
+                        border-color: root.open-picker == 2 ? #ffffff44 : #ffffff18;
+
+                        Text {
+                            x: 9px;
+                            width: parent.width - 28px;
+                            height: 100%;
+                            text: root.selected-mic-name;
+                            color: #f4f4f5;
+                            font-size: 10.5px;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+
+                        if root.open-picker != 2: ChevronDownIcon {
+                            width: 12px;
+                            height: 12px;
+                            x: parent.width - 18px;
+                            y: (parent.height - self.height) / 2;
+                            icon-color: #a1a1aa;
+                        }
+
+                        if root.open-picker == 2: ChevronUpIcon {
+                            width: 12px;
+                            height: 12px;
+                            x: parent.width - 18px;
+                            y: (parent.height - self.height) / 2;
+                            icon-color: #f4f4f5;
+                        }
+
+                        mic-sel-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.open-picker = root.open-picker == 2 ? 0 : 2;
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        width: 48px;
+                        border-radius: 9px;
+                        background: root.mic-loopback-active
+                            ? (mic-test-ta.has-hover ? #4c171c : #3b1316)
+                            : (mic-test-ta.has-hover ? #26262c : #151519);
+                        border-width: 1px;
+                        border-color: root.mic-loopback-active ? #ef444466 : #ffffff1f;
+
+                        Text {
+                            width: 100%;
+                            height: 100%;
+                            text: root.mic-loopback-active ? "Durdur" : "Test";
+                            color: root.mic-loopback-active ? #fca5a5 : #f4f4f5;
+                            font-size: 10.5px;
+                            font-weight: 600;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+
+                        mic-test-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.test-mic(); }
+                        }
+                    }
+                }
+            }
+
+            // Camera check button
+            Rectangle {
+                height: 28px;
+                border-radius: 9px;
+                background: cam-ta.has-hover ? #1d1d22 : #121216;
+                border-width: 1px;
+                border-color: #ffffff1a;
+
+                HorizontalLayout {
+                    width: 100%;
+                    height: 100%;
+                    alignment: center;
+                    spacing: 6px;
+
+                    VideoCameraIcon {
+                        width: 13px;
+                        height: 13px;
+                        y: (parent.height - self.height) / 2;
+                        icon-color: #e4e4e7;
+                    }
+
+                    Text {
+                        text: "Kamerayı Kontrol Et";
+                        color: #f4f4f5;
+                        font-size: 10.5px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+                }
+
+                cam-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.open-camera(); }
+                }
+            }
+        }
+    }
+
+    // Transparent click-outside catcher to dismiss inline dropdown listbox cleanly
+    if root.open-picker != 0: TouchArea {
+        x: 0px;
+        y: 0px;
+        width: 100%;
+        height: 100%;
+        clicked => { root.open-picker = 0; }
+    }
+
+    // Compact inline dropdown listbox anchored directly to the active selector row
+    if root.open-picker != 0: Rectangle {
+        x: 144px;
+        y: root.open-picker == 1 ? 47px : 4px;
+        width: 210px;
+        height: 94px;
+        border-radius: 10px;
+        background: #121217;
+        border-width: 1px;
+        border-color: #ffffff2a;
+        clip: true;
+
+        Flickable {
+            x: 4px;
+            y: 4px;
+            width: parent.width - 8px;
+            height: parent.height - 8px;
+            content-height: pk-list.preferred-height;
+
+            pk-list := VerticalLayout {
+                spacing: 2px;
+
+                if root.open-picker == 1: VerticalLayout {
+                    spacing: 2px;
+                    for dev in root.speaker-devices: Rectangle {
+                        height: 25px;
+                        border-radius: 6px;
+                        background: dev.is-default
+                            ? #ffffff1c
+                            : (dev-ta.has-hover ? #ffffff12 : transparent);
+
+                        Text {
+                            x: 8px;
+                            width: parent.width - 28px;
+                            height: 100%;
+                            text: dev.name;
+                            color: dev.is-default ? #ffffff : #d4d4d8;
+                            font-size: 10.5px;
+                            font-weight: dev.is-default ? 600 : 400;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+
+                        if dev.is-default: CheckIcon {
+                            width: 12px;
+                            height: 12px;
+                            x: parent.width - 18px;
+                            y: (parent.height - self.height) / 2;
+                            icon-color: #4ade80;
+                        }
+
+                        dev-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.open-picker = 0;
+                                root.select-speaker(dev.id);
+                            }
+                        }
+                    }
+                }
+
+                if root.open-picker == 2: VerticalLayout {
+                    spacing: 2px;
+                    for dev in root.mic-devices: Rectangle {
+                        height: 25px;
+                        border-radius: 6px;
+                        background: dev.is-default
+                            ? #ffffff1c
+                            : (mdev-ta.has-hover ? #ffffff12 : transparent);
+
+                        Text {
+                            x: 8px;
+                            width: parent.width - 28px;
+                            height: 100%;
+                            text: dev.name;
+                            color: dev.is-default ? #ffffff : #d4d4d8;
+                            font-size: 10.5px;
+                            font-weight: dev.is-default ? 600 : 400;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+
+                        if dev.is-default: CheckIcon {
+                            width: 12px;
+                            height: 12px;
+                            x: parent.width - 18px;
+                            y: (parent.height - self.height) / 2;
+                            icon-color: #4ade80;
+                        }
+
+                        mdev-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.open-picker = 0;
+                                root.select-mic(dev.id);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Tab 10 — Hızlı Bağlantılar (Quick Links): 3-column brand-tinted gradient cards
+/// plus inline `+ Site Ekle` form persisted in `config.toml`.
+export component IslandQuickLinksView inherits Rectangle {
+    in property <[QuickLinkItemData]> links: [];
+    in-out property <bool> adding: false;
+    in-out property <string> draft-title: "";
+    in-out property <string> draft-url: "";
+    in property <string> error-text: "";
+
+    callback open-link(string);
+    callback add-link(string, string);
+    callback remove-link(string);
+    callback adding-changed(bool);
+
+    width: 408px;
+    height: 144px;
+    background: transparent;
+
+    if !root.adding: Flickable {
+        width: 100%;
+        height: 100%;
+        content-height: Math.ceil((root.links.length + 1) / 3.0) * 62px;
+
+        // Positioned 3-column card grid (130px wide x 54px tall, 9px gap)
+        for item[idx] in root.links: Rectangle {
+            property <int> grid-col: mod(idx, 3);
+            property <int> grid-row: floor(idx / 3);
+            x: grid-col * 139px;
+            y: grid-row * 62px;
+            width: 130px;
+            height: 54px;
+            border-radius: 12px;
+            background: @linear-gradient(135deg, item.card-bg-start 0%, item.card-bg-end 100%);
+            border-width: 1px;
+            border-color: link-ta.has-hover ? #ffffff36 : #ffffff18;
+
+            HorizontalLayout {
+                x: 8px;
+                y: 0px;
+                width: parent.width - 24px;
+                height: 100%;
+                spacing: 8px;
+                alignment: start;
+
+                Rectangle {
+                    width: 28px;
+                    height: 28px;
+                    y: (parent.height - self.height) / 2;
+                    border-radius: 8px;
+                    background: item.accent-color;
+
+                    Text {
+                        width: 100%;
+                        height: 100%;
+                        text: item.initial;
+                        color: #ffffff;
+                        font-size: 13px;
+                        font-weight: 700;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
+                    spacing: 1px;
+
+                    Text {
+                        text: item.title;
+                        color: #f4f4f5;
+                        font-size: 11px;
+                        font-weight: 600;
+                        overflow: elide;
+                    }
+
+                    Text {
+                        text: item.domain;
+                        color: #a1a1aa;
+                        font-size: 9px;
+                        overflow: elide;
+                    }
+                }
+            }
+
+            link-ta := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.open-link(item.url); }
+            }
+
+            // Subtle top-right delete button
+            Rectangle {
+                x: parent.width - 18px;
+                y: 4px;
+                width: 14px;
+                height: 14px;
+                border-radius: 7px;
+                background: del-link-ta.has-hover ? #ef4444cc : #00000066;
+                opacity: (link-ta.has-hover || del-link-ta.has-hover) ? 1.0 : 0.45;
+
+                CloseIcon {
+                    width: 8px;
+                    height: 8px;
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    icon-color: #ffffff;
+                }
+
+                del-link-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.remove-link(item.id); }
+                }
+            }
+        }
+
+        // Trailing `+ Site Ekle` card
+        Rectangle {
+            property <int> add-idx: root.links.length;
+            property <int> grid-col: mod(add-idx, 3);
+            property <int> grid-row: floor(add-idx / 3);
+            x: grid-col * 139px;
+            y: grid-row * 62px;
+            width: 130px;
+            height: 54px;
+            border-radius: 12px;
+            background: add-card-ta.has-hover ? #16161b : #0b0b0d;
+            border-width: 1px;
+            border-color: add-card-ta.has-hover ? #ffffff45 : #ffffff24;
+
+            HorizontalLayout {
+                width: 100%;
+                height: 100%;
+                alignment: center;
+                spacing: 5px;
+
+                PlusIcon {
+                    width: 13px;
+                    height: 13px;
+                    y: (parent.height - self.height) / 2;
+                    icon-color: #d4d4d8;
+                }
+
+                Text {
+                    text: "Site Ekle";
+                    color: #d4d4d8;
+                    font-size: 11px;
+                    font-weight: 500;
+                    vertical-alignment: center;
+                }
+            }
+
+            add-card-ta := TouchArea {
+                mouse-cursor: pointer;
+                clicked => {
+                    root.draft-title = "";
+                    root.draft-url = "";
+                    root.adding = true;
+                    root.adding-changed(true);
+                }
+            }
+        }
+    }
+
+    // Inline compact add-site form
+    if root.adding: Rectangle {
+        width: 100%;
+        height: 100%;
+        border-radius: 12px;
+        background: #0b0b0d;
+        border-width: 1px;
+        border-color: #ffffff1f;
+
+        VerticalLayout {
+            padding: 12px;
+            spacing: 8px;
+
+            Text {
+                text: "Yeni Hızlı Bağlantı";
+                color: #f4f4f5;
+                font-size: 11.5px;
+                font-weight: 600;
+            }
+
+            HorizontalLayout {
+                spacing: 8px;
+                height: 30px;
+
+                Rectangle {
+                    width: 132px;
+                    border-radius: 8px;
+                    background: #141418;
+                    border-width: 1px;
+                    border-color: title-in.has-focus ? #ffffff55 : #ffffff1a;
+
+                    title-in := TextInput {
+                        x: 8px;
+                        width: parent.width - 16px;
+                        height: 100%;
+                        text <=> root.draft-title;
+                        color: #f4f4f5;
+                        font-size: 11px;
+                        vertical-alignment: center;
+                        single-line: true;
+                        init => { self.focus(); }
+                    }
+
+                    if root.draft-title == "": Text {
+                        x: 8px;
+                        height: 100%;
+                        text: "Başlık (ör. GitHub)";
+                        color: #71717a;
+                        font-size: 10.5px;
+                        vertical-alignment: center;
+                    }
+                }
+
+                Rectangle {
+                    horizontal-stretch: 1;
+                    border-radius: 8px;
+                    background: #141418;
+                    border-width: 1px;
+                    border-color: url-in.has-focus ? #ffffff55 : #ffffff1a;
+
+                    url-in := TextInput {
+                        x: 8px;
+                        width: parent.width - 16px;
+                        height: 100%;
+                        text <=> root.draft-url;
+                        color: #f4f4f5;
+                        font-size: 11px;
+                        vertical-alignment: center;
+                        single-line: true;
+                        accepted => {
+                            root.add-link(root.draft-title, root.draft-url);
+                        }
+                    }
+
+                    if root.draft-url == "": Text {
+                        x: 8px;
+                        height: 100%;
+                        text: "https://ornek.com";
+                        color: #71717a;
+                        font-size: 10.5px;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+
+            if root.error-text != "": Text {
+                text: root.error-text;
+                color: #fca5a5;
+                font-size: 10px;
+            }
+
+            Rectangle { vertical-stretch: 1; }
+
+            HorizontalLayout {
+                alignment: end;
+                spacing: 8px;
+                height: 26px;
+
+                Rectangle {
+                    width: 64px;
+                    border-radius: 8px;
+                    background: cancel-ql-ta.has-hover ? #232329 : #16161b;
+                    border-width: 1px;
+                    border-color: #ffffff18;
+
+                    Text {
+                        width: 100%;
+                        height: 100%;
+                        text: "İptal";
+                        color: #d4d4d8;
+                        font-size: 10.5px;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+
+                    cancel-ql-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.adding = false;
+                            root.adding-changed(false);
+                        }
+                    }
+                }
+
+                Rectangle {
+                    width: 64px;
+                    border-radius: 8px;
+                    background: save-ql-ta.has-hover ? #ffffff : #e4e4e7;
+
+                    Text {
+                        width: 100%;
+                        height: 100%;
+                        text: "Ekle";
+                        color: #09090b;
+                        font-size: 10.5px;
+                        font-weight: 600;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+
+                    save-ql-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.add-link(root.draft-title, root.draft-url);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Tab 11 — Bildirim Merkezi (Notification Center): 100% Win32-native local feed
+/// for Agent, System, Voice, Shelf, and Custom notifications.
+export component IslandNotificationsView inherits Rectangle {
+    in property <[NotificationItemData]> notifications: [];
+    in property <string> summary-text: "";
+
+    callback dismiss(int);
+    callback clear-all();
+
+    width: 408px;
+    height: 144px;
+    background: transparent;
+
+    if root.notifications.length == 0: Rectangle {
+        width: 100%;
+        height: 100%;
+        border-radius: 14px;
+        background: #0b0b0d;
+        border-width: 1px;
+        border-color: #ffffff14;
+
+        VerticalLayout {
+            alignment: center;
+            spacing: 6px;
+
+            BellIcon {
+                width: 20px;
+                height: 20px;
+                x: (parent.width - self.width) / 2;
+                icon-color: #52525b;
+            }
+
+            Text {
+                text: "Henüz bildirim yok";
+                color: #a1a1aa;
+                font-size: 11.5px;
+                font-weight: 500;
+                horizontal-alignment: center;
+            }
+        }
+    }
+
+    if root.notifications.length > 0: VerticalLayout {
+        width: 100%;
+        height: 100%;
+        spacing: 6px;
+
+        Flickable {
+            vertical-stretch: 1;
+            content-height: notif-list.preferred-height;
+
+            notif-list := VerticalLayout {
+                spacing: 5px;
+
+                for item in root.notifications: Rectangle {
+                    height: 36px;
+                    border-radius: 10px;
+                    background: #0b0b0d;
+                    border-width: 1px;
+                    border-color: #ffffff16;
+
+                    HorizontalLayout {
+                        x: 7px;
+                        y: 0px;
+                        width: parent.width - 14px;
+                        height: 100%;
+                        spacing: 8px;
+
+                        // Colored rounded-square category icon
+                        Rectangle {
+                            width: 24px;
+                            height: 24px;
+                            y: (parent.height - self.height) / 2;
+                            border-radius: 7px;
+                            background: item.category == 0 ? #ec489928
+                                      : item.category == 1 ? #3b82f628
+                                      : item.category == 2 ? #22c55e28
+                                      : item.category == 3 ? #f59e0b28
+                                      : #a855f728;
+
+                            if item.category == 0: TerminalIcon {
+                                width: 12.5px;
+                                height: 12.5px;
+                                x: (parent.width - self.width) / 2;
+                                y: (parent.height - self.height) / 2;
+                                icon-color: #f472b6;
+                            }
+
+                            if item.category == 1: BellIcon {
+                                width: 12.5px;
+                                height: 12.5px;
+                                x: (parent.width - self.width) / 2;
+                                y: (parent.height - self.height) / 2;
+                                icon-color: #60a5fa;
+                            }
+
+                            if item.category == 2: MicIcon {
+                                width: 12.5px;
+                                height: 12.5px;
+                                x: (parent.width - self.width) / 2;
+                                y: (parent.height - self.height) / 2;
+                                icon-color: #4ade80;
+                            }
+
+                            if item.category == 3: ShelfIcon {
+                                width: 12.5px;
+                                height: 12.5px;
+                                x: (parent.width - self.width) / 2;
+                                y: (parent.height - self.height) / 2;
+                                icon-color: #fbbf24;
+                            }
+
+                            if item.category == 4: SparklesIcon {
+                                width: 12.5px;
+                                height: 12.5px;
+                                x: (parent.width - self.width) / 2;
+                                y: (parent.height - self.height) / 2;
+                                icon-color: #c084fc;
+                            }
+                        }
+
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: center;
+                            spacing: 1px;
+
+                            HorizontalLayout {
+                                spacing: 6px;
+
+                                Text {
+                                    horizontal-stretch: 1;
+                                    text: item.title;
+                                    color: #f4f4f5;
+                                    font-size: 10.5px;
+                                    font-weight: 600;
+                                    overflow: elide;
+                                }
+
+                                Text {
+                                    text: item.age-label;
+                                    color: #71717a;
+                                    font-size: 9px;
+                                    vertical-alignment: center;
+                                }
+                            }
+
+                            if item.body != "": Text {
+                                text: item.body;
+                                color: #a1a1aa;
+                                font-size: 9.5px;
+                                overflow: elide;
+                            }
+                        }
+
+                        Rectangle {
+                            width: 16px;
+                            height: 16px;
+                            y: (parent.height - self.height) / 2;
+                            border-radius: 5px;
+                            background: dismiss-ta.has-hover ? #ffffff18 : transparent;
+
+                            CloseIcon {
+                                width: 9px;
+                                height: 9px;
+                                x: (parent.width - self.width) / 2;
+                                y: (parent.height - self.height) / 2;
+                                icon-color: #71717a;
+                            }
+
+                            dismiss-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.dismiss(item.id); }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Bottom summary + clear all bar
+        HorizontalLayout {
+            height: 20px;
+            spacing: 8px;
+
+            Text {
+                horizontal-stretch: 1;
+                text: root.summary-text;
+                color: #71717a;
+                font-size: 10px;
+                vertical-alignment: center;
+            }
+
+            Rectangle {
+                width: 96px;
+                border-radius: 6px;
+                background: clr-n-ta.has-hover ? #1d1d22 : transparent;
+
+                HorizontalLayout {
+                    width: 100%;
+                    height: 100%;
+                    alignment: center;
+                    spacing: 4px;
+
+                    TrashIcon {
+                        width: 10.5px;
+                        height: 10.5px;
+                        y: (parent.height - self.height) / 2;
+                        icon-color: #a1a1aa;
+                    }
+
+                    Text {
+                        text: "Tümünü temizle";
+                        color: #a1a1aa;
+                        font-size: 10px;
+                        vertical-alignment: center;
+                    }
+                }
+
+                clr-n-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.clear-all(); }
+                }
+            }
         }
     }
 }

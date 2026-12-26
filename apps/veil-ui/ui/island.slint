@@ -41,7 +41,14 @@ import {
     IslandMediaView,
     IslandGameStripView,
     IslandControlsView,
+    IslandAudioView,
+    IslandQuickLinksView,
+    IslandNotificationsView,
+    AudioDeviceOptionData,
+    QuickLinkItemData,
+    NotificationItemData,
 } from "island_views.slint";
+export { AudioDeviceOptionData, QuickLinkItemData, NotificationItemData } from "island_views.slint";
 export { TodoItemData, WidgetSlotState } from "widgets.slint";
 export { MonitorOptionData, ReleaseNoteLine, SettingsWindow, WeatherLocationData } from "settings.slint";
 export { PhoneShareWindow } from "phone_share.slint";
@@ -97,7 +104,7 @@ export component IslandWindow inherits Window {
 
     // 0 = Collapsed, 1 = Pill, 2 = DropZone, 3 = Expanded, 4 = GameStrip
     in property <int> view-mode: 0;
-    // 0 = Media Pill, 1 = Mic Toast Pill, 2 = Timer Pill
+    // 0 = Media Pill, 1 = Mic Toast Pill, 2 = Timer Pill, 3 = Voice Pill
     in property <int> pill-kind: 0;
     // 0 = Media, 1 = Shelf, 2 = Clipboard, 3 = Deck, 4 = Timer
     in property <int> active-tab: 0;
@@ -105,6 +112,7 @@ export component IslandWindow inherits Window {
                                   : (root.view-mode == 1 && root.pill-kind == 0) ? "pill-media"
                                   : (root.view-mode == 1 && root.pill-kind == 1) ? "pill-mic"
                                   : (root.view-mode == 1 && root.pill-kind == 2) ? "pill-timer"
+                                  : (root.view-mode == 1 && root.pill-kind == 3) ? "pill-voice"
                                   : root.view-mode == 2 ? "drop-zone"
                                   : root.view-mode == 3 ? "expanded"
                                   : "game-strip";
@@ -249,6 +257,8 @@ export component IslandWindow inherits Window {
     in-out property <int> ctrl-brightness-percent: 80;
     in property <bool> ctrl-wifi-available: false;
     in property <bool> ctrl-wifi-enabled: false;
+    in property <int> ctrl-wifi-signal-level: 0;
+    in property <int> ctrl-wifi-signal-percent: -1;
     in property <bool> ctrl-bluetooth-available: false;
     in property <bool> ctrl-bluetooth-enabled: false;
     in property <bool> ctrl-night-light-available: false;
@@ -258,6 +268,27 @@ export component IslandWindow inherits Window {
     in property <bool> ctrl-battery-plugged-in: true;
     in property <int> ctrl-power-mode: 1;
     in property <string> ctrl-error-text: "";
+
+    // Audio Center tab (Tab 9) state — live mic peak/loopback runs strictly while Tab 9 is open
+    in property <bool> audio-mic-loopback-active: false;
+    in property <float> audio-mic-level: 0.0;
+    in property <string> audio-mic-feedback: "";
+    in property <[AudioDeviceOptionData]> audio-speaker-devices: [];
+    in property <[AudioDeviceOptionData]> audio-mic-devices: [];
+    in property <string> audio-selected-speaker-name: "Varsayılan Hoparlör";
+    in property <string> audio-selected-mic-name: "Varsayılan Mikrofon";
+
+    // Quick Links tab (Tab 10) state
+    in property <[QuickLinkItemData]> quick-links: [];
+    in-out property <bool> quick-link-adding: false;
+    in-out property <string> quick-link-draft-title: "";
+    in-out property <string> quick-link-draft-url: "";
+    in property <string> quick-link-error-text: "";
+
+    // Notifications tab (Tab 11) state (100% Win32-native local feed)
+    in property <[NotificationItemData]> notifications: [];
+    in property <bool> has-unread-notifications: false;
+    in property <string> notifications-summary-text: "";
 
     in property <bool> deck-running: false;
     in property <string> deck-url: "";
@@ -287,6 +318,10 @@ export component IslandWindow inherits Window {
     in property <string> assistant-action-badge: "";
     in property <bool> assistant-error: false;
     in property <string> assistant-profile-name: "Ollama";
+
+    // Optional Voice Assistant pill state (0=idle, 1=listening, 2=transcribing, 3=rejected)
+    in property <int> voice-ui-state: 0;
+    in property <string> voice-status-text: "";
 
     function open-timer-editor() {
         root.timer-edit-min-text = "" + clamp(floor(root.timer-selected-secs / 60), 0, 180);
@@ -356,6 +391,17 @@ export component IslandWindow inherits Window {
     callback controls-toggle-night-light();
     callback controls-toggle-focus();
     callback controls-set-power-mode(int);
+    callback audio-select-speaker(string);
+    callback audio-select-mic(string);
+    callback audio-test-speaker();
+    callback audio-test-mic();
+    callback audio-open-camera();
+    callback quick-link-open(string);
+    callback quick-link-add(string, string);
+    callback quick-link-remove(string);
+    callback quick-link-adding-changed(bool);
+    callback notification-dismiss(int);
+    callback notifications-clear-all();
     callback widget-todo-add(string);
     callback widget-todo-toggle(int);
     callback widget-todo-delete(int);
@@ -629,6 +675,51 @@ export component IslandWindow inherits Window {
             }
         }
 
+        // === MODE 1 (VOICE PILL): 196x36 ===
+        if root.active-layer == "pill-voice": Rectangle {
+            visible: root.active-layer == "pill-voice";
+            width: 196px;
+            height: 36px;
+            x: (parent.width - self.width) / 2;
+            y: 0px;
+
+            HorizontalLayout {
+                width: 100%;
+                height: 100%;
+                padding-left: 14px;
+                padding-right: 14px;
+                spacing: 8px;
+                alignment: space-between;
+
+                Rectangle {
+                    width: 20px;
+                    height: 20px;
+                    y: (parent.height - self.height) / 2;
+                    background: transparent;
+
+                    MicIcon {
+                        width: 16px;
+                        height: 16px;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        icon-color: root.voice-ui-state == 3 ? #ef4444 : root.accent-color;
+                    }
+                }
+
+                Text {
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                    text: root.voice-status-text;
+                    color: root.voice-ui-state == 3 ? #fca5a5 : Theme.text-primary;
+                    font-size: 12px;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                    horizontal-alignment: right;
+                    overflow: elide;
+                }
+            }
+        }
+
         // === MODE 2: DROP ZONE ===
         if root.active-layer == "drop-zone": Rectangle {
             visible: root.active-layer == "drop-zone";
@@ -710,6 +801,7 @@ export component IslandWindow inherits Window {
                 timer-finished: root.timer-finished;
                 assistant-enabled: root.assistant-enabled;
                 assistant-loading: root.assistant-loading;
+                has-unread-notifications: root.has-unread-notifications;
                 mic-available: root.mic-available;
                 mic-muted: root.mic-muted;
                 select-tab(tab) => {
@@ -717,6 +809,10 @@ export component IslandWindow inherits Window {
                     if (tab != 7 && root.assistant-editing) {
                         root.assistant-editing = false;
                         root.assistant-editing-changed(false);
+                    }
+                    if (tab != 10 && root.quick-link-adding) {
+                        root.quick-link-adding = false;
+                        root.quick-link-adding-changed(false);
                     }
                     root.select-tab(tab);
                 }
@@ -2568,6 +2664,8 @@ export component IslandWindow inherits Window {
                 volume-muted: root.audio-muted;
                 wifi-available: root.ctrl-wifi-available;
                 wifi-enabled: root.ctrl-wifi-enabled;
+                wifi-signal-level: root.ctrl-wifi-signal-level;
+                wifi-signal-percent: root.ctrl-wifi-signal-percent;
                 bluetooth-available: root.ctrl-bluetooth-available;
                 bluetooth-enabled: root.ctrl-bluetooth-enabled;
                 night-light-available: root.ctrl-night-light-available;
@@ -2596,6 +2694,54 @@ export component IslandWindow inherits Window {
                 toggle-night-light => { root.controls-toggle-night-light(); }
                 toggle-focus => { root.controls-toggle-focus(); }
                 set-power-mode(mode) => { root.controls-set-power-mode(mode); }
+            }
+
+            // --- TAB 9: AUDIO CENTER (Ses Merkezi) ---
+            if root.active-tab == 9: IslandAudioView {
+                x: 16px;
+                y: 42px;
+                is-liquid: root.is-liquid;
+                card-bg: root.surface-card-bg;
+                mic-available: root.mic-available;
+                mic-muted: root.mic-muted;
+                mic-loopback-active: root.audio-mic-loopback-active;
+                mic-level: root.audio-mic-level;
+                mic-feedback: root.audio-mic-feedback;
+                speaker-devices: root.audio-speaker-devices;
+                mic-devices: root.audio-mic-devices;
+                selected-speaker-name: root.audio-selected-speaker-name;
+                selected-mic-name: root.audio-selected-mic-name;
+                mic-toggle-mute => { root.mic-toggle-mute(); }
+                select-speaker(id) => { root.audio-select-speaker(id); }
+                select-mic(id) => { root.audio-select-mic(id); }
+                test-speaker => { root.audio-test-speaker(); }
+                test-mic => { root.audio-test-mic(); }
+                open-camera => { root.audio-open-camera(); }
+            }
+
+            // --- TAB 10: QUICK LINKS (Hızlı Bağlantılar) ---
+            if root.active-tab == 10: IslandQuickLinksView {
+                x: 16px;
+                y: 42px;
+                links: root.quick-links;
+                adding <=> root.quick-link-adding;
+                draft-title <=> root.quick-link-draft-title;
+                draft-url <=> root.quick-link-draft-url;
+                error-text: root.quick-link-error-text;
+                open-link(url) => { root.quick-link-open(url); }
+                add-link(title, url) => { root.quick-link-add(title, url); }
+                remove-link(id) => { root.quick-link-remove(id); }
+                adding-changed(editing) => { root.quick-link-adding-changed(editing); }
+            }
+
+            // --- TAB 11: NOTIFICATIONS (Bildirim Merkezi) ---
+            if root.active-tab == 11: IslandNotificationsView {
+                x: 16px;
+                y: 42px;
+                notifications: root.notifications;
+                summary-text: root.notifications-summary-text;
+                dismiss(id) => { root.notification-dismiss(id); }
+                clear-all => { root.notifications-clear-all(); }
             }
         }
 

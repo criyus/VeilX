@@ -62,6 +62,7 @@ pub struct StateMachine {
     user_hidden: bool,
     is_drop_zone: bool,
     is_mic_toast: bool,
+    is_voice_pill: bool,
     is_game_strip: bool,
     dpi: u32,
     shutdown_requested: bool,
@@ -147,6 +148,7 @@ impl StateMachine {
             user_hidden: false,
             is_drop_zone: false,
             is_mic_toast: false,
+            is_voice_pill: false,
             is_game_strip: false,
             dpi: DEFAULT_DPI,
             shutdown_requested: false,
@@ -785,6 +787,9 @@ impl StateMachine {
             IslandCommand::SetGameStrip(active) => {
                 self.is_game_strip = *active;
             }
+            IslandCommand::SetVoicePill(active) => {
+                self.is_voice_pill = *active;
+            }
             IslandCommand::ToggleGameStripPreview => {
                 if self.is_game_strip {
                     self.is_game_strip = false;
@@ -946,6 +951,8 @@ impl StateMachine {
             IslandState::GameStrip
         } else if self.is_mic_toast {
             IslandState::Pill(PillKind::Mic)
+        } else if self.is_voice_pill {
+            IslandState::Pill(PillKind::Voice)
         } else if matches!(
             self.timer_state.phase,
             TimerPhase::Running | TimerPhase::Finished
@@ -2149,5 +2156,17 @@ mod tests {
         assert_eq!(fsm.current_weather(), None);
         assert_eq!(*weather_rx.borrow(), None);
         Ok(())
+    }
+
+    #[test]
+    fn voice_pill_command_toggles_pill_state_and_restores_prior_state() {
+        let mut fsm = StateMachine::new();
+        assert_eq!(fsm.current_state(), IslandState::Collapsed);
+
+        let active = fsm.handle_command(IslandCommand::SetVoicePill(true));
+        assert_eq!(active, IslandState::Pill(PillKind::Voice));
+
+        let restored = fsm.handle_command(IslandCommand::SetVoicePill(false));
+        assert_eq!(restored, IslandState::Collapsed);
     }
 }

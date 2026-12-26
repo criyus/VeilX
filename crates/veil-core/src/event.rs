@@ -160,6 +160,8 @@ pub enum IslandCommand {
     ToggleVisibility,
     /// Set or clear the active compact pill summary.
     SetPill(Option<PillKind>),
+    /// Show or clear the transient voice assistant status pill (`Pill(PillKind::Voice)`).
+    SetVoicePill(bool),
     /// Activate or deactivate the drag-and-drop shelf state.
     SetDropZone(bool),
     /// Enable or disable the borderless game strip state.

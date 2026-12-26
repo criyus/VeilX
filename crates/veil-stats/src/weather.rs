@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use veil_core::{
-    map_wmo_code, AppConfig, IdleDisplayMode, IslandCommand, IslandEvent,
+    map_wmo_code_with_context, AppConfig, IdleDisplayMode, IslandCommand, IslandEvent,
     WeatherLocationCandidate, WeatherSnapshot, DEFAULT_WEATHER_CITY,
 };
 use serde::Deserialize;
@@ -179,6 +179,10 @@ struct ForecastResponse {
 struct ForecastCurrent {
     temperature_2m: f64,
     weather_code: u32,
+    #[serde(default)]
+    is_day: Option<u8>,
+    #[serde(default)]
+    wind_speed_10m: Option<f64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -297,7 +301,7 @@ impl OpenMeteoFetcher {
             .get(FORECAST_ENDPOINT)
             .query("latitude", &lat_str)
             .query("longitude", &lon_str)
-            .query("current", "temperature_2m,weather_code")
+            .query("current", "temperature_2m,weather_code,is_day,wind_speed_10m")
             .query("daily", "temperature_2m_max,temperature_2m_min")
             .query("forecast_days", "1")
             .query("timezone", "auto")
@@ -370,7 +374,11 @@ pub fn parse_forecast_json(body: &str, city: &str) -> Option<WeatherSnapshot> {
     let rounded = current.temperature_2m.round().clamp(-99.0, 99.0);
     let temp_c = rounded as i8;
     let wmo_code = u8::try_from(current.weather_code).unwrap_or(3);
-    let kind = map_wmo_code(wmo_code);
+    let kind = map_wmo_code_with_context(
+        wmo_code,
+        current.is_day.map(|v| v != 0),
+        current.wind_speed_10m,
+    );
 
     let high_c = parsed
         .daily

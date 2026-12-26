@@ -11,6 +11,98 @@ use crate::widgets::{
     default_widget_slot_configs, WidgetKind, WidgetSlotConfig, WIDGET_SLOT_COUNT,
 };
 
+/// Default openWakeWord trigger threshold for the voice assistant.
+pub const DEFAULT_VOICE_WAKEWORD_THRESHOLD: f32 = 0.70;
+/// Default CAM++ speaker verification threshold for the voice assistant.
+pub const DEFAULT_VOICE_SPEAKER_THRESHOLD: f32 = 0.52;
+/// Default OpenAI-compatible cloud STT base URL.
+pub const DEFAULT_VOICE_STT_BASE_URL: &str = "https://api.groq.com/openai/v1";
+/// Default cloud STT model identifier.
+pub const DEFAULT_VOICE_STT_MODEL: &str = "whisper-large-v3-turbo";
+
+fn default_voice_wakeword_threshold() -> f32 {
+    DEFAULT_VOICE_WAKEWORD_THRESHOLD
+}
+
+fn default_voice_speaker_threshold() -> f32 {
+    DEFAULT_VOICE_SPEAKER_THRESHOLD
+}
+
+fn default_voice_stt_base_url() -> String {
+    DEFAULT_VOICE_STT_BASE_URL.to_owned()
+}
+
+fn default_voice_stt_model() -> String {
+    DEFAULT_VOICE_STT_MODEL.to_owned()
+}
+
+/// Persistent settings for the optional local/cloud voice assistant (`[voice]` in `config.toml`).
+///
+/// The STT API key is intentionally NOT stored here — it lives exclusively in Windows Credential
+/// Manager under `VeilX_Voice_SttApiKey`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VoiceSettingsConfig {
+    /// Master switch. When `false`, `VoiceEngine` is never started (0% idle CPU, mic closed).
+    pub enabled: bool,
+    /// openWakeWord detection probability threshold (`0.05..=0.99`, default `0.70`).
+    #[serde(default = "default_voice_wakeword_threshold")]
+    pub wakeword_threshold: f32,
+    /// Optional 3D-Speaker CAM++ speaker verification lock ("Sadece Benim Sesim (Beta)").
+    pub speaker_lock_enabled: bool,
+    /// Cosine similarity threshold for speaker verification (`0.10..=0.95`, default `0.52`).
+    #[serde(default = "default_voice_speaker_threshold")]
+    pub speaker_threshold: f32,
+    /// OpenAI/Groq-compatible cloud STT base URL.
+    #[serde(default = "default_voice_stt_base_url")]
+    pub stt_base_url: String,
+    /// Cloud STT model identifier.
+    #[serde(default = "default_voice_stt_model")]
+    pub stt_model: String,
+    /// Optional override URL for downloading `hey_veil.onnx` (empty = default release URL).
+    #[serde(default)]
+    pub hey_veil_model_url: String,
+}
+
+impl Default for VoiceSettingsConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            wakeword_threshold: DEFAULT_VOICE_WAKEWORD_THRESHOLD,
+            speaker_lock_enabled: false,
+            speaker_threshold: DEFAULT_VOICE_SPEAKER_THRESHOLD,
+            stt_base_url: default_voice_stt_base_url(),
+            stt_model: default_voice_stt_model(),
+            hey_veil_model_url: String::new(),
+        }
+    }
+}
+
+impl VoiceSettingsConfig {
+    /// Clamps numeric thresholds and normalizes URL/model fields to safe defaults.
+    pub fn sanitize(&mut self) {
+        self.wakeword_threshold = if self.wakeword_threshold.is_finite() {
+            self.wakeword_threshold.clamp(0.05, 0.99)
+        } else {
+            DEFAULT_VOICE_WAKEWORD_THRESHOLD
+        };
+        self.speaker_threshold = if self.speaker_threshold.is_finite() {
+            self.speaker_threshold.clamp(0.10, 0.95)
+        } else {
+            DEFAULT_VOICE_SPEAKER_THRESHOLD
+        };
+        self.stt_base_url = self.stt_base_url.trim().to_owned();
+        if self.stt_base_url.is_empty() {
+            self.stt_base_url = default_voice_stt_base_url();
+        }
+        self.stt_model = self.stt_model.trim().to_owned();
+        if self.stt_model.is_empty() {
+            self.stt_model = default_voice_stt_model();
+        }
+        self.hey_veil_model_url = self.hey_veil_model_url.trim().to_owned();
+    }
+}
+
 /// Default global shortcut for toggling microphone mute.
 pub const DEFAULT_MIC_MUTE_HOTKEY: &str = "Alt+Shift+M";
 /// Default Liquid Glass transparency percentage (`0` = darkest smoked glass, `100` = clearest glass).
@@ -486,7 +578,8 @@ impl IdleFontStyle {
     }
 }
 
-/// Simplified monochrome weather icon category mapped from WMO weather codes.
+/// Simplified monochrome weather icon category mapped from WMO weather codes
+/// (plus optional Open-Meteo `is_day` and `wind_speed_10m` context).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WeatherKind {
@@ -496,18 +589,25 @@ pub enum WeatherKind {
     Rain,
     Snow,
     Storm,
+    ClearNight,
+    Drizzle,
+    Fog,
+    Wind,
 }
 
 impl WeatherKind {
     /// Returns a concise Turkish condition label for the Weather widget.
     pub const fn label_tr(self) -> &'static str {
         match self {
-            Self::Clear => "Açık",
+            Self::Clear | Self::ClearNight => "Açık",
             Self::PartlyCloudy => "Az Bulutlu",
             Self::Cloudy => "Bulutlu",
+            Self::Drizzle => "Çiseleme",
             Self::Rain => "Yağmurlu",
             Self::Snow => "Karlı",
             Self::Storm => "Fırtınalı",
+            Self::Fog => "Sisli",
+            Self::Wind => "Rüzgarlı",
         }
     }
 }
@@ -584,11 +684,81 @@ pub const fn map_wmo_code(code: u8) -> WeatherKind {
     match code {
         0 => WeatherKind::Clear,
         1 | 2 => WeatherKind::PartlyCloudy,
-        3 | 45 | 48 => WeatherKind::Cloudy,
-        51 | 53 | 55 | 56 | 57 | 61 | 63 | 65 | 66 | 67 | 80 | 81 | 82 => WeatherKind::Rain,
+        3 => WeatherKind::Cloudy,
+        45 | 48 => WeatherKind::Fog,
+        51 | 53 | 55 | 56 | 57 => WeatherKind::Drizzle,
+        61 | 63 | 65 | 66 | 67 | 80 | 81 | 82 => WeatherKind::Rain,
         71 | 73 | 75 | 77 | 85 | 86 => WeatherKind::Snow,
         95 | 96 | 99 => WeatherKind::Storm,
         _ => WeatherKind::Cloudy,
+    }
+}
+
+/// Maps a WMO weather code together with optional Open-Meteo `is_day` and `wind_speed_10m` (km/h)
+/// context to the most accurate [`WeatherKind`] icon variant.
+pub fn map_wmo_code_with_context(
+    code: u8,
+    is_day: Option<bool>,
+    wind_speed_kmh: Option<f64>,
+) -> WeatherKind {
+    if code == 0 && is_day == Some(false) {
+        return WeatherKind::ClearNight;
+    }
+    let base = map_wmo_code(code);
+    if matches!(
+        base,
+        WeatherKind::Clear | WeatherKind::PartlyCloudy | WeatherKind::Cloudy
+    ) && wind_speed_kmh.is_some_and(|w| w.is_finite() && w >= 35.0)
+    {
+        return WeatherKind::Wind;
+    }
+    base
+}
+
+/// Maps master audio mute + percentage (`0..=100`) to Lucide volume icon level:
+/// `0 = volume-x` (muted), `1 = volume-off` (`0%`), `2 = volume-1` (`1..=50%`), `3 = volume-2` (`51..=100%`).
+pub const fn volume_icon_level(muted: bool, percent: u8) -> u8 {
+    if muted {
+        0
+    } else if percent == 0 {
+        1
+    } else if percent <= 50 {
+        2
+    } else {
+        3
+    }
+}
+
+/// Maps screen brightness percentage (`0..=100`) to Lucide sun icon level:
+/// `0 = sun-dim` (`0..=33%`), `1 = sun-medium` (`34..=66%`), `2 = sun` (`67..=100%`).
+pub const fn brightness_icon_level(percent: u8) -> u8 {
+    if percent <= 33 {
+        0
+    } else if percent <= 66 {
+        1
+    } else {
+        2
+    }
+}
+
+/// Maps Wi-Fi radio state + Windows `wlanSignalQuality` (`0..=100`) to Lucide Wi-Fi icon level:
+/// `0 = wifi-off` (off/disconnected), `1 = wifi-zero` (`0..=20%`), `2 = wifi-low` (`21..=55%`),
+/// `3 = wifi-high` (`56..=80%`), `4 = wifi` (`81..=100%`).
+pub const fn wifi_signal_icon_level(wifi_enabled: bool, signal_quality: Option<u8>) -> u8 {
+    if !wifi_enabled {
+        return 0;
+    }
+    let Some(sig) = signal_quality else {
+        return 0;
+    };
+    if sig <= 20 {
+        1
+    } else if sig <= 55 {
+        2
+    } else if sig <= 80 {
+        3
+    } else {
+        4
     }
 }
 
@@ -773,6 +943,164 @@ impl Default for GameStripMetricsConfig {
 
 /// Fixed number of quick-launch application slots in the Launcher tab.
 pub const LAUNCHER_SLOT_COUNT: usize = 6;
+/// Hard cap on saved Quick Links cards.
+pub const MAX_QUICK_LINKS: usize = 18;
+
+/// Persistent Quick Link card displayed in the Hızlı Bağlantılar tab.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct QuickLink {
+    pub id: String,
+    pub title: String,
+    pub url: String,
+    #[serde(default)]
+    pub accent_hex: String,
+}
+
+/// Default Quick Links shipped for new configurations (YT Music, YouTube, Spotify).
+pub fn default_quick_links() -> Vec<QuickLink> {
+    vec![
+        QuickLink {
+            id: "yt-music".to_owned(),
+            title: "YT Music".to_owned(),
+            url: "https://music.youtube.com".to_owned(),
+            accent_hex: "#FF0033".to_owned(),
+        },
+        QuickLink {
+            id: "youtube".to_owned(),
+            title: "YouTube".to_owned(),
+            url: "https://www.youtube.com".to_owned(),
+            accent_hex: "#FF0000".to_owned(),
+        },
+        QuickLink {
+            id: "spotify".to_owned(),
+            title: "Spotify".to_owned(),
+            url: "https://open.spotify.com".to_owned(),
+            accent_hex: "#1DB954".to_owned(),
+        },
+    ]
+}
+
+/// Normalizes a user- or agent-supplied website URL to `http://` or `https://`.
+/// Rejects empty strings, whitespace, unsafe schemes (`javascript:`, `file:`, etc.),
+/// and missing hostnames.
+pub fn normalize_quick_link_url(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.chars().any(char::is_whitespace) {
+        return None;
+    }
+    let with_scheme = if let Some(rest) = trimmed.strip_prefix("https://") {
+        format!("https://{rest}")
+    } else if let Some(rest) = trimmed.strip_prefix("http://") {
+        format!("http://{rest}")
+    } else if trimmed.contains("://") || trimmed.to_ascii_lowercase().starts_with("javascript:") {
+        return None;
+    } else if trimmed.contains(':') {
+        let before_colon = trimmed.split(':').next().unwrap_or_default();
+        if !before_colon.is_empty()
+            && before_colon
+                .chars()
+                .all(|c| c.is_ascii_alphabetic() || c == '+' || c == '-' || c == '.')
+        {
+            // Non-http scheme like `file:`, `mailto:`, `data:`.
+            return None;
+        }
+        format!("https://{trimmed}")
+    } else {
+        format!("https://{trimmed}")
+    };
+
+    let after_scheme = with_scheme
+        .strip_prefix("https://")
+        .or_else(|| with_scheme.strip_prefix("http://"))?;
+    let host = after_scheme
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or_default()
+        .trim();
+    if host.is_empty() || !host.contains('.') && host != "localhost" {
+        return None;
+    }
+    Some(with_scheme)
+}
+
+/// Derives a clean shortened display domain from a URL (e.g. `"https://www.youtube.com/watch"` -> `"youtube.com"`).
+pub fn quick_link_short_domain(url: &str) -> String {
+    let after = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))
+        .unwrap_or(url);
+    let host = after
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or(after)
+        .trim()
+        .to_ascii_lowercase();
+    host.strip_prefix("www.").unwrap_or(&host).to_owned()
+}
+
+/// Picks a tasteful brand accent hex color derived from a website URL/domain.
+pub fn default_accent_for_domain(url: &str) -> String {
+    let domain = quick_link_short_domain(url);
+    if domain.contains("music.youtube") || domain.contains("youtube.com") || domain == "youtu.be" {
+        return "#FF0033".to_owned();
+    }
+    if domain.contains("spotify.com") {
+        return "#1DB954".to_owned();
+    }
+    if domain.contains("github.com") {
+        return "#8B5CF6".to_owned();
+    }
+    if domain.contains("discord.com") || domain.contains("discord.gg") {
+        return "#5865F2".to_owned();
+    }
+    if domain.contains("x.com") || domain.contains("twitter.com") {
+        return "#38BDF8".to_owned();
+    }
+    if domain.contains("twitch.tv") {
+        return "#9146FF".to_owned();
+    }
+    if domain.contains("reddit.com") {
+        return "#FF4500".to_owned();
+    }
+    if domain.contains("netflix.com") {
+        return "#E50914".to_owned();
+    }
+    if domain.contains("notion.so") {
+        return "#A3A3A3".to_owned();
+    }
+    let palette = [
+        "#3B82F6", "#10B981", "#F59E0B", "#EC4899", "#06B6D4", "#8B5CF6", "#F97316",
+    ];
+    let hash = domain
+        .bytes()
+        .fold(0usize, |acc, b| acc.wrapping_mul(31).wrapping_add(usize::from(b)));
+    palette[hash % palette.len()].to_owned()
+}
+
+fn sanitize_quick_link_id(raw: &str, fallback_title: &str) -> String {
+    let source = if raw.trim().is_empty() {
+        fallback_title
+    } else {
+        raw
+    };
+    let mut slug = String::new();
+    let mut prev_dash = false;
+    for ch in source.trim().chars() {
+        if ch.is_ascii_alphanumeric() {
+            slug.push(ch.to_ascii_lowercase());
+            prev_dash = false;
+        } else if !prev_dash && !slug.is_empty() {
+            slug.push('-');
+            prev_dash = true;
+        }
+    }
+    let trimmed = slug.trim_matches('-').to_owned();
+    if trimmed.is_empty() {
+        "site".to_owned()
+    } else {
+        trimmed
+    }
+}
 
 /// A single pinned application shortcut stored in one of VeilX's Launcher slots.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -965,6 +1293,12 @@ pub struct AppConfig {
     /// Model-agnostic (Local + Cloud OpenAI-compatible) Assistant profile configuration.
     #[serde(default)]
     pub assistant: AssistantConfig,
+    /// Optional voice assistant settings (disabled by default for 0% idle CPU).
+    #[serde(default)]
+    pub voice: VoiceSettingsConfig,
+    /// Persistent Quick Links cards shown in the Hızlı Bağlantılar tab.
+    #[serde(default = "default_quick_links")]
+    pub quick_links: Vec<QuickLink>,
     // Legacy global widget fields retained strictly for seamless one-time config.toml migration.
     #[serde(default, skip_serializing, rename = "world_clock_label")]
     pub(crate) legacy_world_clock_label: Option<String>,
@@ -993,6 +1327,8 @@ impl Default for AppConfig {
             launcher_slots: default_launcher_slots(),
             widget_slots: default_widget_slot_configs(),
             assistant: AssistantConfig::default(),
+            voice: VoiceSettingsConfig::default(),
+            quick_links: default_quick_links(),
             legacy_world_clock_label: None,
             legacy_world_clock_offset_minutes: None,
             legacy_timer_default_seconds: None,
@@ -1100,7 +1436,80 @@ impl AppConfig {
         for slot in &mut self.widget_slots {
             slot.sanitize();
         }
+        self.sanitize_quick_links();
         self.assistant.sanitize();
+        self.voice.sanitize();
+    }
+
+    fn sanitize_quick_links(&mut self) {
+        let mut cleaned: Vec<QuickLink> = Vec::with_capacity(self.quick_links.len().min(MAX_QUICK_LINKS));
+        let mut used_ids: Vec<String> = Vec::new();
+        for item in self.quick_links.drain(..) {
+            if cleaned.len() >= MAX_QUICK_LINKS {
+                break;
+            }
+            let Some(url) = normalize_quick_link_url(&item.url) else {
+                continue;
+            };
+            let title = {
+                let t = item.title.trim();
+                if t.is_empty() {
+                    quick_link_short_domain(&url)
+                } else {
+                    t.chars().take(28).collect()
+                }
+            };
+            let base_id = sanitize_quick_link_id(&item.id, &title);
+            let mut id = base_id.clone();
+            let mut suffix = 2u32;
+            while used_ids.iter().any(|existing| existing == &id) {
+                id = format!("{base_id}-{suffix}");
+                suffix = suffix.saturating_add(1);
+            }
+            used_ids.push(id.clone());
+            let accent_hex = normalize_hex_color(&item.accent_hex)
+                .unwrap_or_else(|| default_accent_for_domain(&url));
+            cleaned.push(QuickLink {
+                id,
+                title,
+                url,
+                accent_hex,
+            });
+        }
+        self.quick_links = cleaned;
+    }
+
+    /// Adds a sanitized Quick Link card and returns its stored copy if valid and under cap.
+    pub fn add_quick_link(&mut self, title: &str, raw_url: &str) -> Option<QuickLink> {
+        if self.quick_links.len() >= MAX_QUICK_LINKS {
+            return None;
+        }
+        let url = normalize_quick_link_url(raw_url)?;
+        let clean_title = {
+            let t = title.trim();
+            if t.is_empty() {
+                quick_link_short_domain(&url)
+            } else {
+                t.chars().take(28).collect()
+            }
+        };
+        let accent_hex = default_accent_for_domain(&url);
+        let id = sanitize_quick_link_id("", &clean_title);
+        self.quick_links.push(QuickLink {
+            id,
+            title: clean_title,
+            url,
+            accent_hex,
+        });
+        self.sanitize_quick_links();
+        self.quick_links.last().cloned()
+    }
+
+    /// Removes a Quick Link by ID. Returns `true` if removed.
+    pub fn remove_quick_link(&mut self, id: &str) -> bool {
+        let before = self.quick_links.len();
+        self.quick_links.retain(|item| item.id != id);
+        self.quick_links.len() != before
     }
 
     /// Loads configuration from `path`, creating a default TOML file if it does not exist.
@@ -1432,9 +1841,10 @@ mod tests {
         assert_eq!(map_wmo_code(1), WeatherKind::PartlyCloudy);
         assert_eq!(map_wmo_code(2), WeatherKind::PartlyCloudy);
         assert_eq!(map_wmo_code(3), WeatherKind::Cloudy);
-        assert_eq!(map_wmo_code(45), WeatherKind::Cloudy);
-        assert_eq!(map_wmo_code(48), WeatherKind::Cloudy);
-        assert_eq!(map_wmo_code(51), WeatherKind::Rain);
+        assert_eq!(map_wmo_code(45), WeatherKind::Fog);
+        assert_eq!(map_wmo_code(48), WeatherKind::Fog);
+        assert_eq!(map_wmo_code(51), WeatherKind::Drizzle);
+        assert_eq!(map_wmo_code(57), WeatherKind::Drizzle);
         assert_eq!(map_wmo_code(63), WeatherKind::Rain);
         assert_eq!(map_wmo_code(82), WeatherKind::Rain);
         assert_eq!(map_wmo_code(71), WeatherKind::Snow);
@@ -1442,6 +1852,37 @@ mod tests {
         assert_eq!(map_wmo_code(95), WeatherKind::Storm);
         assert_eq!(map_wmo_code(99), WeatherKind::Storm);
         assert_eq!(map_wmo_code(200), WeatherKind::Cloudy);
+
+        assert_eq!(map_wmo_code_with_context(0, Some(false), None), WeatherKind::ClearNight);
+        assert_eq!(map_wmo_code_with_context(0, Some(true), Some(40.0)), WeatherKind::Wind);
+        assert_eq!(map_wmo_code_with_context(3, Some(true), Some(35.0)), WeatherKind::Wind);
+        assert_eq!(map_wmo_code_with_context(63, Some(true), Some(50.0)), WeatherKind::Rain);
+        assert_eq!(map_wmo_code_with_context(0, Some(true), Some(12.0)), WeatherKind::Clear);
+
+        assert_eq!(volume_icon_level(true, 80), 0);
+        assert_eq!(volume_icon_level(false, 0), 1);
+        assert_eq!(volume_icon_level(false, 1), 2);
+        assert_eq!(volume_icon_level(false, 50), 2);
+        assert_eq!(volume_icon_level(false, 51), 3);
+        assert_eq!(volume_icon_level(false, 100), 3);
+
+        assert_eq!(brightness_icon_level(0), 0);
+        assert_eq!(brightness_icon_level(33), 0);
+        assert_eq!(brightness_icon_level(34), 1);
+        assert_eq!(brightness_icon_level(66), 1);
+        assert_eq!(brightness_icon_level(67), 2);
+        assert_eq!(brightness_icon_level(100), 2);
+
+        assert_eq!(wifi_signal_icon_level(false, Some(90)), 0);
+        assert_eq!(wifi_signal_icon_level(true, None), 0);
+        assert_eq!(wifi_signal_icon_level(true, Some(0)), 1);
+        assert_eq!(wifi_signal_icon_level(true, Some(20)), 1);
+        assert_eq!(wifi_signal_icon_level(true, Some(21)), 2);
+        assert_eq!(wifi_signal_icon_level(true, Some(55)), 2);
+        assert_eq!(wifi_signal_icon_level(true, Some(56)), 3);
+        assert_eq!(wifi_signal_icon_level(true, Some(80)), 3);
+        assert_eq!(wifi_signal_icon_level(true, Some(81)), 4);
+        assert_eq!(wifi_signal_icon_level(true, Some(100)), 4);
 
         assert!(!IdleDisplayMode::Minimal.shows_clock());
         assert!(!IdleDisplayMode::Minimal.shows_weather());
@@ -1809,6 +2250,69 @@ photo_widget_path = "C:\\Pics\\hero.png"
             Some(r"C:\Pics\hero.png")
         );
         assert_eq!(migrated.widget_slots[3].kind, WidgetKind::Battery);
+        Ok(())
+    }
+
+    #[test]
+    fn voice_settings_defaults_backward_compat_and_sanitize() -> Result<(), Box<dyn std::error::Error>> {
+        // Legacy config without `[voice]` loads with voice disabled by default.
+        let mut legacy: AppConfig = toml::from_str("autostart = false\n")?;
+        legacy.sanitize();
+        assert!(!legacy.voice.enabled);
+        assert!(!legacy.voice.speaker_lock_enabled);
+        assert!((legacy.voice.wakeword_threshold - DEFAULT_VOICE_WAKEWORD_THRESHOLD).abs() < 1e-6);
+        assert!((legacy.voice.speaker_threshold - DEFAULT_VOICE_SPEAKER_THRESHOLD).abs() < 1e-6);
+        assert_eq!(legacy.voice.stt_base_url, DEFAULT_VOICE_STT_BASE_URL);
+        assert_eq!(legacy.voice.stt_model, DEFAULT_VOICE_STT_MODEL);
+
+        // Extreme values clamp cleanly and blank strings restore defaults.
+        legacy.voice.wakeword_threshold = 9.9;
+        legacy.voice.speaker_threshold = f32::NAN;
+        legacy.voice.stt_base_url = "   ".to_owned();
+        legacy.voice.stt_model = "".to_owned();
+        legacy.voice.hey_veil_model_url = "  https://example.com/hey_veil.onnx  ".to_owned();
+        legacy.sanitize();
+        assert!((legacy.voice.wakeword_threshold - 0.99).abs() < 1e-6);
+        assert!((legacy.voice.speaker_threshold - DEFAULT_VOICE_SPEAKER_THRESHOLD).abs() < 1e-6);
+        assert_eq!(legacy.voice.stt_base_url, DEFAULT_VOICE_STT_BASE_URL);
+        assert_eq!(legacy.voice.stt_model, DEFAULT_VOICE_STT_MODEL);
+        assert_eq!(
+            legacy.voice.hey_veil_model_url,
+            "https://example.com/hey_veil.onnx"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn quick_links_defaults_validation_and_roundtrip() -> Result<(), Box<dyn std::error::Error>> {
+        // Legacy config without `quick_links` populates YT Music, YouTube, Spotify.
+        let mut legacy: AppConfig = toml::from_str("autostart = false\n")?;
+        legacy.sanitize();
+        assert_eq!(legacy.quick_links.len(), 3);
+        assert_eq!(legacy.quick_links[0].title, "YT Music");
+        assert_eq!(legacy.quick_links[1].title, "YouTube");
+        assert_eq!(legacy.quick_links[2].title, "Spotify");
+
+        // Unsafe URL schemes are rejected; schemeless domains receive `https://`.
+        assert_eq!(normalize_quick_link_url("javascript:alert(1)"), None);
+        assert_eq!(normalize_quick_link_url("file:///C:/Windows"), None);
+        assert_eq!(
+            normalize_quick_link_url("github.com/explore"),
+            Some("https://github.com/explore".to_owned())
+        );
+
+        let added = legacy.add_quick_link("GitHub", "github.com");
+        assert!(added.is_some());
+        assert_eq!(legacy.quick_links.len(), 4);
+        assert_eq!(legacy.quick_links[3].accent_hex, "#8B5CF6");
+
+        let serialized = toml::to_string(&legacy)?;
+        let mut reloaded: AppConfig = toml::from_str(&serialized)?;
+        reloaded.sanitize();
+        assert_eq!(reloaded.quick_links, legacy.quick_links);
+
+        assert!(reloaded.remove_quick_link("github"));
+        assert_eq!(reloaded.quick_links.len(), 3);
         Ok(())
     }
 }

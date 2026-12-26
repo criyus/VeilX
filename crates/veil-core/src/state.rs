@@ -27,6 +27,8 @@ pub enum PillKind {
     Mic,
     /// Active or completed Pomodoro / countdown timer pill.
     Timer,
+    /// Active voice assistant listening, processing, or rejection feedback pill.
+    Voice,
 }
 
 /// Active tab displayed while the island is in [`IslandState::Expanded`].
@@ -42,6 +44,9 @@ pub enum ActiveTab {
     Widgets,
     Assistant,
     Controls,
+    Audio,
+    QuickLinks,
+    Notifications,
 }
 
 /// Central state of the Dynamic Island overlay.

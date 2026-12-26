@@ -12,3 +12,12 @@ Output/
 *.log
 .DS_Store
 Thumbs.db
+
+# Local secrets, user config, voice profiles, and audio debug dumps
+.env
+.env.*
+config.toml
+voiceprint.json
+*.wav
+veil_stt_dumps/
+veil_speaker_dumps/

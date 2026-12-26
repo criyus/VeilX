@@ -563,6 +563,61 @@ pub fn launch_target_path(path: &Path) -> Result<(), String> {
     }
 }
 
+/// Opens the built-in Windows Camera app via the `microsoft.windows.camera:` protocol URI.
+pub fn open_windows_camera() -> Result<(), String> {
+    let wide_uri = encode_wide_nul("microsoft.windows.camera:");
+    // SAFETY: `wide_uri` is a valid NUL-terminated UTF-16 buffer alive for `ShellExecuteW`.
+    let res = unsafe {
+        ShellExecuteW(
+            None,
+            w!("open"),
+            PCWSTR(wide_uri.as_ptr()),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    let code = res.0 as isize;
+    if code > 32 {
+        Ok(())
+    } else {
+        Err(format!(
+            "ShellExecuteW(microsoft.windows.camera:) failed with code {code}"
+        ))
+    }
+}
+
+/// Opens a validated `http://` or `https://` URL in the user's default browser.
+pub fn open_external_url(url: &str) -> Result<(), String> {
+    let trimmed = url.trim();
+    if !(trimmed.starts_with("https://") || trimmed.starts_with("http://")) {
+        return Err("Yalnızca http:// veya https:// bağlantıları açılabilir.".to_owned());
+    }
+    if trimmed.chars().any(char::is_whitespace) {
+        return Err("Bağlantı adresi boşluk içeremez.".to_owned());
+    }
+    let wide_url = encode_wide_nul(trimmed);
+    // SAFETY: `wide_url` is a valid NUL-terminated UTF-16 buffer alive for `ShellExecuteW`.
+    let res = unsafe {
+        ShellExecuteW(
+            None,
+            w!("open"),
+            PCWSTR(wide_url.as_ptr()),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    let code = res.0 as isize;
+    if code > 32 {
+        Ok(())
+    } else {
+        Err(format!(
+            "ShellExecuteW(url) failed with code {code}"
+        ))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

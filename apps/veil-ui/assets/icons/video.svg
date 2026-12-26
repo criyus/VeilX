@@ -1,31 +1,14 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 100" width="120" height="100">
-  <defs>
-    <linearGradient id="sunsetGrad" x1="0%" y1="0%" x2="0%" y2="100%">
-      <stop offset="0%" stop-color="#3E6BF3"/>
-      <stop offset="55%" stop-color="#6B7FF7"/>
-      <stop offset="85%" stop-color="#C9839E"/>
-      <stop offset="100%" stop-color="#E7937E"/>
-    </linearGradient>
-  </defs>
-
-  <g transform="rotate(4 60 50)">
-    <rect x="6" y="10" width="108" height="80" rx="14" ry="14" fill="#17171B" stroke="#2A2A32" stroke-width="2"/>
-
-    <rect x="14" y="16" width="11" height="8" rx="2.5" fill="#4E4E56"/>
-    <rect x="33" y="16" width="11" height="8" rx="2.5" fill="#4E4E56"/>
-    <rect x="54.5" y="16" width="11" height="8" rx="2.5" fill="#4E4E56"/>
-    <rect x="76" y="16" width="11" height="8" rx="2.5" fill="#4E4E56"/>
-    <rect x="95" y="16" width="11" height="8" rx="2.5" fill="#4E4E56"/>
-
-    <rect x="14" y="76" width="11" height="8" rx="2.5" fill="#4E4E56"/>
-    <rect x="33" y="76" width="11" height="8" rx="2.5" fill="#4E4E56"/>
-    <rect x="54.5" y="76" width="11" height="8" rx="2.5" fill="#4E4E56"/>
-    <rect x="76" y="76" width="11" height="8" rx="2.5" fill="#4E4E56"/>
-    <rect x="95" y="76" width="11" height="8" rx="2.5" fill="#4E4E56"/>
-
-    <rect x="14" y="29" width="92" height="42" rx="7" ry="7" fill="url(#sunsetGrad)"/>
-
-    <circle cx="60" cy="50" r="14" fill="#000000" fill-opacity="0.48"/>
-    <polygon points="56,43 68,50 56,57" fill="#FFFFFF"/>
-  </g>
+<svg
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m16 13 5.223 3.482a.5.5 0 0 0 .777-.416V7.87a.5.5 0 0 0-.752-.432L16 10.5" />
+  <rect x="2" y="6" width="14" height="12" rx="2" />
 </svg>

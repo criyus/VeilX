@@ -191,6 +191,29 @@ pub fn has_provider_api_key(preset: AssistantProviderPreset) -> bool {
     has_assistant_api_key(&provider_credential_target(preset))
 }
 
+/// Windows Credential Manager target name for the voice engine's cloud STT API key.
+pub const VOICE_STT_CREDENTIAL_TARGET: &str = "VeilX_Voice_SttApiKey";
+
+/// Stores or overwrites the voice cloud STT API key in Windows Credential Manager.
+pub fn store_voice_stt_api_key(api_key: &str) -> Result<(), Win32Error> {
+    store_assistant_api_key(VOICE_STT_CREDENTIAL_TARGET, api_key)
+}
+
+/// Loads the voice cloud STT API key from Windows Credential Manager (`Ok(None)` when absent).
+pub fn load_voice_stt_api_key() -> Result<Option<String>, Win32Error> {
+    load_assistant_api_key(VOICE_STT_CREDENTIAL_TARGET)
+}
+
+/// Deletes the voice cloud STT API key from Windows Credential Manager (no-op if absent).
+pub fn delete_voice_stt_api_key() -> Result<(), Win32Error> {
+    delete_assistant_api_key(VOICE_STT_CREDENTIAL_TARGET)
+}
+
+/// Returns `true` if a non-empty voice cloud STT API key is stored in Windows Credential Manager.
+pub fn has_voice_stt_api_key() -> bool {
+    has_assistant_api_key(VOICE_STT_CREDENTIAL_TARGET)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

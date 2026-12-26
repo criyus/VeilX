@@ -468,7 +468,7 @@ impl Drop for ActiveCaptureEndpoint {
     }
 }
 
-fn read_device_id(device: &IMMDevice) -> String {
+pub(crate) fn read_device_id(device: &IMMDevice) -> String {
     // SAFETY: `IMMDevice::GetId` returns a COM task-allocated UTF-16 string; wrapping in
     // `CoTaskMemStrGuard` guarantees `CoTaskMemFree` runs before leaving scope.
     let Ok(raw_id) = (unsafe { device.GetId() }) else {
@@ -482,7 +482,7 @@ fn read_device_id(device: &IMMDevice) -> String {
     unsafe { id_guard.0.to_string() }.unwrap_or_default()
 }
 
-fn read_device_friendly_name(device: &IMMDevice, fallback: &str) -> String {
+pub(crate) fn read_device_friendly_name(device: &IMMDevice, fallback: &str) -> String {
     // SAFETY: `OpenPropertyStore(STGM_READ)` opens a read-only COM property store on `device`.
     let Ok(store) = (unsafe { device.OpenPropertyStore(STGM_READ) }) else {
         return fallback.to_owned();

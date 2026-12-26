@@ -7,7 +7,8 @@ use windows::Win32::Graphics::Gdi::{
     MONITOR_DEFAULTTOPRIMARY,
 };
 use windows::Win32::UI::HiDpi::{
-    GetDpiForWindow, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+    AreDpiAwarenessContextsEqual, GetDpiForWindow, GetThreadDpiAwarenessContext,
+    SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 
 use crate::error::Win32Error;
@@ -15,15 +16,41 @@ use crate::geometry::{ScreenRect, DEFAULT_DPI};
 
 /// Enables `PerMonitorV2` DPI awareness for the current process.
 ///
-/// Must be called before creating any Win32 windows. Failure (for example if DPI
-/// awareness was already configured via application manifest) is logged and ignored.
+/// Must be called before creating any Win32 windows. If the process/thread is already
+/// running under `PerMonitorV2` (e.g. via application manifest), logs at `debug` without
+/// emitting a spurious warning.
 pub fn enable_per_monitor_v2() {
+    // SAFETY: `GetThreadDpiAwarenessContext` and `AreDpiAwarenessContextsEqual` take no
+    // pointers and compare against the predefined `PerMonitorV2` pseudo-handle.
+    let already_v2 = unsafe {
+        let current = GetThreadDpiAwarenessContext();
+        AreDpiAwarenessContextsEqual(current, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)
+            .as_bool()
+    };
+    if already_v2 {
+        debug!("PerMonitorV2 DPI awareness already active");
+        return;
+    }
+
     // SAFETY: `SetProcessDpiAwarenessContext` accepts the predefined pseudo-handle
     // `DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2` and requires no pointer lifetimes.
     let result = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
     match result {
         Ok(()) => debug!("enabled PerMonitorV2 DPI awareness"),
-        Err(err) => warn!(error = %err, "SetProcessDpiAwarenessContext(PerMonitorV2) failed or already set"),
+        Err(err) => {
+            // Re-check in case another layer set PerMonitorV2 before this call.
+            // SAFETY: Read-only thread DPI context comparison against predefined pseudo-handle.
+            let now_v2 = unsafe {
+                let current = GetThreadDpiAwarenessContext();
+                AreDpiAwarenessContextsEqual(current, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)
+                    .as_bool()
+            };
+            if now_v2 {
+                debug!("PerMonitorV2 DPI awareness already configured externally");
+            } else {
+                warn!(error = %err, "SetProcessDpiAwarenessContext(PerMonitorV2) failed");
+            }
+        }
     }
 }
 

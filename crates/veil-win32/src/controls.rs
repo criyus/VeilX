@@ -25,6 +25,11 @@ use windows::Win32::Foundation::{
 use windows::Win32::Graphics::Gdi::{MonitorFromPoint, MONITOR_DEFAULTTOPRIMARY};
 use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
 use windows::Win32::Media::Audio::{eConsole, eRender, IMMDeviceEnumerator, MMDeviceEnumerator};
+use windows::Win32::NetworkManagement::WiFi::{
+    wlan_interface_state_connected, wlan_intf_opcode_current_connection, WlanCloseHandle,
+    WlanEnumInterfaces, WlanFreeMemory, WlanOpenHandle, WlanQueryInterface,
+    WLAN_CONNECTION_ATTRIBUTES, WLAN_INTERFACE_INFO_LIST,
+};
 use windows::Win32::Storage::FileSystem::{
     CreateFileW, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
 };
@@ -94,6 +99,7 @@ pub struct FastControlsSnapshot {
     pub brightness_lcd: Option<u8>,
     pub volume: u8,
     pub volume_muted: bool,
+    pub wifi_signal_quality: Option<u8>,
     pub night_light_enabled: Option<bool>,
     pub focus_enabled: Option<bool>,
     pub battery_percent: Option<u8>,
@@ -109,6 +115,7 @@ pub struct ControlsSnapshot {
     pub volume: u8,
     pub volume_muted: bool,
     pub wifi_enabled: Option<bool>,
+    pub wifi_signal_quality: Option<u8>,
     pub bluetooth_enabled: Option<bool>,
     pub night_light_enabled: Option<bool>,
     pub focus_enabled: Option<bool>,
@@ -124,6 +131,7 @@ impl Default for ControlsSnapshot {
             volume: 50,
             volume_muted: false,
             wifi_enabled: None,
+            wifi_signal_quality: None,
             bluetooth_enabled: None,
             night_light_enabled: None,
             focus_enabled: None,
@@ -1101,10 +1109,106 @@ pub fn set_power_mode(mode: PowerMode) -> Result<PowerMode, String> {
     }
 }
 
+struct WlanHandleGuard(HANDLE);
+
+impl Drop for WlanHandleGuard {
+    fn drop(&mut self) {
+        if !self.0.is_invalid() && !self.0 .0.is_null() {
+            // SAFETY: `self.0` was opened by a successful `WlanOpenHandle` call and is closed once.
+            unsafe {
+                let _ = WlanCloseHandle(self.0, None);
+            }
+        }
+    }
+}
+
+struct WlanMemoryGuard(*mut c_void);
+
+impl Drop for WlanMemoryGuard {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            // SAFETY: `self.0` was allocated by `WlanEnumInterfaces` or `WlanQueryInterface`
+            // and is freed exactly once via `WlanFreeMemory`.
+            unsafe {
+                WlanFreeMemory(self.0);
+            }
+        }
+    }
+}
+
+/// Reads the active Windows Wi-Fi connection's signal quality (`0..=100`) via Native Wi-Fi
+/// (`wlanapi`: `WlanOpenHandle` / `WlanEnumInterfaces` / `WlanQueryInterface`).
+///
+/// Returns `None` cleanly when no Wi-Fi adapter exists, Wi-Fi is off, or disconnected.
+pub fn read_wifi_signal_quality() -> Option<u8> {
+    let mut negotiated_version = 0u32;
+    let mut client_handle = HANDLE::default();
+
+    // SAFETY: Stack pointers are valid writable targets for the duration of `WlanOpenHandle`.
+    let open_rc = unsafe { WlanOpenHandle(2, None, &mut negotiated_version, &mut client_handle) };
+    if open_rc != 0 || client_handle.is_invalid() || client_handle.0.is_null() {
+        return None;
+    }
+    let _handle_guard = WlanHandleGuard(client_handle);
+
+    let mut list_ptr: *mut WLAN_INTERFACE_INFO_LIST = ptr::null_mut();
+    // SAFETY: `client_handle` is valid and `list_ptr` is freed unconditionally by `WlanMemoryGuard`.
+    let enum_rc = unsafe { WlanEnumInterfaces(client_handle, None, &mut list_ptr) };
+    if enum_rc != 0 || list_ptr.is_null() {
+        return None;
+    }
+    let _list_guard = WlanMemoryGuard(list_ptr.cast::<c_void>());
+
+    // SAFETY: `WlanEnumInterfaces` succeeded and returned a valid `WLAN_INTERFACE_INFO_LIST`
+    // containing `dwNumberOfItems` contiguous `WLAN_INTERFACE_INFO` entries.
+    let interfaces = unsafe {
+        let count = usize::try_from((*list_ptr).dwNumberOfItems).unwrap_or(0);
+        std::slice::from_raw_parts((*list_ptr).InterfaceInfo.as_ptr(), count)
+    };
+
+    for iface in interfaces {
+        if iface.isState != wlan_interface_state_connected {
+            continue;
+        }
+        let mut data_size = 0u32;
+        let mut data_ptr: *mut c_void = ptr::null_mut();
+        // SAFETY: `client_handle` and `iface.InterfaceGuid` are valid; `data_ptr` is freed by `WlanMemoryGuard`.
+        let q_rc = unsafe {
+            WlanQueryInterface(
+                client_handle,
+                &iface.InterfaceGuid,
+                wlan_intf_opcode_current_connection,
+                None,
+                &mut data_size,
+                &mut data_ptr,
+                None,
+            )
+        };
+        if q_rc != 0 || data_ptr.is_null() {
+            continue;
+        }
+        let _data_guard = WlanMemoryGuard(data_ptr);
+        if usize::try_from(data_size).unwrap_or(0) < std::mem::size_of::<WLAN_CONNECTION_ATTRIBUTES>()
+        {
+            continue;
+        }
+        // SAFETY: `WlanQueryInterface` returned `wlan_intf_opcode_current_connection` with at
+        // least `size_of::<WLAN_CONNECTION_ATTRIBUTES>()` bytes valid at `data_ptr`.
+        let quality = unsafe {
+            let conn = &*(data_ptr.cast::<WLAN_CONNECTION_ATTRIBUTES>());
+            conn.wlanAssociationAttributes.wlanSignalQuality
+        };
+        return Some(u8::try_from(quality.min(100)).unwrap_or(100));
+    }
+
+    None
+}
+
 /// Sub-5ms native snapshot for 750ms active-tab sync (strictly NO WMI, Dxva2, or WinRT Radio).
 pub fn read_fast_controls_snapshot() -> FastControlsSnapshot {
     let (volume, volume_muted) = read_master_volume_and_mute();
     let brightness_lcd = read_brightness_lcd();
+    let wifi_signal_quality = read_wifi_signal_quality();
     let night_light_enabled = read_night_light_enabled();
     let focus_enabled = read_focus_mode_enabled();
     let power_info = read_system_power_status();
@@ -1114,6 +1218,7 @@ pub fn read_fast_controls_snapshot() -> FastControlsSnapshot {
         brightness_lcd,
         volume,
         volume_muted,
+        wifi_signal_quality,
         night_light_enabled,
         focus_enabled,
         battery_percent: power_info.has_battery.then_some(power_info.percent),
@@ -1137,6 +1242,7 @@ pub fn read_controls_snapshot() -> ControlsSnapshot {
         volume: fast.volume,
         volume_muted: fast.volume_muted,
         wifi_enabled,
+        wifi_signal_quality: fast.wifi_signal_quality,
         bluetooth_enabled,
         night_light_enabled: fast.night_light_enabled,
         focus_enabled: fast.focus_enabled,
@@ -1229,5 +1335,12 @@ mod tests {
         assert!(wnf_quiet_hours_profile_to_focus(1));
         assert!(wnf_quiet_hours_profile_to_focus(2));
         assert!(wnf_quiet_hours_profile_to_focus(u32::MAX));
+    }
+
+    #[test]
+    fn read_wifi_signal_quality_is_safe_and_bounded() {
+        if let Some(q) = read_wifi_signal_quality() {
+            assert!(q <= 100, "WLAN signal quality out of range: {q}");
+        }
     }
 }

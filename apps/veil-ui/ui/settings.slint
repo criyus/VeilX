@@ -1,6 +1,6 @@
 import { Palette } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { CloseIcon, ExternalLinkIcon, ChevronDownIcon, CheckIcon, RefreshIcon } from "icons.slint";
+import { CloseIcon, ExternalLinkIcon, ChevronDownIcon, CheckIcon, RefreshIcon, ArrowUpCircleIcon } from "icons.slint";
 import { VeilIconButton, VeilPillButton, VeilToggle, VeilSlider, VeilDivider } from "components.slint";
 import { TodoItemData, WidgetSlotState } from "widgets.slint";
 import { IslandPreviewBanner } from "island_preview.slint";
@@ -8,6 +8,8 @@ import { IslandPreviewBanner } from "island_preview.slint";
 export struct MonitorOptionData {
     id: string,
     label: string,
+    short-label: string,
+    detail: string,
     selected: bool,
 }
 
@@ -310,64 +312,6 @@ component PillGroup7 inherits HorizontalLayout {
                 }
             }
         }
-    }
-}
-
-component SidebarSectionHeader inherits Rectangle {
-    in property <string> title;
-    height: 18px;
-    background: transparent;
-
-    Text {
-        x: 10px;
-        width: parent.width - 10px;
-        height: parent.height;
-        text: root.title;
-        color: #a1a1aa;
-        opacity: 0.72;
-        font-size: 10px;
-        font-weight: 600;
-        letter-spacing: 1px;
-        vertical-alignment: center;
-    }
-}
-
-component SidebarItem inherits Rectangle {
-    in property <string> label;
-    in property <bool> active: false;
-    in property <color> card-bg: #0e0e11;
-    callback clicked();
-
-    height: 34px;
-    border-radius: 8px;
-    background: root.active
-        ? root.card-bg
-        : (nav-ta.has-hover ? #ffffff0d : transparent);
-    animate background { duration: 180ms; easing: ease-out; }
-
-    if root.active: Rectangle {
-        x: 4px;
-        y: 8px;
-        width: 2.5px;
-        height: 18px;
-        border-radius: 1.25px;
-        background: #ffffff;
-    }
-
-    Text {
-        x: 15px;
-        width: parent.width - 22px;
-        height: parent.height;
-        text: root.label;
-        color: root.active ? #f4f4f5 : #a1a1aa;
-        font-size: 12.5px;
-        font-weight: root.active ? 600 : 500;
-        vertical-alignment: center;
-    }
-
-    nav-ta := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
     }
 }
 
@@ -863,12 +807,12 @@ export component SettingsWindow inherits Window {
     background: root.surface-bg;
     default-font-family: Theme.font-sans;
 
-    preferred-width: 780px;
-    min-width: 780px;
-    max-width: 780px;
-    preferred-height: 680px;
-    min-height: 680px;
-    max-height: 680px;
+    preferred-width: 720px;
+    min-width: 720px;
+    max-width: 720px;
+    preferred-height: 780px;
+    min-height: 780px;
+    max-height: 780px;
 
     init => {
         Palette.color-scheme = ColorScheme.dark;
@@ -910,15 +854,64 @@ export component SettingsWindow inherits Window {
     in property <int> assistant-test-status: 0;
     in property <string> assistant-test-message: "";
 
-    // 0 = Genel, 1 = Görünüm, 2 = GameStrip, 3 = Widget'lar
+    // Optional Voice Assistant settings (Category 6; 0% idle CPU when disabled)
+    in property <bool> voice-enabled: false;
+    in property <string> voice-status-label: "Kapalı";
+    in property <bool> voice-pack-ready: false;
+    in property <string> voice-pack-missing-text: "";
+    in property <bool> voice-pack-downloading: false;
+    in property <string> voice-pack-download-file: "";
+    in property <float> voice-pack-download-progress: 0.0;
+    in property <string> voice-pack-message: "";
+    in-out property <int> voice-wakeword-threshold-pct: 70;
+    in property <bool> voice-speaker-lock-enabled: false;
+    in-out property <int> voice-speaker-threshold-pct: 52;
+    in property <bool> voice-has-voiceprint: false;
+    in property <bool> voice-enroll-active: false;
+    in property <int> voice-enroll-step: 0;
+    in property <bool> voice-enroll-recording: false;
+    in property <string> voice-enroll-prompt: "";
+    in property <string> voice-enroll-status: "";
+    in-out property <string> voice-stt-base-url: "https://api.groq.com/openai/v1";
+    in-out property <string> voice-stt-model: "whisper-large-v3-turbo";
+    in-out property <string> voice-stt-api-key: "";
+    in property <bool> voice-stt-has-key: false;
+    in property <string> voice-stt-status: "";
+
+    // 0 = Genel & Sistem, 1 = Görünüm & Boşta Konum, 2 = GameStrip, 3 = Widget'lar,
+    // 4 = Güncellemeler, 5 = Asistan (+ koşullu Sesli Asistan), 7 = Sekme Özeti
     in-out property <int> active-category: 0;
-    property <bool> show-preview-banner: root.active-category == 1 || root.active-category == 2 || root.active-category == 3;
-    property <length> preview-banner-h: root.active-category == 2 ? 92px : 252px;
+    in-out property <bool> preview-expanded: true;
+    // Active tab inside the 1:1 interactive preview (0..11)
+    in-out property <int> preview-tab: 0;
+    property <bool> preview-settings-active: root.preview-expanded && root.active-category == 0;
+    property <length> preview-banner-h: (!root.preview-expanded || root.active-category == 2) ? 78px : 238px;
+    property <length> content-y: 80px + root.preview-banner-h + 8px;
+    property <length> footer-h: 28px;
+
+    function select-preview-tab(tab: int) {
+        root.preview-expanded = true;
+        root.preview-tab = tab;
+        if (tab == 0) {
+            root.active-category = 1;
+            root.category-changed(1);
+        } else if (tab == 6) {
+            root.active-category = 3;
+            root.category-changed(3);
+        } else if (tab == 7) {
+            root.active-category = 5;
+            root.category-changed(5);
+        } else {
+            root.active-category = 7;
+            root.category-changed(7);
+        }
+    }
 
     // Genel
     in property <bool> autostart: false;
     in property <bool> hide-fullscreen: true;
     in property <[MonitorOptionData]> monitor-options: [];
+    in property <string> selected-monitor-detail: "";
     in property <string> selected-mic-hotkey: "Alt+Shift+M";
     in property <string> active-mic-hotkey-label: "Alt+Shift+M";
     in property <bool> mic-hotkey-warning: false;
@@ -1049,6 +1042,17 @@ export component SettingsWindow inherits Window {
     callback assistant-save(string, string, string);
     callback assistant-clear-api-key();
     callback assistant-test(string, string, string);
+    callback voice-toggle-enabled();
+    callback voice-download-pack();
+    callback voice-set-wakeword-threshold(int);
+    callback voice-toggle-speaker-lock();
+    callback voice-set-speaker-threshold(int);
+    callback voice-enroll-start();
+    callback voice-enroll-toggle-record();
+    callback voice-enroll-cancel();
+    callback voice-delete-voiceprint();
+    callback voice-stt-save(string, string, string);
+    callback voice-stt-clear-key();
     callback open-config();
 
     // Outer dynamic container (DWMWA_BORDER_COLOR = NONE removes Win11 gray border; subtle 1px inner rim defines edge)
@@ -1130,165 +1134,198 @@ export component SettingsWindow inherits Window {
             }
         }
 
-        // === LEFT SIDEBAR (164px, dynamic surface-bg, modular section groups) ===
+        // === TOP CONTROL STRIP (y: 44..72px; Left: Update | Mathematically Centered: Kapalı | Açık | GameStrip) ===
         Rectangle {
-            x: 0px;
-            y: 38px;
-            width: 164px;
-            height: parent.height - 38px;
-            background: root.surface-bg;
-            animate background { duration: 180ms; easing: ease-out; }
+            x: 16px;
+            y: 44px;
+            width: parent.width - 32px;
+            height: 28px;
+            background: transparent;
 
-            VerticalLayout {
+            // Left: Compact Update check icon + status badge
+            Rectangle {
                 x: 0px;
                 y: 0px;
-                width: parent.width - 1px;
-                height: parent.height;
-                padding: 0px;
-                spacing: 0px;
+                height: 28px;
+                width: upd-inner.preferred-width;
+                border-radius: 14px;
+                background: root.active-category == 4
+                    ? #ffffff1c
+                    : (upd-top-ta.has-hover ? #ffffff12 : root.surface-card-bg);
+                border-width: 1px;
+                border-color: root.update-status == 3
+                    ? #22c55e66
+                    : (root.active-category == 4 ? #ffffff36 : root.surface-border);
+                animate background, border-color { duration: 130ms; easing: ease-out; }
 
-                VerticalLayout {
-                    padding: 12px;
-                    spacing: 4px;
+                upd-inner := HorizontalLayout {
+                    padding-left: 10px;
+                    padding-right: 11px;
+                    spacing: 6px;
+                    alignment: center;
 
-                    SidebarSectionHeader {
-                        title: "SİSTEM";
+                    if root.update-status == 3: ArrowUpCircleIcon {
+                        width: 13px;
+                        height: 13px;
+                        y: (parent.height - self.height) / 2;
+                        icon-color: #4ade80;
                     }
 
-                    SidebarItem {
-                        label: "Genel";
-                        active: root.active-category == 0;
-                        card-bg: root.surface-card-bg;
-                        clicked => {
-                            root.active-category = 0;
-                            root.category-changed(0);
-                        }
+                    if root.update-status != 3: RefreshIcon {
+                        width: 12.5px;
+                        height: 12.5px;
+                        y: (parent.height - self.height) / 2;
+                        icon-color: root.active-category == 4 ? #ffffff : #a1a1aa;
                     }
-
-                    Rectangle {
-                        height: 6px;
-                        background: transparent;
-                    }
-
-                    SidebarSectionHeader {
-                        title: "ADA";
-                    }
-
-                    SidebarItem {
-                        label: "Görünüm";
-                        active: root.active-category == 1;
-                        card-bg: root.surface-card-bg;
-                        clicked => {
-                            root.active-category = 1;
-                            root.category-changed(1);
-                        }
-                    }
-
-                    SidebarItem {
-                        label: "GameStrip";
-                        active: root.active-category == 2;
-                        card-bg: root.surface-card-bg;
-                        clicked => {
-                            root.active-category = 2;
-                            root.category-changed(2);
-                        }
-                    }
-
-                    SidebarItem {
-                        label: "Widget'lar";
-                        active: root.active-category == 3;
-                        card-bg: root.surface-card-bg;
-                        clicked => {
-                            root.active-category = 3;
-                            root.category-changed(3);
-                        }
-                    }
-
-                    SidebarItem {
-                        label: "Asistan";
-                        active: root.active-category == 5;
-                        card-bg: root.surface-card-bg;
-                        clicked => {
-                            root.active-category = 5;
-                            root.category-changed(5);
-                        }
-                    }
-                }
-
-                Rectangle {
-                    vertical-stretch: 1;
-                    background: transparent;
-                }
-
-                // Bottom sidebar entry: Updates & About (right above By Criyus footer)
-                VerticalLayout {
-                    padding-left: 12px;
-                    padding-right: 12px;
-                    padding-bottom: 8px;
-
-                    SidebarItem {
-                        label: "Güncellemeler";
-                        active: root.active-category == 4;
-                        card-bg: root.surface-card-bg;
-                        clicked => {
-                            root.active-category = 4;
-                            root.category-changed(4);
-                        }
-                    }
-                }
-
-                // Subtle footer top divider
-                VeilDivider { divider-color: root.surface-border; }
-
-                HorizontalLayout {
-                    padding-left: 12px;
-                    padding-right: 12px;
-                    padding-top: 10px;
-                    padding-bottom: 10px;
 
                     Text {
-                        text: "By Criyus";
-                        color: #a1a1aa;
+                        text: root.update-status == 1 ? "Kontrol..."
+                            : root.update-status == 2 ? "Güncel"
+                            : root.update-status == 3 ? ("Yeni " + root.update-latest-tag)
+                            : root.update-status == 4 ? "İndiriliyor..."
+                            : "Güncelleme";
+                        color: root.update-status == 3
+                            ? #86efac
+                            : (root.active-category == 4 ? #ffffff : #d4d4d8);
                         font-size: 11px;
                         font-weight: 600;
                         vertical-alignment: center;
                     }
 
-                    Rectangle {
-                        horizontal-stretch: 1;
-                        background: transparent;
+                    if root.update-status == 3: Rectangle {
+                        width: 6px;
+                        height: 6px;
+                        y: (parent.height - self.height) / 2;
+                        border-radius: 3px;
+                        background: #22c55e;
                     }
+                }
 
-                    Text {
-                        text: root.app-version;
-                        color: #a1a1aa;
-                        opacity: 0.65;
-                        font-family: Theme.font-mono;
-                        font-size: 10.5px;
-                        font-weight: 500;
-                        vertical-alignment: center;
+                upd-top-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        root.active-category = 4;
+                        root.category-changed(4);
+                        if (root.update-status == 0) {
+                            root.check-for-updates();
+                        }
                     }
                 }
             }
 
-            // Right vertical separator
-            VeilDivider {
-                vertical: true;
-                x: parent.width - 1px;
+            // Center (mathematically dead-center): Single 3-way segmented control (Kapalı | Açık | GameStrip)
+            Rectangle {
+                x: (parent.width - self.width) / 2;
                 y: 0px;
-                width: 1px;
-                height: parent.height;
-                divider-color: root.surface-border;
+                width: 222px;
+                height: 28px;
+                border-radius: 14px;
+                background: root.surface-card-bg;
+                border-width: 1px;
+                border-color: root.surface-border;
+
+                HorizontalLayout {
+                    padding: 3px;
+                    spacing: 2px;
+
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        height: 22px;
+                        border-radius: 11px;
+                        background: (!root.preview-expanded && root.active-category != 2)
+                            ? #eaeaea
+                            : (closed-mode-ta.has-hover ? #ffffff14 : transparent);
+                        animate background { duration: 110ms; easing: ease-out; }
+
+                        Text {
+                            text: "Kapalı";
+                            color: (!root.preview-expanded && root.active-category != 2) ? #09090b : #a1a1aa;
+                            font-size: 11px;
+                            font-weight: (!root.preview-expanded && root.active-category != 2) ? 700 : 500;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+
+                        closed-mode-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.preview-expanded = false;
+                                root.active-category = 1;
+                                root.category-changed(1);
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        height: 22px;
+                        border-radius: 11px;
+                        background: (root.preview-expanded && root.active-category != 2)
+                            ? #eaeaea
+                            : (open-mode-ta.has-hover ? #ffffff14 : transparent);
+                        animate background { duration: 110ms; easing: ease-out; }
+
+                        Text {
+                            text: "Açık";
+                            color: (root.preview-expanded && root.active-category != 2) ? #09090b : #a1a1aa;
+                            font-size: 11px;
+                            font-weight: (root.preview-expanded && root.active-category != 2) ? 700 : 500;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+
+                        open-mode-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.preview-expanded = true;
+                                if (root.active-category == 2 || root.active-category == 4) {
+                                    root.select-preview-tab(root.preview-tab);
+                                }
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        height: 22px;
+                        border-radius: 11px;
+                        background: root.active-category == 2
+                            ? #eaeaea
+                            : (gs-mode-ta.has-hover ? #ffffff14 : transparent);
+                        animate background { duration: 110ms; easing: ease-out; }
+
+                        Text {
+                            text: "GameStrip";
+                            color: root.active-category == 2 ? #09090b : #a1a1aa;
+                            font-size: 11px;
+                            font-weight: root.active-category == 2 ? 700 : 500;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+
+                        gs-mode-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.active-category = 2;
+                                root.category-changed(2);
+                            }
+                        }
+                    }
+                }
             }
         }
 
-        // === SHARED 1:1 ISOLATED LIVE ISLAND PREVIEW BANNER (Görünüm, GameStrip, Widget'lar) ===
-        if root.show-preview-banner: IslandPreviewBanner {
-            x: 180px;
-            y: 50px;
-            width: parent.width - 196px;
+        // === INTERACTIVE 1:1 LIVE ISLAND PREVIEW BANNER ===
+        IslandPreviewBanner {
+            x: 16px;
+            y: 80px;
+            width: parent.width - 32px;
             height: root.preview-banner-h;
-            preview-mode: root.active-category == 2 ? 1 : (root.active-category == 3 ? 2 : 0);
+            preview-mode: root.active-category == 2 ? 1 : 0;
+            expanded: root.preview-expanded;
+            preview-tab: root.preview-tab;
+            mic-tab-active: false;
+            settings-tab-active: root.preview-settings-active;
             assistant-enabled: root.assistant-enabled;
             corner-style: root.corner-style;
             top-margin-px: root.top-margin-px;
@@ -1345,15 +1382,25 @@ export component SettingsWindow inherits Window {
             sys-ram-percent: root.widget-sys-ram-percent;
             sys-cpu-text: root.widget-sys-cpu-text;
             sys-ram-text: root.widget-sys-ram-text;
+            preview-tab-selected(tab) => { root.select-preview-tab(tab); }
+            preview-mic-clicked => {
+                // Opens Ses Merkezi instead of jumping to Voice Assistant / Whisper
+                root.select-preview-tab(9);
+            }
+            preview-settings-clicked => {
+                root.preview-expanded = true;
+                root.active-category = 0;
+                root.category-changed(0);
+            }
         }
 
-        // === RIGHT FLAT SCROLLABLE CONTENT AREA ===
-        // --- CATEGORY 0: GENEL ---
+        // === CONTEXTUAL SCROLLABLE SETTINGS AREA ===
+        // --- CATEGORY 0: GENEL & SİSTEM (triggered by Preview Settings gear icon) ---
         if root.active-category == 0: Rectangle {
-            x: 164px;
-            y: 38px;
-            width: parent.width - 164px;
-            height: parent.height - 38px;
+            x: 0px;
+            y: root.content-y;
+            width: parent.width;
+            height: parent.height - root.content-y - root.footer-h;
             background: root.surface-bg;
             clip: true;
             animate background { duration: 180ms; easing: ease-out; }
@@ -1367,171 +1414,192 @@ export component SettingsWindow inherits Window {
                     width: parent.width;
                     padding-left: 20px;
                     padding-right: 22px;
-                    padding-top: 16px;
+                    padding-top: 8px;
                     padding-bottom: 18px;
                     spacing: 14px;
 
-                    Text {
-                        text: "Genel";
-                        color: #f4f4f6;
-                        font-family: Theme.font-display;
-                        font-size: 20px;
-                        font-weight: 600;
-                    }
-
-                    VeilDivider { divider-color: root.surface-border; }
-
-                    // Windows ile Başlat
-                    HorizontalLayout {
-                        alignment: space-between;
-                        spacing: 12px;
-
-                        VerticalLayout {
-                            spacing: 2px;
-
-                            Text {
-                                text: "Windows ile Başlat";
-                                color: #f4f4f6;
-                                font-size: 13.5px;
-                                font-weight: 500;
-                            }
-                            Text {
-                                text: "Oturum açıldığında VeilX otomatik olarak arka planda başlar";
-                                color: #8e8e98;
-                                font-size: 12px;
-                                font-weight: 400;
-                            }
-                        }
-
-                        VeilToggle {
-                            y: (parent.height - self.height) / 2;
-                            checked: root.autostart;
-                            toggled => { root.toggle-autostart(); }
-                        }
-                    }
-
-                    VeilDivider { divider-color: root.surface-border; }
-
-                    // Tam Ekranda Gizle
-                    HorizontalLayout {
-                        alignment: space-between;
-                        spacing: 12px;
-
-                        VerticalLayout {
-                            spacing: 2px;
-
-                            Text {
-                                text: "Tam Ekranda Gizle";
-                                color: #f4f4f6;
-                                font-size: 13.5px;
-                                font-weight: 500;
-                            }
-                            Text {
-                                text: "Tam ekran video veya uygulamalarda adayı otomatik gizler";
-                                color: #8e8e98;
-                                font-size: 12px;
-                                font-weight: 400;
-                            }
-                        }
-
-                        VeilToggle {
-                            y: (parent.height - self.height) / 2;
-                            checked: root.hide-fullscreen;
-                            toggled => { root.toggle-hide-fullscreen(); }
-                        }
-                    }
-
-                    VeilDivider { divider-color: root.surface-border; }
-
-                    // Monitör Seçici
                     VerticalLayout {
-                        spacing: 8px;
+                        spacing: 2px;
 
-                        VerticalLayout {
-                            spacing: 2px;
-
-                            Text {
-                                text: "Monitör";
-                                color: #f4f4f6;
-                                font-size: 13.5px;
-                                font-weight: 500;
-                            }
-                            Text {
-                                text: "Adanın sabitleneceği ekranı veya aktif pencere takibini seçin";
-                                color: #8e8e98;
-                                font-size: 12px;
-                                font-weight: 400;
-                            }
+                        Text {
+                            text: "Genel & Sistem";
+                            color: #f4f4f6;
+                            font-family: Theme.font-display;
+                            font-size: 18px;
+                            font-weight: 600;
                         }
+                        Text {
+                            text: "Başlangıç, tam ekran davranışı, hedef monitör ve mikrofon kısayolu";
+                            color: #8e8e98;
+                            font-size: 11.5px;
+                        }
+                    }
 
-                        VerticalLayout {
-                            spacing: 4px;
+                    VeilDivider { divider-color: root.surface-border; }
 
-                            for opt in root.monitor-options: Rectangle {
-                                height: 32px;
-                                border-radius: 8px;
-                                background: opt.selected
-                                    ? root.surface-card-bg
-                                    : (mon-opt-ta.has-hover ? #ffffff0d : transparent);
-                                border-width: 1px;
-                                border-color: opt.selected ? #ffffff44 : root.surface-border;
-                                animate background, border-color { duration: 180ms; easing: ease-out; }
+                    // 2-Column Row: Windows ile Başlat (sol) + Tam Ekranda Gizle (sağ)
+                    HorizontalLayout {
+                        spacing: 10px;
 
-                                HorizontalLayout {
-                                    padding-left: 12px;
-                                    padding-right: 12px;
-                                    alignment: space-between;
+                        Rectangle {
+                            horizontal-stretch: 1;
+                            min-width: 0px;
+                            border-radius: 10px;
+                            background: root.surface-card-bg;
+                            border-width: 1px;
+                            border-color: root.surface-border;
+
+                            HorizontalLayout {
+                                padding: 11px;
+                                spacing: 8px;
+                                alignment: space-between;
+
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    min-width: 0px;
+                                    spacing: 2px;
 
                                     Text {
-                                        text: opt.label;
-                                        color: opt.selected ? #f4f4f6 : #a1a1aa;
+                                        text: "Windows ile Başlat";
+                                        color: #f4f4f6;
                                         font-size: 12.5px;
-                                        font-weight: opt.selected ? 500 : 400;
-                                        vertical-alignment: center;
-                                        overflow: elide;
+                                        font-weight: 500;
                                     }
-
-                                    if opt.selected: Rectangle {
-                                        width: 6px;
-                                        height: 6px;
-                                        y: (parent.height - self.height) / 2;
-                                        border-radius: 3px;
-                                        background: #ffffff;
+                                    Text {
+                                        text: "Oturumda otomatik başlar";
+                                        color: #8e8e98;
+                                        font-size: 11px;
+                                        overflow: elide;
                                     }
                                 }
 
-                                mon-opt-ta := TouchArea {
-                                    mouse-cursor: pointer;
-                                    clicked => { root.select-monitor(opt.id); }
+                                VeilToggle {
+                                    y: (parent.height - self.height) / 2;
+                                    checked: root.autostart;
+                                    toggled => { root.toggle-autostart(); }
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            horizontal-stretch: 1;
+                            min-width: 0px;
+                            border-radius: 10px;
+                            background: root.surface-card-bg;
+                            border-width: 1px;
+                            border-color: root.surface-border;
+
+                            HorizontalLayout {
+                                padding: 11px;
+                                spacing: 8px;
+                                alignment: space-between;
+
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    min-width: 0px;
+                                    spacing: 2px;
+
+                                    Text {
+                                        text: "Tam Ekranda Gizle";
+                                        color: #f4f4f6;
+                                        font-size: 12.5px;
+                                        font-weight: 500;
+                                    }
+                                    Text {
+                                        text: "Tam ekran videoda gizlenir";
+                                        color: #8e8e98;
+                                        font-size: 11px;
+                                        overflow: elide;
+                                    }
+                                }
+
+                                VeilToggle {
+                                    y: (parent.height - self.height) / 2;
+                                    checked: root.hide-fullscreen;
+                                    toggled => { root.toggle-hide-fullscreen(); }
                                 }
                             }
                         }
                     }
 
-                    VeilDivider { divider-color: root.surface-border; }
-
-                    // Mikrofon Kısayolu Preset Seçici
+                    // Row 1: Monitör (single horizontal pill segmented bar + resolution on top-right)
                     VerticalLayout {
-                        spacing: 8px;
+                        spacing: 6px;
 
                         HorizontalLayout {
                             alignment: space-between;
 
-                            VerticalLayout {
+                            Text {
+                                text: "Monitör";
+                                color: #f4f4f6;
+                                font-size: 12.5px;
+                                font-weight: 600;
+                            }
+
+                            if root.selected-monitor-detail != "": Text {
+                                text: root.selected-monitor-detail;
+                                color: #a1a1aa;
+                                font-family: Theme.font-mono;
+                                font-size: 10.5px;
+                                font-weight: 500;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        Rectangle {
+                            height: 32px;
+                            border-radius: 16px;
+                            background: root.surface-card-bg;
+                            border-width: 1px;
+                            border-color: root.surface-border;
+
+                            HorizontalLayout {
+                                padding: 3px;
                                 spacing: 2px;
 
-                                Text {
-                                    text: "Mikrofon Kısayolu";
-                                    color: #f4f4f6;
-                                    font-size: 13.5px;
-                                    font-weight: 500;
+                                for opt in root.monitor-options: Rectangle {
+                                    horizontal-stretch: 1;
+                                    min-width: 0px;
+                                    height: 26px;
+                                    border-radius: 13px;
+                                    background: opt.selected
+                                        ? #eaeaea
+                                        : (mon-opt-ta.has-hover ? #ffffff14 : transparent);
+                                    animate background { duration: 110ms; easing: ease-out; }
+
+                                    Text {
+                                        width: 100%;
+                                        height: 100%;
+                                        text: opt.short-label;
+                                        color: opt.selected ? #09090b : #a1a1aa;
+                                        font-size: 11.5px;
+                                        font-weight: opt.selected ? 600 : 500;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                    }
+
+                                    mon-opt-ta := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => { root.select-monitor(opt.id); }
+                                    }
                                 }
-                                Text {
-                                    text: "Global mikrofon susturma kısayolunu seçin";
-                                    color: #8e8e98;
-                                    font-size: 12px;
-                                    font-weight: 400;
-                                }
+                            }
+                        }
+                    }
+
+                    // Row 2: Mikrofon Kısayolu (single horizontal pill segmented bar)
+                    VerticalLayout {
+                        spacing: 6px;
+
+                        HorizontalLayout {
+                            alignment: space-between;
+
+                            Text {
+                                text: "Mikrofon Kısayolu";
+                                color: #f4f4f6;
+                                font-size: 12.5px;
+                                font-weight: 600;
                             }
 
                             Text {
@@ -1541,53 +1609,49 @@ export component SettingsWindow inherits Window {
                                 color: root.mic-hotkey-warning ? #fbbf24 : #a1a1aa;
                                 font-family: Theme.font-mono;
                                 font-size: 10.5px;
-                                font-weight: 600;
+                                font-weight: 500;
                                 vertical-alignment: center;
                             }
                         }
 
-                        HorizontalLayout {
-                            alignment: start;
+                        Rectangle {
+                            height: 32px;
+                            border-radius: 16px;
+                            background: root.surface-card-bg;
+                            border-width: 1px;
+                            border-color: root.surface-border;
 
-                            Rectangle {
-                                height: 30px;
-                                border-radius: 15px;
-                                background: root.surface-card-bg;
-                                border-width: 1px;
-                                border-color: @linear-gradient(180deg, rgba(255, 255, 255, 0.10) 0%, rgba(255, 255, 255, 0.03) 50%, rgba(255, 255, 255, 0.0) 100%);
+                            HorizontalLayout {
+                                padding: 3px;
+                                spacing: 2px;
 
-                                HorizontalLayout {
-                                    padding: 3px;
-                                    spacing: 2px;
+                                for preset in ["Alt+Shift+M", "Ctrl+Shift+M", "Ctrl+Alt+M", "Win+Alt+M"]: Rectangle {
+                                    property <bool> is-picked: root.selected-mic-hotkey == preset;
+                                    horizontal-stretch: 1;
+                                    min-width: 0px;
+                                    height: 26px;
+                                    border-radius: 13px;
+                                    background: is-picked
+                                        ? #eaeaea
+                                        : (hk-opt-ta.has-hover ? #ffffff14 : transparent);
+                                    animate background { duration: 110ms; easing: ease-out; }
 
-                                    for preset in ["Alt+Shift+M", "Ctrl+Shift+M", "Ctrl+Alt+M", "Win+Alt+M"]: Rectangle {
-                                        property <bool> is-picked: root.selected-mic-hotkey == preset;
-                                        height: 24px;
-                                        border-radius: 12px;
-                                        background: is-picked
-                                            ? #eaeaea
-                                            : (hk-opt-ta.has-hover ? #ffffff14 : transparent);
-                                        animate background { duration: 110ms; easing: ease-out; }
+                                    Text {
+                                        width: 100%;
+                                        height: 100%;
+                                        text: preset;
+                                        color: is-picked ? #09090b : #a1a1aa;
+                                        font-family: Theme.font-mono;
+                                        font-size: 11px;
+                                        font-weight: is-picked ? 600 : 500;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                    }
 
-                                        HorizontalLayout {
-                                            padding-left: 10px;
-                                            padding-right: 10px;
-                                            alignment: center;
-
-                                            Text {
-                                                text: preset;
-                                                color: is-picked ? #09090b : #a1a1aa;
-                                                font-family: Theme.font-mono;
-                                                font-size: 10px;
-                                                font-weight: is-picked ? 600 : 500;
-                                                vertical-alignment: center;
-                                            }
-                                        }
-
-                                        hk-opt-ta := TouchArea {
-                                            mouse-cursor: pointer;
-                                            clicked => { root.select-mic-hotkey(preset); }
-                                        }
+                                    hk-opt-ta := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => { root.select-mic-hotkey(preset); }
                                     }
                                 }
                             }
@@ -1606,12 +1670,12 @@ export component SettingsWindow inherits Window {
             }
         }
 
-        // --- CATEGORY 1: GÖRÜNÜM (controls below shared 252px IslandPreviewBanner) ---
+        // --- CATEGORY 1: GÖRÜNÜM & BOŞTA KONUM (Kapalı mod + Medya/Görünüm) ---
         if root.active-category == 1: Rectangle {
-            x: 164px;
-            y: 310px;
-            width: parent.width - 164px;
-            height: parent.height - 310px;
+            x: 0px;
+            y: root.content-y;
+            width: parent.width;
+            height: parent.height - root.content-y - root.footer-h;
             background: root.surface-bg;
             clip: true;
             animate background { duration: 180ms; easing: ease-out; }
@@ -1630,81 +1694,113 @@ export component SettingsWindow inherits Window {
                     padding-bottom: 18px;
                     spacing: 14px;
 
-                    Text {
-                        text: "Görünüm";
-                        color: #f4f4f6;
-                        font-family: Theme.font-display;
-                        font-size: 20px;
-                        font-weight: 600;
+                    VerticalLayout {
+                        spacing: 2px;
+
+                        Text {
+                            text: root.preview-expanded ? "Medya & Görünüm" : "Boşta Görünüm & Konum";
+                            color: #f4f4f6;
+                            font-family: Theme.font-display;
+                            font-size: 18px;
+                            font-weight: 600;
+                        }
+                        Text {
+                            text: root.preview-expanded
+                                ? "Çentik şekli, yüzey teması, Liquid cam saydamlığı, vurgu rengi ve boşta saat/hava ayarları"
+                                : "Çentik kapalıyken görünen saat, hava durumu, Open-Meteo konumu, şekil ve yüzey ayarları";
+                            color: #8e8e98;
+                            font-size: 11.5px;
+                        }
                     }
 
                     VeilDivider { divider-color: root.surface-border; }
 
-                    // Şekil (Ada | Çentik) + Koşullu Üst Kenar Boşluğu
-                    VerticalLayout {
-                        spacing: 10px;
+                    // 2-Column Row: Şekil (sol) + Yazı Tipi (sağ)
+                    HorizontalLayout {
+                        spacing: 12px;
 
                         VerticalLayout {
-                            spacing: 2px;
+                            horizontal-stretch: 1;
+                            min-width: 0px;
+                            spacing: 6px;
 
                             Text {
                                 text: "Şekil";
                                 color: #f4f4f6;
-                                font-size: 13.5px;
-                                font-weight: 500;
+                                font-size: 12.5px;
+                                font-weight: 600;
                             }
+
+                            PillGroup2 {
+                                label-0: "Ada";
+                                label-1: "Çentik";
+                                selected: root.corner-style;
+                                card-bg: root.surface-card-bg;
+                                border-col: root.surface-border;
+                                picked(idx) => {
+                                    root.corner-style = idx;
+                                    root.set-corner-style(idx);
+                                }
+                            }
+                        }
+
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            min-width: 0px;
+                            spacing: 6px;
+
                             Text {
-                                text: "Yüzen ada hapı veya ekran üst kenarına oturan çentik görünümü";
-                                color: #8e8e98;
+                                text: "Yazı Tipi";
+                                color: #f4f4f6;
+                                font-size: 12.5px;
+                                font-weight: 600;
+                            }
+
+                            PillGroup3 {
+                                label-0: "Modern";
+                                label-1: "Mono";
+                                label-2: "Keskin";
+                                selected: root.idle-font;
+                                card-bg: root.surface-card-bg;
+                                border-col: root.surface-border;
+                                picked(idx) => {
+                                    root.idle-font = idx;
+                                    root.set-idle-font(idx);
+                                }
+                            }
+                        }
+                    }
+
+                    if root.corner-style == 0: VerticalLayout {
+                        spacing: 4px;
+
+                        HorizontalLayout {
+                            alignment: space-between;
+
+                            Text {
+                                text: "Üst Kenar Boşluğu";
+                                color: #f4f4f5;
                                 font-size: 12px;
-                                font-weight: 400;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                            }
+
+                            Text {
+                                text: root.top-margin-px + " px";
+                                color: #a1a1aa;
+                                font-family: Theme.font-mono;
+                                font-size: 11px;
+                                font-weight: 600;
+                                vertical-alignment: center;
                             }
                         }
 
-                        PillGroup2 {
-                            label-0: "Ada";
-                            label-1: "Çentik";
-                            selected: root.corner-style;
-                            card-bg: root.surface-card-bg;
-                            border-col: root.surface-border;
-                            picked(idx) => {
-                                root.corner-style = idx;
-                                root.set-corner-style(idx);
-                            }
-                        }
-
-                        if root.corner-style == 0: VerticalLayout {
-                            spacing: 4px;
-                            padding-top: 2px;
-
-                            HorizontalLayout {
-                                alignment: space-between;
-
-                                Text {
-                                    text: "Üst Kenar Boşluğu";
-                                    color: #f4f4f5;
-                                    font-size: 12px;
-                                    font-weight: 600;
-                                    vertical-alignment: center;
-                                }
-
-                                Text {
-                                    text: root.top-margin-px + " px";
-                                    color: #a1a1aa;
-                                    font-family: Theme.font-mono;
-                                    font-size: 11px;
-                                    font-weight: 600;
-                                    vertical-alignment: center;
-                                }
-                            }
-
-                            VeilSlider {
-                                minimum: 0;
-                                maximum: 16;
-                                value <=> root.top-margin-px;
-                                accent: #ffffff;
-                                changed(val) => { root.set-top-margin-px(val); }
-                            }
+                        VeilSlider {
+                            minimum: 0;
+                            maximum: 16;
+                            value <=> root.top-margin-px;
+                            accent: #ffffff;
+                            changed(val) => { root.set-top-margin-px(val); }
                         }
                     }
 
@@ -1822,31 +1918,6 @@ export component SettingsWindow inherits Window {
                             picked(idx) => {
                                 root.idle-display = idx;
                                 root.set-idle-display(idx);
-                            }
-                        }
-
-                        VerticalLayout {
-                            spacing: 6px;
-                            padding-top: 2px;
-
-                            Text {
-                                text: "Yazı Tipi";
-                                color: #f4f4f5;
-                                font-size: 12px;
-                                font-weight: 600;
-                            }
-
-                            PillGroup3 {
-                                label-0: "Modern";
-                                label-1: "Mono";
-                                label-2: "Keskin";
-                                selected: root.idle-font;
-                                card-bg: root.surface-card-bg;
-                                border-col: root.surface-border;
-                                picked(idx) => {
-                                    root.idle-font = idx;
-                                    root.set-idle-font(idx);
-                                }
                             }
                         }
 
@@ -2173,12 +2244,12 @@ export component SettingsWindow inherits Window {
             }
         }
 
-        // --- CATEGORY 2: GAMESTRIP (controls below shared 92px IslandPreviewBanner) ---
+        // --- CATEGORY 2: GAMESTRIP ---
         if root.active-category == 2: Rectangle {
-            x: 164px;
-            y: 150px;
-            width: parent.width - 164px;
-            height: parent.height - 150px;
+            x: 0px;
+            y: root.content-y;
+            width: parent.width;
+            height: parent.height - root.content-y - root.footer-h;
             background: root.surface-bg;
             clip: true;
             animate background { duration: 180ms; easing: ease-out; }
@@ -2588,12 +2659,12 @@ export component SettingsWindow inherits Window {
             }
         }
 
-        // === CATEGORY 3: WIDGET'LAR (4-Slot Controls below shared 252px IslandPreviewBanner) ===
+        // === CATEGORY 3: WIDGET'LAR ===
         if root.active-category == 3: Rectangle {
-            x: 164px;
-            y: 310px;
-            width: parent.width - 164px;
-            height: parent.height - 310px;
+            x: 0px;
+            y: root.content-y;
+            width: parent.width;
+            height: parent.height - root.content-y - root.footer-h;
             background: transparent;
 
             // Scrollable slot & widget configuration cards below the shared live preview
@@ -2726,12 +2797,12 @@ export component SettingsWindow inherits Window {
             }
         }
 
-        // === CATEGORY 4: GÜNCELLEMELER & HAKKINDA (Preview Banner Hidden) ===
+        // === CATEGORY 4: GÜNCELLEMELER & HAKKINDA ===
         if root.active-category == 4: Rectangle {
-            x: 164px;
-            y: 38px;
-            width: parent.width - 164px;
-            height: parent.height - 38px;
+            x: 0px;
+            y: root.content-y;
+            width: parent.width;
+            height: parent.height - root.content-y - root.footer-h;
             background: transparent;
 
             VerticalLayout {
@@ -3124,12 +3195,12 @@ export component SettingsWindow inherits Window {
             }
         }
 
-        // === CATEGORY 5: ASİSTAN (Clean Local + Cloud Flow; Preview Banner Hidden) ===
+        // === CATEGORY 5: ASİSTAN (2-Sütunlu Kompakt Yerleşim + Koşullu Sesli Asistan) ===
         if root.active-category == 5: Rectangle {
-            x: 164px;
-            y: 38px;
-            width: parent.width - 164px;
-            height: parent.height - 38px;
+            x: 0px;
+            y: root.content-y;
+            width: parent.width;
+            height: parent.height - root.content-y - root.footer-h;
             background: transparent;
 
             assistant-flick := Flickable {
@@ -3142,11 +3213,11 @@ export component SettingsWindow inherits Window {
 
                 assistant-content := VerticalLayout {
                     width: parent.width;
-                    padding-left: 20px;
-                    padding-right: 22px;
-                    padding-top: 16px;
-                    padding-bottom: 22px;
-                    spacing: 12px;
+                    padding-left: 18px;
+                    padding-right: 20px;
+                    padding-top: 8px;
+                    padding-bottom: 18px;
+                    spacing: 10px;
                     alignment: start;
 
                     // Top Master Switch Card
@@ -3157,23 +3228,20 @@ export component SettingsWindow inherits Window {
                             : @linear-gradient(180deg, root.surface-card-bg.brighter(0.12) 0%, root.surface-card-bg.darker(0.18) 100%);
                         border-width: 1px;
                         border-color: @linear-gradient(180deg, rgba(255, 255, 255, 0.11) 0%, rgba(255, 255, 255, 0.03) 45%, rgba(255, 255, 255, 0.0) 100%);
-                        drop-shadow-blur: 16px;
-                        drop-shadow-offset-y: 6px;
-                        drop-shadow-color: rgba(0, 0, 0, 0.45);
 
                         HorizontalLayout {
-                            padding: 14px;
+                            padding: 12px;
                             spacing: 12px;
                             alignment: space-between;
 
                             VerticalLayout {
                                 horizontal-stretch: 1;
                                 min-width: 0px;
-                                spacing: 3px;
+                                spacing: 2px;
                                 alignment: center;
 
                                 Text {
-                                    text: "Asistan";
+                                    text: "Asistan & Sesli Komut";
                                     color: #f4f4f6;
                                     font-family: Theme.font-display;
                                     font-size: 16px;
@@ -3181,9 +3249,9 @@ export component SettingsWindow inherits Window {
                                 }
 
                                 Text {
-                                    text: "Çentik üzerinden yerel veya bulut yapay zeka kullanın.";
+                                    text: "Çentik üzerinden yerel veya bulut yapay zeka ve isteğe bağlı sesli asistan kullanın.";
                                     color: #8e8e98;
-                                    font-size: 12px;
+                                    font-size: 11.5px;
                                     overflow: elide;
                                 }
                             }
@@ -3196,9 +3264,10 @@ export component SettingsWindow inherits Window {
                         }
                     }
 
-                    // Configuration Card (strictly visible only while Assistant is enabled)
+                    // 2-Column Compact AI Configuration Card (strictly visible while Assistant is enabled)
                     if root.assistant-enabled: Rectangle {
                         property <bool> is-local: root.assistant-edit-kind == 0;
+                        property <bool> veilx-builtin-selected: false;
                         property <bool> show-api-key: !is-local || root.assistant-edit-preset == 3;
                         property <string> last-committed-api-key: "";
 
@@ -3208,56 +3277,56 @@ export component SettingsWindow inherits Window {
                             : @linear-gradient(180deg, root.surface-card-bg.brighter(0.12) 0%, root.surface-card-bg.darker(0.18) 100%);
                         border-width: 1px;
                         border-color: @linear-gradient(180deg, rgba(255, 255, 255, 0.11) 0%, rgba(255, 255, 255, 0.03) 45%, rgba(255, 255, 255, 0.0) 100%);
-                        drop-shadow-blur: 16px;
-                        drop-shadow-offset-y: 6px;
-                        drop-shadow-color: rgba(0, 0, 0, 0.45);
 
                         VerticalLayout {
-                            padding: 16px;
-                            spacing: 14px;
+                            padding: 12px;
+                            spacing: 10px;
 
-                            // 1. Bağlantı Türü: Tek Kapsül Segmented Control (Local | Bulut)
-                            VerticalLayout {
-                                spacing: 6px;
+                            // Row 1: Bağlantı Türü (sol) + Sağlayıcı (sağ)
+                            HorizontalLayout {
+                                spacing: 10px;
 
-                                Text {
-                                    text: "Bağlantı Türü";
-                                    color: #a1a1aa;
-                                    font-size: 11.5px;
-                                    font-weight: 500;
-                                }
+                                VerticalLayout {
+                                    width: 146px;
+                                    spacing: 4px;
 
-                                PillGroup2 {
-                                    label-0: "Local";
-                                    label-1: "Bulut";
-                                    selected: root.assistant-edit-kind;
-                                    card-bg: root.surface-bg;
-                                    border-col: root.surface-border;
-                                    picked(idx) => {
-                                        if (idx != root.assistant-edit-kind) {
-                                            root.assistant-edit-api-key = "";
-                                            last-committed-api-key = "";
-                                            root.assistant-mode-changed(idx);
+                                    Text {
+                                        text: "Bağlantı Türü";
+                                        color: #a1a1aa;
+                                        font-size: 11px;
+                                        font-weight: 500;
+                                    }
+
+                                    PillGroup2 {
+                                        label-0: "Local";
+                                        label-1: "Bulut";
+                                        selected: root.assistant-edit-kind;
+                                        card-bg: root.surface-bg;
+                                        border-col: root.surface-border;
+                                        picked(idx) => {
+                                            if (idx != root.assistant-edit-kind) {
+                                                veilx-builtin-selected = false;
+                                                root.assistant-edit-api-key = "";
+                                                last-committed-api-key = "";
+                                                root.assistant-mode-changed(idx);
+                                            }
                                         }
                                     }
                                 }
-                            }
 
-                            // 2. Sağlayıcı: Tek Satır Kapsül Segmented Bar
-                            VerticalLayout {
-                                spacing: 6px;
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    min-width: 0px;
+                                    spacing: 4px;
 
-                                Text {
-                                    text: "Sağlayıcı";
-                                    color: #a1a1aa;
-                                    font-size: 11.5px;
-                                    font-weight: 500;
-                                }
+                                    Text {
+                                        text: "Sağlayıcı";
+                                        color: #a1a1aa;
+                                        font-size: 11px;
+                                        font-weight: 500;
+                                    }
 
-                                if is-local: HorizontalLayout {
-                                    alignment: start;
-
-                                    Rectangle {
+                                    if is-local: Rectangle {
                                         height: 30px;
                                         border-radius: 15px;
                                         background: root.surface-bg;
@@ -3268,13 +3337,42 @@ export component SettingsWindow inherits Window {
                                             padding: 3px;
                                             spacing: 2px;
 
+                                            // Built-in VeilX Local Model option
+                                            Rectangle {
+                                                horizontal-stretch: 1;
+                                                min-width: 0px;
+                                                height: 24px;
+                                                border-radius: 12px;
+                                                background: veilx-builtin-selected
+                                                    ? #eaeaea
+                                                    : (vx-ta.has-hover ? #ffffff14 : transparent);
+                                                animate background { duration: 110ms; easing: ease-out; }
+
+                                                Text {
+                                                    text: "VeilX";
+                                                    color: veilx-builtin-selected ? #09090b : #a1a1aa;
+                                                    font-size: 10.5px;
+                                                    font-weight: veilx-builtin-selected ? 600 : 500;
+                                                    horizontal-alignment: center;
+                                                    vertical-alignment: center;
+                                                    overflow: elide;
+                                                }
+
+                                                vx-ta := TouchArea {
+                                                    mouse-cursor: pointer;
+                                                    clicked => { veilx-builtin-selected = true; }
+                                                }
+                                            }
+
                                             for item in [
                                                 { id: 0, label: "Ollama" },
                                                 { id: 1, label: "LM Studio" },
                                                 { id: 2, label: "llama.cpp" },
                                                 { id: 3, label: "Özel" },
                                             ]: Rectangle {
-                                                property <bool> is-selected: root.assistant-edit-preset == item.id;
+                                                property <bool> is-selected: !veilx-builtin-selected && root.assistant-edit-preset == item.id;
+                                                horizontal-stretch: 1;
+                                                min-width: 0px;
                                                 height: 24px;
                                                 border-radius: 12px;
                                                 background: is-selected
@@ -3282,23 +3380,20 @@ export component SettingsWindow inherits Window {
                                                     : (lp-ta.has-hover ? #ffffff14 : transparent);
                                                 animate background { duration: 110ms; easing: ease-out; }
 
-                                                HorizontalLayout {
-                                                    padding-left: 12px;
-                                                    padding-right: 12px;
-                                                    alignment: center;
-
-                                                    Text {
-                                                        text: item.label;
-                                                        color: is-selected ? #09090b : #a1a1aa;
-                                                        font-size: 11.5px;
-                                                        font-weight: is-selected ? 600 : 500;
-                                                        vertical-alignment: center;
-                                                    }
+                                                Text {
+                                                    text: item.label;
+                                                    color: is-selected ? #09090b : #a1a1aa;
+                                                    font-size: 10.5px;
+                                                    font-weight: is-selected ? 600 : 500;
+                                                    horizontal-alignment: center;
+                                                    vertical-alignment: center;
+                                                    overflow: elide;
                                                 }
 
                                                 lp-ta := TouchArea {
                                                     mouse-cursor: pointer;
                                                     clicked => {
+                                                        veilx-builtin-selected = false;
                                                         root.assistant-edit-api-key = "";
                                                         last-committed-api-key = "";
                                                         root.assistant-preset-changed(item.id);
@@ -3307,12 +3402,8 @@ export component SettingsWindow inherits Window {
                                             }
                                         }
                                     }
-                                }
 
-                                if !is-local: HorizontalLayout {
-                                    alignment: start;
-
-                                    Rectangle {
+                                    if !is-local: Rectangle {
                                         height: 30px;
                                         border-radius: 15px;
                                         background: root.surface-bg;
@@ -3333,6 +3424,8 @@ export component SettingsWindow inherits Window {
                                                 { id: 6, label: "Özel" },
                                             ]: Rectangle {
                                                 property <bool> is-selected: root.assistant-edit-preset == item.id;
+                                                horizontal-stretch: item.id == 5 ? 1.45 : 1;
+                                                min-width: 0px;
                                                 height: 24px;
                                                 border-radius: 12px;
                                                 background: is-selected
@@ -3340,18 +3433,14 @@ export component SettingsWindow inherits Window {
                                                     : (cp-ta.has-hover ? #ffffff14 : transparent);
                                                 animate background { duration: 110ms; easing: ease-out; }
 
-                                                HorizontalLayout {
-                                                    padding-left: 9px;
-                                                    padding-right: 9px;
-                                                    alignment: center;
-
-                                                    Text {
-                                                        text: item.label;
-                                                        color: is-selected ? #09090b : #a1a1aa;
-                                                        font-size: 11px;
-                                                        font-weight: is-selected ? 600 : 500;
-                                                        vertical-alignment: center;
-                                                    }
+                                                Text {
+                                                    text: item.label;
+                                                    color: is-selected ? #09090b : #a1a1aa;
+                                                    font-size: 10px;
+                                                    font-weight: is-selected ? 600 : 500;
+                                                    horizontal-alignment: center;
+                                                    vertical-alignment: center;
+                                                    overflow: elide;
                                                 }
 
                                                 cp-ta := TouchArea {
@@ -3368,135 +3457,196 @@ export component SettingsWindow inherits Window {
                                 }
                             }
 
-                            // 3. Endpoint
-                            VerticalLayout {
-                                spacing: 5px;
+                            // Built-in VeilX Local Model Card (hides Endpoint, Model, Test)
+                            if is-local && veilx-builtin-selected: Rectangle {
+                                border-radius: 10px;
+                                background: root.surface-bg;
+                                border-width: 1px;
+                                border-color: root.surface-border;
 
-                                Text {
-                                    text: "Endpoint";
-                                    color: #a1a1aa;
-                                    font-size: 11.5px;
-                                    font-weight: 500;
-                                }
+                                HorizontalLayout {
+                                    padding: 12px;
+                                    spacing: 12px;
+                                    alignment: space-between;
 
-                                SettingsLineEdit {
-                                    text <=> root.assistant-edit-base-url;
-                                    placeholder-text: is-local ? "http://127.0.0.1:11434/v1" : "https://api.openai.com/v1";
-                                    card-bg: root.surface-bg;
-                                    border-col: root.surface-border;
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        min-width: 0px;
+                                        spacing: 3px;
+
+                                        Text {
+                                            text: "VeilX Dahili Model";
+                                            color: #f4f4f6;
+                                            font-size: 12.5px;
+                                            font-weight: 600;
+                                        }
+
+                                        Text {
+                                            text: "Harici sunucu gerekmez — yerel model otomatik indirilir ve optimize çalışır.";
+                                            color: #8e8e98;
+                                            font-size: 11px;
+                                            wrap: word-wrap;
+                                        }
+                                    }
+
+                                    Rectangle {
+                                        y: (parent.height - self.height) / 2;
+                                        height: 28px;
+                                        width: vx-btn-lbl.preferred-width + 20px;
+                                        border-radius: 14px;
+                                        background: #ffffff10;
+                                        border-width: 1px;
+                                        border-color: #ffffff1c;
+                                        opacity: 0.65;
+
+                                        vx-btn-lbl := Text {
+                                            text: "Modeli İndir · Yakında";
+                                            color: #d4d4d8;
+                                            font-size: 10.5px;
+                                            font-weight: 600;
+                                            horizontal-alignment: center;
+                                            vertical-alignment: center;
+                                        }
+                                    }
                                 }
                             }
 
-                            // 4. API Anahtarı (Bulut veya Local -> Özel; Model alanının üstünde)
-                            if show-api-key: VerticalLayout {
-                                spacing: 5px;
+                            // Row 2: Endpoint (full-width in Local; 50/50 with API Key in Cloud or Local->Özel)
+                            if !(is-local && veilx-builtin-selected): HorizontalLayout {
+                                spacing: 10px;
 
-                                Text {
-                                    text: "API Anahtarı";
-                                    color: #a1a1aa;
-                                    font-size: 11.5px;
-                                    font-weight: 500;
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    min-width: 0px;
+                                    spacing: 4px;
+
+                                    Text {
+                                        text: "Endpoint";
+                                        color: #a1a1aa;
+                                        font-size: 11px;
+                                        font-weight: 500;
+                                    }
+
+                                    SettingsLineEdit {
+                                        text <=> root.assistant-edit-base-url;
+                                        placeholder-text: is-local ? "http://127.0.0.1:11434/v1" : "https://api.openai.com/v1";
+                                        card-bg: root.surface-bg;
+                                        border-col: root.surface-border;
+                                    }
                                 }
 
-                                HorizontalLayout {
-                                    spacing: 6px;
+                                if show-api-key: VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    min-width: 0px;
+                                    spacing: 4px;
 
-                                    Rectangle {
-                                        horizontal-stretch: 1;
-                                        min-width: 0px;
-                                        height: 30px;
-                                        border-radius: 7px;
-                                        background: root.surface-bg;
-                                        border-width: 1px;
-                                        border-color: api-key-ti.has-focus ? #ffffff66 : rgba(255, 255, 255, 0.07);
+                                    Text {
+                                        text: "API Anahtarı";
+                                        color: #a1a1aa;
+                                        font-size: 11px;
+                                        font-weight: 500;
+                                    }
 
-                                        HorizontalLayout {
-                                            padding-left: 9px;
-                                            padding-right: 9px;
+                                    HorizontalLayout {
+                                        spacing: 6px;
 
-                                            Rectangle {
-                                                horizontal-stretch: 1;
-                                                min-width: 0px;
-                                                clip: true;
-                                                background: transparent;
+                                        Rectangle {
+                                            horizontal-stretch: 1;
+                                            min-width: 0px;
+                                            height: 30px;
+                                            border-radius: 7px;
+                                            background: root.surface-bg;
+                                            border-width: 1px;
+                                            border-color: api-key-ti.has-focus ? #ffffff66 : rgba(255, 255, 255, 0.07);
 
-                                                if root.assistant-edit-api-key == "" && root.assistant-edit-has-key && !api-key-ti.has-focus: Text {
-                                                    width: 100%;
-                                                    height: 100%;
-                                                    text: "••••••••••••";
-                                                    color: #f4f4f6;
-                                                    font-size: 12.5px;
-                                                    letter-spacing: 1px;
-                                                    vertical-alignment: center;
-                                                    overflow: elide;
-                                                }
+                                            HorizontalLayout {
+                                                padding-left: 9px;
+                                                padding-right: 9px;
 
-                                                if root.assistant-edit-api-key == "" && (!root.assistant-edit-has-key || api-key-ti.has-focus): Text {
-                                                    width: 100%;
-                                                    height: 100%;
-                                                    text: "API anahtarını girin";
-                                                    color: #71717a;
-                                                    font-size: 11.5px;
-                                                    vertical-alignment: center;
-                                                    overflow: elide;
-                                                }
+                                                Rectangle {
+                                                    horizontal-stretch: 1;
+                                                    min-width: 0px;
+                                                    clip: true;
+                                                    background: transparent;
 
-                                                api-key-ti := TextInput {
-                                                    width: 100%;
-                                                    height: 100%;
-                                                    text <=> root.assistant-edit-api-key;
-                                                    input-type: InputType.password;
-                                                    color: #f4f4f6;
-                                                    font-size: 11.5px;
-                                                    vertical-alignment: center;
-                                                    single-line: true;
-                                                    accepted => {
-                                                        if (!is-local && self.text != "" && self.text != last-committed-api-key) {
-                                                            last-committed-api-key = self.text;
-                                                            root.assistant-api-key-committed(
-                                                                root.assistant-edit-base-url,
-                                                                self.text,
-                                                            );
-                                                        }
+                                                    if root.assistant-edit-api-key == "" && root.assistant-edit-has-key && !api-key-ti.has-focus: Text {
+                                                        width: 100%;
+                                                        height: 100%;
+                                                        text: "••••••••••••";
+                                                        color: #f4f4f6;
+                                                        font-size: 12.5px;
+                                                        letter-spacing: 1px;
+                                                        vertical-alignment: center;
+                                                        overflow: elide;
                                                     }
-                                                    changed has-focus => {
-                                                        if (!self.has-focus && !is-local && self.text != "" && self.text != last-committed-api-key) {
-                                                            last-committed-api-key = self.text;
-                                                            root.assistant-api-key-committed(
-                                                                root.assistant-edit-base-url,
-                                                                self.text,
-                                                            );
+
+                                                    if root.assistant-edit-api-key == "" && (!root.assistant-edit-has-key || api-key-ti.has-focus): Text {
+                                                        width: 100%;
+                                                        height: 100%;
+                                                        text: "API anahtarını girin";
+                                                        color: #71717a;
+                                                        font-size: 11.5px;
+                                                        vertical-alignment: center;
+                                                        overflow: elide;
+                                                    }
+
+                                                    api-key-ti := TextInput {
+                                                        width: 100%;
+                                                        height: 100%;
+                                                        text <=> root.assistant-edit-api-key;
+                                                        input-type: InputType.password;
+                                                        color: #f4f4f6;
+                                                        font-size: 11.5px;
+                                                        vertical-alignment: center;
+                                                        single-line: true;
+                                                        accepted => {
+                                                            if (!is-local && self.text != "" && self.text != last-committed-api-key) {
+                                                                last-committed-api-key = self.text;
+                                                                root.assistant-api-key-committed(
+                                                                    root.assistant-edit-base-url,
+                                                                    self.text,
+                                                                );
+                                                            }
+                                                        }
+                                                        changed has-focus => {
+                                                            if (!self.has-focus && !is-local && self.text != "" && self.text != last-committed-api-key) {
+                                                                last-committed-api-key = self.text;
+                                                                root.assistant-api-key-committed(
+                                                                    root.assistant-edit-base-url,
+                                                                    self.text,
+                                                                );
+                                                            }
                                                         }
                                                     }
                                                 }
                                             }
                                         }
-                                    }
 
-                                    if root.assistant-edit-has-key: VeilPillButton {
-                                        horizontal-stretch: 0;
-                                        label: "Sil";
-                                        primary: false;
-                                        height: 30px;
-                                        font-sz: 11.5px;
-                                        pad-h: 12px;
-                                        clicked => {
-                                            root.assistant-edit-api-key = "";
-                                            last-committed-api-key = "";
-                                            root.assistant-clear-api-key();
+                                        if root.assistant-edit-has-key: VeilPillButton {
+                                            horizontal-stretch: 0;
+                                            label: "Sil";
+                                            primary: false;
+                                            height: 30px;
+                                            font-sz: 11px;
+                                            pad-h: 10px;
+                                            clicked => {
+                                                root.assistant-edit-api-key = "";
+                                                last-committed-api-key = "";
+                                                root.assistant-clear-api-key();
+                                            }
                                         }
                                     }
                                 }
                             }
 
-                            // 5. Model (İmleçsiz Tıklanabilir Seçici + 34x34 Senkron İkon Butonu)
-                            VerticalLayout {
-                                spacing: 5px;
+                            // Row 3: Full-width Model selector + refresh button
+                            if !(is-local && veilx-builtin-selected): VerticalLayout {
+                                spacing: 4px;
 
                                 Text {
                                     text: "Model";
                                     color: #a1a1aa;
-                                    font-size: 11.5px;
+                                    font-size: 11px;
                                     font-weight: 500;
                                 }
 
@@ -3516,9 +3666,9 @@ export component SettingsWindow inherits Window {
                                         animate background, border-color { duration: 120ms; easing: ease-out; }
 
                                         HorizontalLayout {
-                                            padding-left: 11px;
+                                            padding-left: 10px;
                                             padding-right: 10px;
-                                            spacing: 8px;
+                                            spacing: 6px;
                                             alignment: space-between;
 
                                             Text {
@@ -3528,15 +3678,15 @@ export component SettingsWindow inherits Window {
                                                     ? root.assistant-edit-model
                                                     : root.assistant-model-placeholder;
                                                 color: root.assistant-edit-model != "" ? #f4f4f6 : #71717a;
-                                                font-size: 12px;
+                                                font-size: 11.5px;
                                                 font-weight: root.assistant-edit-model != "" ? 500 : 400;
                                                 vertical-alignment: center;
                                                 overflow: elide;
                                             }
 
                                             ChevronDownIcon {
-                                                width: 13px;
-                                                height: 13px;
+                                                width: 12px;
+                                                height: 12px;
                                                 y: (parent.height - self.height) / 2;
                                                 icon-color: model-select-ta.has-hover ? #f4f4f6 : #a1a1aa;
                                             }
@@ -3572,7 +3722,6 @@ export component SettingsWindow inherits Window {
                                                     padding: 5px;
                                                     spacing: 5px;
 
-                                                    // Fixed search input at top of dropdown
                                                     Rectangle {
                                                         height: 28px;
                                                         border-radius: 6px;
@@ -3684,7 +3833,7 @@ export component SettingsWindow inherits Window {
                                                     }
 
                                                     if root.assistant-filtered-models.length > 0: Flickable {
-                                                        height: Math.min(200px, models-list-col.preferred-height);
+                                                        height: Math.min(180px, models-list-col.preferred-height);
                                                         content-width: self.width;
                                                         content-height: models-list-col.preferred-height;
                                                         interactive: true;
@@ -3742,7 +3891,6 @@ export component SettingsWindow inherits Window {
                                         }
                                     }
 
-                                    // 34x34 Senkron / Yenileme İkon Butonu
                                     Rectangle {
                                         horizontal-stretch: 0;
                                         width: 34px;
@@ -3756,11 +3904,10 @@ export component SettingsWindow inherits Window {
                                             ? #ffffff2e
                                             : rgba(255, 255, 255, 0.07);
                                         opacity: root.assistant-scanning ? 0.45 : 1.0;
-                                        animate background, border-color, opacity { duration: 120ms; easing: ease-out; }
 
                                         RefreshIcon {
-                                            width: 15px;
-                                            height: 15px;
+                                            width: 14px;
+                                            height: 14px;
                                             x: (parent.width - self.width) / 2;
                                             y: (parent.height - self.height) / 2;
                                             icon-color: (!root.assistant-scanning && refresh-ta.has-hover)
@@ -3785,23 +3932,21 @@ export component SettingsWindow inherits Window {
                                 if root.assistant-scan-message != "": Text {
                                     text: root.assistant-scan-message;
                                     color: root.assistant-discovered-models.length > 0 ? #86efac : #8e8e98;
-                                    font-size: 11px;
+                                    font-size: 10.5px;
                                     overflow: elide;
                                 }
                             }
 
-                            VeilDivider { divider-color: root.surface-border; }
-
-                            // 6. Alt Eylem Satırı
-                            HorizontalLayout {
+                            // Action Row: Kaydet + Bağlantıyı Test Et + Inline Status
+                            if !(is-local && veilx-builtin-selected): HorizontalLayout {
                                 spacing: 8px;
                                 alignment: start;
 
                                 VeilPillButton {
                                     label: "Kaydet";
                                     primary: true;
-                                    height: 32px;
-                                    font-sz: 12px;
+                                    height: 30px;
+                                    font-sz: 11.5px;
                                     pad-h: 16px;
                                     clicked => {
                                         root.assistant-save(
@@ -3816,8 +3961,8 @@ export component SettingsWindow inherits Window {
                                 VeilPillButton {
                                     label: root.assistant-test-status == 1 ? "Test Ediliyor..." : "Bağlantıyı Test Et";
                                     primary: false;
-                                    height: 32px;
-                                    font-sz: 12px;
+                                    height: 30px;
+                                    font-sz: 11.5px;
                                     pad-h: 14px;
                                     clicked => {
                                         if (root.assistant-test-status != 1) {
@@ -3829,35 +3974,430 @@ export component SettingsWindow inherits Window {
                                         }
                                     }
                                 }
+
+                                if root.assistant-test-message != "": Rectangle {
+                                    horizontal-stretch: 1;
+                                    min-width: 0px;
+                                    height: 30px;
+                                    border-radius: 7px;
+                                    background: root.assistant-test-status == 2 ? #22c55e20
+                                        : root.assistant-test-status == 3 ? #ef444422
+                                        : #ffffff10;
+                                    border-width: 1px;
+                                    border-color: root.assistant-test-status == 2 ? #22c55e44
+                                        : root.assistant-test-status == 3 ? #ef444444
+                                        : #ffffff1a;
+
+                                    HorizontalLayout {
+                                        padding-left: 10px;
+                                        padding-right: 10px;
+
+                                        Text {
+                                            horizontal-stretch: 1;
+                                            min-width: 0px;
+                                            text: root.assistant-test-message;
+                                            color: root.assistant-test-status == 2 ? #86efac
+                                                : root.assistant-test-status == 3 ? #fca5a5
+                                                : #d4d4d8;
+                                            font-size: 11px;
+                                            font-weight: 500;
+                                            vertical-alignment: center;
+                                            overflow: elide;
+                                        }
+                                    }
+                                }
                             }
+                        }
+                    }
 
-                            if root.assistant-test-message != "": Rectangle {
-                                height: 30px;
-                                border-radius: 7px;
-                                background: root.assistant-test-status == 2 ? #22c55e20
-                                    : root.assistant-test-status == 3 ? #ef444422
-                                    : #ffffff10;
-                                border-width: 1px;
-                                border-color: root.assistant-test-status == 2 ? #22c55e44
-                                    : root.assistant-test-status == 3 ? #ef444444
-                                    : #ffffff1a;
+                    // Standalone Framed Sesli Asistan (Hey Veil) Card (below LLM card)
+                    Rectangle {
+                        border-radius: 12px;
+                        background: root.surface-theme == 0
+                            ? @linear-gradient(180deg, #121215 0%, #0a0a0c 100%)
+                            : @linear-gradient(180deg, root.surface-card-bg.brighter(0.12) 0%, root.surface-card-bg.darker(0.18) 100%);
+                        border-width: 1px;
+                        border-color: @linear-gradient(180deg, rgba(255, 255, 255, 0.11) 0%, rgba(255, 255, 255, 0.03) 45%, rgba(255, 255, 255, 0.0) 100%);
 
-                                HorizontalLayout {
-                                    padding-left: 10px;
-                                    padding-right: 10px;
+                        VerticalLayout {
+                            padding: 12px;
+                            spacing: 10px;
+
+                            // Single compact header + toggle row when disabled
+                            HorizontalLayout {
+                                spacing: 12px;
+                                alignment: space-between;
+
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    min-width: 0px;
+                                    spacing: 2px;
 
                                     Text {
-                                        horizontal-stretch: 1;
-                                        min-width: 0px;
-                                        text: root.assistant-test-message;
-                                        color: root.assistant-test-status == 2 ? #86efac
-                                            : root.assistant-test-status == 3 ? #fca5a5
-                                            : #d4d4d8;
-                                        font-size: 11.5px;
-                                        font-weight: 500;
-                                        vertical-alignment: center;
+                                        text: "Sesli Asistan (Hey Veil)";
+                                        color: #f4f4f6;
+                                        font-size: 13.5px;
+                                        font-weight: 600;
+                                    }
+
+                                    Text {
+                                        text: root.voice-status-label;
+                                        color: root.voice-enabled && root.voice-pack-ready ? #86efac : #8e8e98;
+                                        font-size: 11px;
                                         overflow: elide;
                                     }
+                                }
+
+                                VeilToggle {
+                                    checked: root.voice-enabled;
+                                    y: (parent.height - self.height) / 2;
+                                    toggled => { root.voice-toggle-enabled(); }
+                                }
+                            }
+
+                            // Conditional Voice Assistant Sub-Settings (strictly hidden when voice-enabled == false)
+                            if root.voice-enabled: VerticalLayout {
+                                spacing: 10px;
+
+                                VeilDivider { divider-color: root.surface-border; }
+
+                                // Voice Pack Row
+                                VerticalLayout {
+                                    spacing: 6px;
+
+                                    HorizontalLayout {
+                                        spacing: 10px;
+                                        alignment: space-between;
+
+                                        VerticalLayout {
+                                            horizontal-stretch: 1;
+                                            min-width: 0px;
+                                            spacing: 2px;
+
+                                            Text {
+                                                text: "Voice Pack Modelleri";
+                                                color: #f4f4f6;
+                                                font-size: 12px;
+                                                font-weight: 600;
+                                            }
+
+                                            Text {
+                                                text: root.voice-pack-ready
+                                                    ? "Tüm ONNX modelleri hazır (%LOCALAPPDATA%\\VeilX\\models\\voice)."
+                                                    : ("Eksik: " + root.voice-pack-missing-text);
+                                                color: root.voice-pack-ready ? #86efac : #a1a1aa;
+                                                font-size: 11px;
+                                                wrap: word-wrap;
+                                            }
+                                        }
+
+                                        if !root.voice-pack-ready: VeilPillButton {
+                                            label: root.voice-pack-downloading ? "İndiriliyor..." : "Voice Pack İndir (~35 MB)";
+                                            primary: true;
+                                            height: 28px;
+                                            font-sz: 11px;
+                                            pad-h: 12px;
+                                            clicked => {
+                                                if (!root.voice-pack-downloading) {
+                                                    root.voice-download-pack();
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    if root.voice-pack-downloading: VerticalLayout {
+                                        spacing: 4px;
+
+                                        Text {
+                                            text: root.voice-pack-download-file + " (" + Math.round(root.voice-pack-download-progress * 100) + "%)";
+                                            color: #d4d4d8;
+                                            font-size: 10.5px;
+                                        }
+
+                                        Rectangle {
+                                            height: 5px;
+                                            border-radius: 2.5px;
+                                            background: #ffffff18;
+
+                                            Rectangle {
+                                                x: 0px;
+                                                y: 0px;
+                                                width: parent.width * clamp(root.voice-pack-download-progress, 0.0, 1.0);
+                                                height: parent.height;
+                                                border-radius: 2.5px;
+                                                background: #ffffff;
+                                            }
+                                        }
+                                    }
+
+                                    if root.voice-pack-message != "": Text {
+                                        text: root.voice-pack-message;
+                                        color: #d4d4d8;
+                                        font-size: 11px;
+                                        wrap: word-wrap;
+                                    }
+                                }
+
+                                VeilDivider { divider-color: root.surface-border; }
+
+                                // Detection & Speaker Lock (2-column)
+                                HorizontalLayout {
+                                    spacing: 12px;
+
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        min-width: 0px;
+                                        spacing: 4px;
+
+                                        HorizontalLayout {
+                                            alignment: space-between;
+                                            Text {
+                                                text: "Uyandırma Eşiği (Hey Veil)";
+                                                color: #d4d4d8;
+                                                font-size: 11.5px;
+                                                font-weight: 500;
+                                            }
+                                            Text {
+                                                text: (root.voice-wakeword-threshold-pct / 100.0);
+                                                color: #a1a1aa;
+                                                font-family: Theme.font-mono;
+                                                font-size: 11px;
+                                            }
+                                        }
+
+                                        VeilSlider {
+                                            minimum: 40;
+                                            maximum: 90;
+                                            value <=> root.voice-wakeword-threshold-pct;
+                                            changed(v) => { root.voice-set-wakeword-threshold(Math.round(v)); }
+                                        }
+                                    }
+
+                                    HorizontalLayout {
+                                        horizontal-stretch: 1;
+                                        min-width: 0px;
+                                        spacing: 8px;
+                                        alignment: space-between;
+
+                                        VerticalLayout {
+                                            horizontal-stretch: 1;
+                                            min-width: 0px;
+                                            spacing: 2px;
+
+                                            Text {
+                                                text: "Sadece Benim Sesim (Beta)";
+                                                color: #f4f4f6;
+                                                font-size: 12px;
+                                                font-weight: 500;
+                                            }
+                                            Text {
+                                                text: "Konuşmacı doğrulama kilidi";
+                                                color: #8e8e98;
+                                                font-size: 10.5px;
+                                                overflow: elide;
+                                            }
+                                        }
+
+                                        VeilToggle {
+                                            checked: root.voice-speaker-lock-enabled;
+                                            y: (parent.height - self.height) / 2;
+                                            toggled => { root.voice-toggle-speaker-lock(); }
+                                        }
+                                    }
+                                }
+
+                                if root.voice-speaker-lock-enabled: VerticalLayout {
+                                    spacing: 4px;
+
+                                    HorizontalLayout {
+                                        alignment: space-between;
+                                        Text {
+                                            text: "Konuşmacı Doğrulama Eşiği";
+                                            color: #d4d4d8;
+                                            font-size: 11.5px;
+                                        }
+                                        Text {
+                                            text: (root.voice-speaker-threshold-pct / 100.0);
+                                            color: #a1a1aa;
+                                            font-family: Theme.font-mono;
+                                            font-size: 11px;
+                                        }
+                                    }
+
+                                    VeilSlider {
+                                        minimum: 35;
+                                        maximum: 75;
+                                        value <=> root.voice-speaker-threshold-pct;
+                                        changed(v) => { root.voice-set-speaker-threshold(Math.round(v)); }
+                                    }
+                                }
+
+                                if !root.voice-enroll-active: HorizontalLayout {
+                                    spacing: 8px;
+                                    alignment: start;
+
+                                    VeilPillButton {
+                                        label: root.voice-has-voiceprint ? "Sesimi Yeniden Tanıt (4 Adım)" : "Sesimi Tanıt (4 Adım)";
+                                        primary: true;
+                                        height: 28px;
+                                        font-sz: 11px;
+                                        pad-h: 12px;
+                                        clicked => { root.voice-enroll-start(); }
+                                    }
+
+                                    if root.voice-has-voiceprint: VeilPillButton {
+                                        label: "Ses Profilini Sil";
+                                        height: 28px;
+                                        font-sz: 11px;
+                                        pad-h: 12px;
+                                        clicked => { root.voice-delete-voiceprint(); }
+                                    }
+                                }
+
+                                if root.voice-enroll-active: Rectangle {
+                                    border-radius: 9px;
+                                    background: #ffffff08;
+                                    border-width: 1px;
+                                    border-color: #ffffff18;
+
+                                    VerticalLayout {
+                                        padding: 10px;
+                                        spacing: 6px;
+
+                                        Text {
+                                            text: "Adım " + (root.voice-enroll-step + 1) + " / 4";
+                                            color: #a1a1aa;
+                                            font-size: 10.5px;
+                                            font-weight: 600;
+                                        }
+
+                                        Text {
+                                            text: "\"" + root.voice-enroll-prompt + "\"";
+                                            color: #f4f4f6;
+                                            font-size: 12px;
+                                            font-weight: 500;
+                                            wrap: word-wrap;
+                                        }
+
+                                        HorizontalLayout {
+                                            spacing: 8px;
+                                            alignment: start;
+
+                                            VeilPillButton {
+                                                label: root.voice-enroll-recording ? "Kaydı Bitir" : "Kaydet";
+                                                primary: true;
+                                                height: 28px;
+                                                font-sz: 11px;
+                                                pad-h: 14px;
+                                                clicked => { root.voice-enroll-toggle-record(); }
+                                            }
+
+                                            VeilPillButton {
+                                                label: "İptal";
+                                                height: 28px;
+                                                font-sz: 11px;
+                                                pad-h: 12px;
+                                                clicked => { root.voice-enroll-cancel(); }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                if root.voice-enroll-status != "": Text {
+                                    text: root.voice-enroll-status;
+                                    color: #d4d4d8;
+                                    font-size: 11px;
+                                    wrap: word-wrap;
+                                }
+
+                                VeilDivider { divider-color: root.surface-border; }
+
+                                // Cloud STT (2-column Base URL + Model)
+                                Text {
+                                    text: "Bulut STT (Whisper / Groq)";
+                                    color: #f4f4f6;
+                                    font-size: 12px;
+                                    font-weight: 600;
+                                }
+
+                                HorizontalLayout {
+                                    spacing: 10px;
+
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        min-width: 0px;
+                                        spacing: 4px;
+                                        Text {
+                                            text: "Base URL";
+                                            color: #a1a1aa;
+                                            font-size: 11px;
+                                        }
+                                        SettingsLineEdit {
+                                            text <=> root.voice-stt-base-url;
+                                            placeholder-text: "https://api.groq.com/openai/v1";
+                                            card-bg: root.surface-bg;
+                                            border-col: root.surface-border;
+                                        }
+                                    }
+
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        min-width: 0px;
+                                        spacing: 4px;
+                                        Text {
+                                            text: "Model";
+                                            color: #a1a1aa;
+                                            font-size: 11px;
+                                        }
+                                        SettingsLineEdit {
+                                            text <=> root.voice-stt-model;
+                                            placeholder-text: "whisper-large-v3-turbo";
+                                            card-bg: root.surface-bg;
+                                            border-col: root.surface-border;
+                                        }
+                                    }
+                                }
+
+                                HorizontalLayout {
+                                    spacing: 8px;
+
+                                    SettingsLineEdit {
+                                        horizontal-stretch: 1;
+                                        text <=> root.voice-stt-api-key;
+                                        placeholder-text: root.voice-stt-has-key ? "STT API Anahtarı kayıtlı (değiştirmek için yazın)" : "STT API Anahtarı (gsk_...)";
+                                        card-bg: root.surface-bg;
+                                        border-col: root.surface-border;
+                                    }
+
+                                    VeilPillButton {
+                                        label: "Kaydet";
+                                        primary: true;
+                                        height: 30px;
+                                        font-sz: 11px;
+                                        pad-h: 14px;
+                                        clicked => {
+                                            root.voice-stt-save(
+                                                root.voice-stt-base-url,
+                                                root.voice-stt-model,
+                                                root.voice-stt-api-key,
+                                            );
+                                        }
+                                    }
+
+                                    if root.voice-stt-has-key: VeilPillButton {
+                                        label: "Sil";
+                                        height: 30px;
+                                        font-sz: 11px;
+                                        pad-h: 10px;
+                                        clicked => { root.voice-stt-clear-key(); }
+                                    }
+                                }
+
+                                if root.voice-stt-status != "": Text {
+                                    text: root.voice-stt-status;
+                                    color: #d4d4d8;
+                                    font-size: 11px;
+                                    wrap: word-wrap;
                                 }
                             }
                         }
@@ -3872,6 +4412,106 @@ export component SettingsWindow inherits Window {
                 content-height: assistant-flick.content-height;
                 viewport-height: assistant-flick.height;
                 content-y: assistant-flick.content-y;
+            }
+        }
+
+        // === CATEGORY 7: MINIMAL SINGLE-CARD OVERVIEW FOR DIRECT-ACTION DOCK TABS ===
+        if root.active-category == 7: Rectangle {
+            x: 0px;
+            y: root.content-y;
+            width: parent.width;
+            height: parent.height - root.content-y - root.footer-h;
+            background: root.surface-bg;
+            clip: true;
+
+            VerticalLayout {
+                width: parent.width;
+                padding-left: 20px;
+                padding-right: 22px;
+                padding-top: 12px;
+                padding-bottom: 18px;
+                alignment: start;
+
+                Rectangle {
+                    border-radius: 12px;
+                    background: root.surface-theme == 0
+                        ? @linear-gradient(180deg, #111114 0%, #0a0a0c 100%)
+                        : @linear-gradient(180deg, root.surface-card-bg.brighter(0.10) 0%, root.surface-card-bg.darker(0.14) 100%);
+                    border-width: 1px;
+                    border-color: @linear-gradient(180deg, rgba(255, 255, 255, 0.11) 0%, rgba(255, 255, 255, 0.03) 45%, rgba(255, 255, 255, 0.0) 100%);
+
+                    VerticalLayout {
+                        padding: 16px;
+                        spacing: 6px;
+
+                        Text {
+                            text: root.preview-tab == 1 ? "Dosya Rafı"
+                                : root.preview-tab == 2 ? "Pano Geçmişi"
+                                : root.preview-tab == 3 ? "Telefon · VeilDeck"
+                                : root.preview-tab == 4 ? "Zamanlayıcı"
+                                : root.preview-tab == 5 ? "Deck & Hızlı Başlatıcı"
+                                : root.preview-tab == 8 ? "Kontrol Paneli"
+                                : root.preview-tab == 9 ? "Ses Merkezi"
+                                : root.preview-tab == 10 ? "Hızlı Bağlantılar"
+                                : "Bildirim Merkezi";
+                            color: #f4f4f6;
+                            font-family: Theme.font-display;
+                            font-size: 16px;
+                            font-weight: 600;
+                        }
+
+                        Text {
+                            text: root.preview-tab == 1
+                                ? "Dosyaları çentiğe sürükleyip geçici olarak tutabilir, dışarı sürükleyebilir veya QR ile telefona gönderebilirsiniz."
+                                : root.preview-tab == 2
+                                ? "Kopyalanan metin, link, renk, görsel ve dosyalar yerel olarak listelenir; kartları sabitleyebilir veya tek tıkla kopyalayabilirsiniz."
+                                : root.preview-tab == 3
+                                ? "Yerel ağ üzerinden QR kodla telefonunuzu dokunmatik kumandaya çevirir; kapalıyken %0 CPU kullanır."
+                                : root.preview-tab == 4
+                                ? "Odak ve Pomodoro geri sayım sayacını doğrudan çentik içinden düzenleyip başlatabilirsiniz."
+                                : root.preview-tab == 5
+                                ? "Ekran görüntüsü, kırpma, kayıt kısayolları ve 6 sabitlenmiş uygulama yuvası doğrudan çentikten yönetilir."
+                                : root.preview-tab == 8
+                                ? "Parlaklık, ses, Wi-Fi, Bluetooth, Gece Işığı, Odak ve Güç Modu kontrolleri yalnızca sekme açıkken güncellenir."
+                                : root.preview-tab == 9
+                                ? "Hoparlör ve mikrofon cihazını değiştirebilir, canlı geri dinleme ile mikrofon testi yapabilir ve kamerayı açabilirsiniz."
+                                : root.preview-tab == 10
+                                ? "Sık ziyaret edilen siteleri çentik içindeki \"+ Site Ekle\" kartından ekleyip tek tıkla açabilirsiniz."
+                                : "Asistan, sesli komut ve dosya rafı olayları burada toplanır; sekmeyi açtığınızda okunmamış göstergesi temizlenir.";
+                            color: #8e8e98;
+                            font-size: 12px;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+            }
+        }
+
+        // === SUBTLE CENTERED BOTTOM FOOTER (28px) ===
+        Rectangle {
+            x: 0px;
+            y: parent.height - root.footer-h;
+            width: parent.width;
+            height: root.footer-h;
+            background: root.surface-bg;
+
+            VeilDivider {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                divider-color: root.surface-border;
+            }
+
+            Text {
+                width: 100%;
+                height: 100%;
+                text: "VeilX " + root.app-version + " · Criyus";
+                color: #a1a1aa;
+                opacity: 0.55;
+                font-size: 10.5px;
+                font-weight: 500;
+                horizontal-alignment: center;
+                vertical-alignment: center;
             }
         }
     }

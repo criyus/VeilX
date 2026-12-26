@@ -8,6 +8,8 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+cpal = "0.18"
+ringbuf = "0.6"
 veil-core = { path = "../veil-core" }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ["rt", "sync"] }
