@@ -6,6 +6,8 @@ use thiserror::Error;
 use tray_icon::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
 
+use crate::voice_bridge::{VoiceSyncPayload, VoiceSyncStatusTarget};
+
 pub const ID_TOGGLE_VISIBILITY: &str = "tray.toggle_visibility";
 pub const ID_TOGGLE_GAME_STRIP: &str = "tray.toggle_game_strip";
 pub const ID_TOGGLE_MIC: &str = "tray.toggle_mic";
@@ -164,6 +166,7 @@ pub enum TrayUiMessage {
         result: Result<AssistantCallSuccess, String>,
         system_snapshot: Option<(veil_win32::SystemStatsSnapshot, veil_win32::SystemPowerInfo)>,
         controls_snapshot: Option<veil_win32::ControlsSnapshot>,
+        resolved_weather: Option<veil_stats::AssistantWeatherResolution>,
     },
     ControlsTabVisibilityChanged(bool),
     ControlsSyncTick,
@@ -230,6 +233,11 @@ pub enum TrayUiMessage {
         model: String,
         api_key: String,
     },
+    AssistantSaveAndTest {
+        base_url: String,
+        model: String,
+        api_key: String,
+    },
     AssistantClearApiKey,
     AssistantTestConfig {
         base_url: String,
@@ -241,6 +249,12 @@ pub enum TrayUiMessage {
         result: AssistantTestResult,
     },
     VoiceEventReceived(veil_voice::VoiceEvent),
+    VoiceEngineSynced {
+        generation: u64,
+        status_target: VoiceSyncStatusTarget,
+        pre_message: Option<String>,
+        result: Result<Option<VoiceSyncPayload>, String>,
+    },
     VoiceManualTriggerPressed,
     VoiceClearRejectedPill,
     VoiceToggleEnabled,
@@ -269,6 +283,24 @@ pub enum TrayUiMessage {
         api_key: String,
     },
     VoiceSttClearKey,
+    VoiceSttModeChanged(i32),
+    VoiceSttProviderChanged(i32),
+    VoiceLocalSttDownload,
+    VoiceLocalSttDownloadProgress(veil_voice::stt::LocalWhisperDownloadProgress),
+    VoiceLocalSttDownloadCompleted(Result<(), String>),
+    VoiceLocalSttDownloadCancel,
+    VoiceLocalSttModelChanged(i32),
+    VoiceLocalSttIdleTimeoutChanged(i32),
+    VoiceLocalSttRemove,
+    LocalLlmDownload,
+    LocalLlmDownloadProgress(veil_stats::LocalLlmDownloadProgress),
+    LocalLlmDownloadCompleted(Result<(), String>),
+    LocalLlmDownloadCancel,
+    LocalLlmPickGguf,
+    LocalLlmGgufPicked(PathBuf),
+    LocalLlmToggleUnloadOnGame,
+    LocalLlmIdleTimeoutChanged(i32),
+    LocalLlmRemove,
 }
 
 impl TrayUiMessage {
@@ -399,10 +431,12 @@ impl TrayUiMessage {
             Self::AssistantModelsScanned { .. } => "AssistantModelsScanned",
             Self::AssistantModelFilterChanged(_) => "AssistantModelFilterChanged",
             Self::AssistantSaveConfig { .. } => "AssistantSaveConfig",
+            Self::AssistantSaveAndTest { .. } => "AssistantSaveAndTest",
             Self::AssistantClearApiKey => "AssistantClearApiKey",
             Self::AssistantTestConfig { .. } => "AssistantTestConfig",
             Self::AssistantTestCompleted { .. } => "AssistantTestCompleted",
             Self::VoiceEventReceived(_) => "VoiceEventReceived",
+            Self::VoiceEngineSynced { .. } => "VoiceEngineSynced",
             Self::VoiceManualTriggerPressed => "VoiceManualTriggerPressed",
             Self::VoiceClearRejectedPill => "VoiceClearRejectedPill",
             Self::VoiceToggleEnabled => "VoiceToggleEnabled",
@@ -424,6 +458,24 @@ impl TrayUiMessage {
             Self::VoiceDeleteVoiceprint => "VoiceDeleteVoiceprint",
             Self::VoiceSttSave { .. } => "VoiceSttSave",
             Self::VoiceSttClearKey => "VoiceSttClearKey",
+            Self::VoiceSttModeChanged(_) => "VoiceSttModeChanged",
+            Self::VoiceSttProviderChanged(_) => "VoiceSttProviderChanged",
+            Self::VoiceLocalSttDownload => "VoiceLocalSttDownload",
+            Self::VoiceLocalSttDownloadProgress(_) => "VoiceLocalSttDownloadProgress",
+            Self::VoiceLocalSttDownloadCompleted(_) => "VoiceLocalSttDownloadCompleted",
+            Self::VoiceLocalSttDownloadCancel => "VoiceLocalSttDownloadCancel",
+            Self::VoiceLocalSttModelChanged(_) => "VoiceLocalSttModelChanged",
+            Self::VoiceLocalSttIdleTimeoutChanged(_) => "VoiceLocalSttIdleTimeoutChanged",
+            Self::VoiceLocalSttRemove => "VoiceLocalSttRemove",
+            Self::LocalLlmDownload => "LocalLlmDownload",
+            Self::LocalLlmDownloadProgress(_) => "LocalLlmDownloadProgress",
+            Self::LocalLlmDownloadCompleted(_) => "LocalLlmDownloadCompleted",
+            Self::LocalLlmDownloadCancel => "LocalLlmDownloadCancel",
+            Self::LocalLlmPickGguf => "LocalLlmPickGguf",
+            Self::LocalLlmGgufPicked(_) => "LocalLlmGgufPicked",
+            Self::LocalLlmToggleUnloadOnGame => "LocalLlmToggleUnloadOnGame",
+            Self::LocalLlmIdleTimeoutChanged(_) => "LocalLlmIdleTimeoutChanged",
+            Self::LocalLlmRemove => "LocalLlmRemove",
         }
     }
 }

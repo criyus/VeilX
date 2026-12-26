@@ -26,6 +26,11 @@ hex = "0.4.3"
 i-slint-backend-winit = { version = "1.19.0", default-features = false, features = [
     "renderer-skia",
     "raw-window-handle-06",
+    "unstable-wgpu-30",
+] }
+i-slint-core = { version = "1.19.0", default-features = false, features = [
+    "std",
+    "unstable-wgpu-30",
 ] }
 image = { version = "0.25.10", default-features = false, features = ["png"] }
 local-ip-address = "0.6.13"
@@ -44,6 +49,7 @@ slint = { version = "1.19.0", default-features = false, features = [
     "compat-1-2",
     "raw-window-handle-06",
     "unstable-winit-030",
+    "unstable-wgpu-30",
 ] }
 slint-build = "1.19.0"
 sysinfo = { version = "0.40.4", default-features = false, features = ["system", "network"] }

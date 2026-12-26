@@ -36,6 +36,232 @@ fn default_voice_stt_model() -> String {
     DEFAULT_VOICE_STT_MODEL.to_owned()
 }
 
+/// Speech-to-Text (STT) credential and backend routing strategy for voice commands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SttMode {
+    /// Automatically reuses the active Assistant's saved OpenAI or Groq API key when available;
+    /// falls back to the dedicated cloud STT key if present.
+    #[default]
+    AutoFromAssistant,
+    /// Uses a dedicated cloud STT provider (`Groq` or `OpenAI`) and its own saved key.
+    DedicatedCloud,
+    /// Reserved for upcoming Phase 3A offline on-device Whisper speech recognition.
+    LocalWhisper,
+}
+
+impl SttMode {
+    /// Converts this mode to a stable UI index (`0=AutoFromAssistant, 1=DedicatedCloud, 2=LocalWhisper`).
+    pub const fn to_index(self) -> i32 {
+        match self {
+            Self::AutoFromAssistant => 0,
+            Self::DedicatedCloud => 1,
+            Self::LocalWhisper => 2,
+        }
+    }
+
+    /// Converts a UI index back into [`SttMode`], defaulting to [`SttMode::AutoFromAssistant`].
+    pub const fn from_index(idx: i32) -> Self {
+        match idx {
+            1 => Self::DedicatedCloud,
+            2 => Self::LocalWhisper,
+            _ => Self::AutoFromAssistant,
+        }
+    }
+}
+
+/// Cloud Whisper provider preset used under [`SttMode::DedicatedCloud`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DedicatedSttProvider {
+    #[default]
+    Groq,
+    OpenAi,
+}
+
+impl DedicatedSttProvider {
+    /// Default OpenAI-compatible transcription API base URL for this STT provider.
+    pub const fn default_base_url(self) -> &'static str {
+        match self {
+            Self::Groq => "https://api.groq.com/openai/v1",
+            Self::OpenAi => "https://api.openai.com/v1",
+        }
+    }
+
+    /// Default Whisper model ID for this STT provider.
+    pub const fn default_model(self) -> &'static str {
+        match self {
+            Self::Groq => "whisper-large-v3-turbo",
+            Self::OpenAi => "whisper-1",
+        }
+    }
+
+    /// Converts provider to UI pill index (`0 = Groq`, `1 = OpenAI`).
+    pub const fn to_index(self) -> i32 {
+        match self {
+            Self::Groq => 0,
+            Self::OpenAi => 1,
+        }
+    }
+
+    /// Converts UI pill index back into [`DedicatedSttProvider`].
+    pub const fn from_index(idx: i32) -> Self {
+        match idx {
+            1 => Self::OpenAi,
+            _ => Self::Groq,
+        }
+    }
+
+    /// Infers the closest dedicated STT provider from a legacy `stt_base_url`.
+    pub fn infer_from_url(url: &str) -> Self {
+        if url.trim().to_ascii_lowercase().contains("api.openai.com") {
+            Self::OpenAi
+        } else {
+            Self::Groq
+        }
+    }
+}
+
+/// Default idle timeout (seconds) before shutting down the local `whisper-server.exe` process
+/// to reclaim 100% of its RAM and CPU (5 minutes).
+pub const DEFAULT_LOCAL_WHISPER_IDLE_TIMEOUT_SECS: u64 = 300;
+/// Minimum allowed idle timeout (30 seconds).
+pub const MIN_LOCAL_WHISPER_IDLE_TIMEOUT_SECS: u64 = 30;
+/// Maximum allowed idle timeout (60 minutes).
+pub const MAX_LOCAL_WHISPER_IDLE_TIMEOUT_SECS: u64 = 3_600;
+/// Default transcription language passed to `whisper-server.exe`.
+pub const DEFAULT_LOCAL_WHISPER_LANGUAGE: &str = "tr";
+
+const fn default_local_whisper_idle_timeout_secs() -> u64 {
+    DEFAULT_LOCAL_WHISPER_IDLE_TIMEOUT_SECS
+}
+
+fn default_local_whisper_language() -> String {
+    DEFAULT_LOCAL_WHISPER_LANGUAGE.to_owned()
+}
+
+/// Quantized GGML Whisper model selectable for offline CPU-only speech-to-text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LocalWhisperModel {
+    /// `ggml-small-q5_1.bin` (~190 MB) — fast, accurate, low RAM.
+    #[default]
+    SmallQ5,
+    /// `ggml-large-v3-turbo-q5_0.bin` (~574 MB) — higher accuracy, larger download.
+    LargeV3TurboQ5,
+}
+
+impl LocalWhisperModel {
+    /// Exact GGML model filename stored under `%LOCALAPPDATA%\VeilX\models\stt\`.
+    pub const fn file_name(self) -> &'static str {
+        match self {
+            Self::SmallQ5 => "ggml-small-q5_1.bin",
+            Self::LargeV3TurboQ5 => "ggml-large-v3-turbo-q5_0.bin",
+        }
+    }
+
+    /// Official Hugging Face `ggerganov/whisper.cpp` direct download URL.
+    pub const fn download_url(self) -> &'static str {
+        match self {
+            Self::SmallQ5 => {
+                "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small-q5_1.bin"
+            }
+            Self::LargeV3TurboQ5 => {
+                "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin"
+            }
+        }
+    }
+
+    /// Verified SHA-256 digest (lowercase hex) of the official GGML model file.
+    pub const fn sha256(self) -> &'static str {
+        match self {
+            Self::SmallQ5 => "ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb",
+            Self::LargeV3TurboQ5 => {
+                "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2"
+            }
+        }
+    }
+
+    /// Exact byte size of the official GGML model file.
+    pub const fn expected_bytes(self) -> u64 {
+        match self {
+            Self::SmallQ5 => 190_085_487,
+            Self::LargeV3TurboQ5 => 574_041_195,
+        }
+    }
+
+    /// Approximate human-readable size in MB for UI labels.
+    pub const fn approx_size_mb(self) -> u32 {
+        match self {
+            Self::SmallQ5 => 190,
+            Self::LargeV3TurboQ5 => 574,
+        }
+    }
+
+    /// Plain Turkish label shown in Settings UI.
+    pub const fn label_tr(self) -> &'static str {
+        match self {
+            Self::SmallQ5 => "Hızlı (~190 MB)",
+            Self::LargeV3TurboQ5 => "Yüksek Doğruluk (~574 MB)",
+        }
+    }
+
+    /// Converts model selection to UI index (`0 = SmallQ5`, `1 = LargeV3TurboQ5`).
+    pub const fn to_index(self) -> i32 {
+        match self {
+            Self::SmallQ5 => 0,
+            Self::LargeV3TurboQ5 => 1,
+        }
+    }
+
+    /// Converts UI index back to [`LocalWhisperModel`].
+    pub const fn from_index(idx: i32) -> Self {
+        match idx {
+            1 => Self::LargeV3TurboQ5,
+            _ => Self::SmallQ5,
+        }
+    }
+}
+
+/// Persistent settings for on-device offline CPU-only Whisper STT (`[voice.local_whisper]`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LocalWhisperConfig {
+    /// Selected GGML quantized model (default `SmallQ5` — `ggml-small-q5_1.bin`).
+    #[serde(default)]
+    pub model: LocalWhisperModel,
+    /// Seconds of inactivity after which `whisper-server.exe` is shut down (default `300`).
+    #[serde(default = "default_local_whisper_idle_timeout_secs")]
+    pub idle_timeout_secs: u64,
+    /// ISO-639-1 language code passed to `whisper-server.exe -l` (default `"tr"`).
+    #[serde(default = "default_local_whisper_language")]
+    pub language: String,
+}
+
+impl Default for LocalWhisperConfig {
+    fn default() -> Self {
+        Self {
+            model: LocalWhisperModel::SmallQ5,
+            idle_timeout_secs: DEFAULT_LOCAL_WHISPER_IDLE_TIMEOUT_SECS,
+            language: default_local_whisper_language(),
+        }
+    }
+}
+
+impl LocalWhisperConfig {
+    /// Clamps `idle_timeout_secs` and normalizes `language`.
+    pub fn sanitize(&mut self) {
+        self.idle_timeout_secs = self.idle_timeout_secs.clamp(
+            MIN_LOCAL_WHISPER_IDLE_TIMEOUT_SECS,
+            MAX_LOCAL_WHISPER_IDLE_TIMEOUT_SECS,
+        );
+        self.language = self.language.trim().to_ascii_lowercase();
+        if self.language.is_empty() || self.language.len() > 12 {
+            self.language = default_local_whisper_language();
+        }
+    }
+}
+
 /// Persistent settings for the optional local/cloud voice assistant (`[voice]` in `config.toml`).
 ///
 /// The STT API key is intentionally NOT stored here — it lives exclusively in Windows Credential
@@ -53,6 +279,15 @@ pub struct VoiceSettingsConfig {
     /// Cosine similarity threshold for speaker verification (`0.10..=0.95`, default `0.52`).
     #[serde(default = "default_voice_speaker_threshold")]
     pub speaker_threshold: f32,
+    /// Speech-to-Text routing strategy (`auto_from_assistant`, `dedicated_cloud`, `local_whisper`).
+    #[serde(default)]
+    pub stt_mode: SttMode,
+    /// Dedicated cloud STT provider (`groq` or `open_ai`) when not reusing the Assistant's key.
+    #[serde(default)]
+    pub stt_provider: DedicatedSttProvider,
+    /// On-device offline CPU-only Whisper STT settings.
+    #[serde(default)]
+    pub local_whisper: LocalWhisperConfig,
     /// OpenAI/Groq-compatible cloud STT base URL.
     #[serde(default = "default_voice_stt_base_url")]
     pub stt_base_url: String,
@@ -81,6 +316,9 @@ impl Default for VoiceSettingsConfig {
             wakeword_threshold: DEFAULT_VOICE_WAKEWORD_THRESHOLD,
             speaker_lock_enabled: false,
             speaker_threshold: DEFAULT_VOICE_SPEAKER_THRESHOLD,
+            stt_mode: SttMode::AutoFromAssistant,
+            stt_provider: DedicatedSttProvider::Groq,
+            local_whisper: LocalWhisperConfig::default(),
             stt_base_url: default_voice_stt_base_url(),
             stt_model: default_voice_stt_model(),
             hey_veil_model_url: String::new(),
@@ -113,6 +351,7 @@ impl VoiceSettingsConfig {
             self.stt_model = default_voice_stt_model();
         }
         self.hey_veil_model_url = self.hey_veil_model_url.trim().to_owned();
+        self.local_whisper.sanitize();
     }
 }
 
@@ -2049,15 +2288,27 @@ mod tests {
 
         // Verify voice trigger defaults and backwards-compatible TOML deserialization.
         let default_voice = VoiceSettingsConfig::default();
+        assert_eq!(default_voice.stt_mode, SttMode::AutoFromAssistant);
+        assert_eq!(default_voice.stt_provider, DedicatedSttProvider::Groq);
         assert!(default_voice.voice_hotkey_enabled);
         assert!(!default_voice.copilot_key_enabled);
         assert!(!default_voice.copilot_key_suppress_hook);
         let legacy_toml = "[voice]\nenabled = true\n";
         let legacy_cfg: AppConfig = toml::from_str(legacy_toml).unwrap_or_default();
         assert!(legacy_cfg.voice.enabled);
+        assert_eq!(legacy_cfg.voice.stt_mode, SttMode::AutoFromAssistant);
+        assert_eq!(legacy_cfg.voice.stt_provider, DedicatedSttProvider::Groq);
         assert!(legacy_cfg.voice.voice_hotkey_enabled);
         assert!(!legacy_cfg.voice.copilot_key_enabled);
         assert!(!legacy_cfg.voice.copilot_key_suppress_hook);
+        assert_eq!(
+            DedicatedSttProvider::infer_from_url("https://api.openai.com/v1"),
+            DedicatedSttProvider::OpenAi
+        );
+        assert_eq!(
+            DedicatedSttProvider::infer_from_url("https://api.groq.com/openai/v1"),
+            DedicatedSttProvider::Groq
+        );
 
         assert_eq!(IdleFontStyle::Modern.font_family(), "Segoe UI Variable Display");
         assert_eq!(IdleFontStyle::Mono.font_family(), "Cascadia Mono");
@@ -2428,6 +2679,15 @@ photo_widget_path = "C:\\Pics\\hero.png"
         assert!((legacy.voice.speaker_threshold - DEFAULT_VOICE_SPEAKER_THRESHOLD).abs() < 1e-6);
         assert_eq!(legacy.voice.stt_base_url, DEFAULT_VOICE_STT_BASE_URL);
         assert_eq!(legacy.voice.stt_model, DEFAULT_VOICE_STT_MODEL);
+        assert_eq!(legacy.voice.local_whisper.model, LocalWhisperModel::SmallQ5);
+        assert_eq!(
+            legacy.voice.local_whisper.idle_timeout_secs,
+            DEFAULT_LOCAL_WHISPER_IDLE_TIMEOUT_SECS
+        );
+        assert_eq!(
+            legacy.voice.local_whisper.language,
+            DEFAULT_LOCAL_WHISPER_LANGUAGE
+        );
 
         // Extreme values clamp cleanly and blank strings restore defaults.
         legacy.voice.wakeword_threshold = 9.9;
@@ -2435,6 +2695,8 @@ photo_widget_path = "C:\\Pics\\hero.png"
         legacy.voice.stt_base_url = "   ".to_owned();
         legacy.voice.stt_model = "".to_owned();
         legacy.voice.hey_veil_model_url = "  https://example.com/hey_veil.onnx  ".to_owned();
+        legacy.voice.local_whisper.idle_timeout_secs = 5;
+        legacy.voice.local_whisper.language = "   ".to_owned();
         legacy.sanitize();
         assert!((legacy.voice.wakeword_threshold - 0.99).abs() < 1e-6);
         assert!((legacy.voice.speaker_threshold - DEFAULT_VOICE_SPEAKER_THRESHOLD).abs() < 1e-6);
@@ -2444,6 +2706,24 @@ photo_widget_path = "C:\\Pics\\hero.png"
             legacy.voice.hey_veil_model_url,
             "https://example.com/hey_veil.onnx"
         );
+        assert_eq!(
+            legacy.voice.local_whisper.idle_timeout_secs,
+            MIN_LOCAL_WHISPER_IDLE_TIMEOUT_SECS
+        );
+        assert_eq!(
+            legacy.voice.local_whisper.language,
+            DEFAULT_LOCAL_WHISPER_LANGUAGE
+        );
+        assert_eq!(
+            LocalWhisperModel::SmallQ5.file_name(),
+            "ggml-small-q5_1.bin"
+        );
+        assert_eq!(
+            LocalWhisperModel::LargeV3TurboQ5.file_name(),
+            "ggml-large-v3-turbo-q5_0.bin"
+        );
+        assert_eq!(LocalWhisperModel::SmallQ5.sha256().len(), 64);
+        assert_eq!(LocalWhisperModel::LargeV3TurboQ5.sha256().len(), 64);
         Ok(())
     }
 

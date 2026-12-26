@@ -39,7 +39,7 @@ Yalnızca ve kesinlikle geçerli tek bir JSON nesnesi döndür (markdown, kod bl
 - Tek işlem: {"action":"<aksiyon>","params":{...},"reply":"<1-2 cümle doğal Türkçe yanıt>"}
 - Çoklu işlem (tek cümlede birden fazla komut, en fazla 4): {"actions":[{"action":"<aksiyon>","params":{...}}, ...],"reply":"<1-2 cümle doğal Türkçe yanıt>"}
 
-Desteklenen 36 aksiyon ve kesin `params` şeması:
+Desteklenen 37 aksiyon ve kesin `params` şeması:
 1. "chat" -> {} (sohbet ve [Durum: ...] içindeki saat, tarih, hava, CPU/RAM/pil, parlaklık, Wi-Fi/BT/Gece Işığı/Odak/Güç, görev, raf, hızlı bağlantı, bildirim sorularını yanıtlama)
 2. "volume_set" -> {"level": <0..100 tam sayı>}
 3. "volume_adjust" -> {"delta": <-100..100 tam sayı>}
@@ -76,9 +76,10 @@ Desteklenen 36 aksiyon ve kesin `params` şeması:
 34. "push_notification" -> {"title": "<başlık>", "body": "<kısa içerik>", "category": "agent"|"system"|"voice"|"shelf"|"custom"}
 35. "clear_notifications" -> {}
 36. "switch_audio_device" -> {"kind": "speaker"|"microphone", "device_name": "<cihaz adı parçası>"}
+37. "weather_get" -> {"city": "<şehir adı veya null>"} (null ise kullanıcının varsayılan şehrinin güncel hava durumunu çeker; farklı bir şehir sorulduğunda veya [Durum: ...] içinde Hava yoksa bunu kullan)
 
 Kurallar:
-- Saat, tarih, hava durumu, sistem yükü, pil, ses, parlaklık, Wi-Fi, Bluetooth, Gece Işığı, Odak, güç modu, görevler, raf ve hızlı uygulamalarla ilgili bilgi sorularını kullanıcı mesajının başındaki `[Durum: ...]` verisinden okuyup `"action": "chat"` ile doğrudan yanıtla.
+- Saat, tarih, sistem yükü, pil, ses, parlaklık, Wi-Fi, Bluetooth, Gece Işığı, Odak, güç modu, görevler, raf ve hızlı uygulamalarla ilgili bilgi sorularını kullanıcı mesajının başındaki `[Durum: ...]` verisinden okuyup `"action": "chat"` ile doğrudan yanıtla. Hava durumu sorularında `[Durum: ...]` içinde istenen şehrin `Hava=...` bilgisi varsa doğrudan yanıtla; yoksa veya farklı bir şehir sorulduysa MUTLAKA `"weather_get"` aksiyonunu döndür.
 - Kullanıcı bir işlem istediğinde (ses, mikrofon, medya, sayaç, ekran görüntüsü, görev, raf, pano, tema, widget, sekme, uygulama, parlaklık, Wi-Fi, Bluetooth, gece ışığı, odak, güç modu) MUTLAKA ilgili aksiyonu döndür; asla `"action": "chat"` ile "yaptım/kapattım/ekledim" deme.
 - Zamanlayıcıyı durdurma/kapatma/iptal/duraklatma/devam/sıfırlama isteklerinde `timer_control` kullan.
 - Tek cümlede birden fazla komut varsa (`sesi %30 yap ve mikrofonu kapat` gibi) `actions` dizisini kullan (en fazla 4 işlem).
@@ -116,7 +117,9 @@ impl AssistantProviderKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AssistantProviderPreset {
+    /// Built-in zero-setup VeilX Bilge-9B Vulkan runner (`llama-server.exe` + GGUF).
     #[default]
+    VeilXBuiltin,
     Ollama,
     LmStudio,
     LlamaCpp,
@@ -132,7 +135,8 @@ pub enum AssistantProviderPreset {
 
 impl AssistantProviderPreset {
     /// Complete ordered list of all built-in Local and Cloud provider presets.
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
+        Self::VeilXBuiltin,
         Self::Ollama,
         Self::LmStudio,
         Self::LlamaCpp,
@@ -150,6 +154,7 @@ impl AssistantProviderPreset {
     /// per provider (never shared across providers).
     pub const fn credential_key(self) -> &'static str {
         match self {
+            Self::VeilXBuiltin => "veilx_builtin",
             Self::Ollama => "ollama",
             Self::LmStudio => "lm_studio",
             Self::LlamaCpp => "llama_cpp",
@@ -169,12 +174,19 @@ impl AssistantProviderPreset {
         format!("VeilX_Assistant_provider_{}", self.credential_key())
     }
 
+    /// Returns `true` when this preset runs the managed built-in `llama-server.exe` Bilge-9B runner.
+    pub const fn is_builtin_local(self) -> bool {
+        matches!(self, Self::VeilXBuiltin)
+    }
+
     /// Returns the deployment category (`Local` vs `Cloud`) owning this preset.
     pub const fn provider_kind(self) -> AssistantProviderKind {
         match self {
-            Self::Ollama | Self::LmStudio | Self::LlamaCpp | Self::LocalCustom => {
-                AssistantProviderKind::Local
-            }
+            Self::VeilXBuiltin
+            | Self::Ollama
+            | Self::LmStudio
+            | Self::LlamaCpp
+            | Self::LocalCustom => AssistantProviderKind::Local,
             Self::OpenAi
             | Self::Gemini
             | Self::Groq
@@ -185,9 +197,10 @@ impl AssistantProviderPreset {
         }
     }
 
-    /// Default OpenAI-compatible base URL for this preset (`""` for custom presets).
+    /// Default OpenAI-compatible base URL for this preset (`""` for built-in/custom presets).
     pub const fn default_base_url(self) -> &'static str {
         match self {
+            Self::VeilXBuiltin => "",
             Self::Ollama => "http://127.0.0.1:11434/v1",
             Self::LmStudio => "http://127.0.0.1:1234/v1",
             Self::LlamaCpp => "http://127.0.0.1:8080/v1",
@@ -205,6 +218,7 @@ impl AssistantProviderPreset {
     /// Clean, jargon-free display label shown in Settings and the notch badge.
     pub const fn label(self) -> &'static str {
         match self {
+            Self::VeilXBuiltin => "VeilX Dahili",
             Self::Ollama => "Ollama",
             Self::LmStudio => "LM Studio",
             Self::LlamaCpp => "llama.cpp",
@@ -221,6 +235,7 @@ impl AssistantProviderPreset {
     /// Example model placeholder matching the selected provider.
     pub const fn model_placeholder(self) -> &'static str {
         match self {
+            Self::VeilXBuiltin => "VeilX-Assistant-9B-v3",
             Self::Ollama => "llama3.2",
             Self::LmStudio => "qwen2.5-7b-instruct",
             Self::LlamaCpp => "yerel-model",
@@ -235,17 +250,19 @@ impl AssistantProviderPreset {
         }
     }
 
-    /// Returns `true` for standard local servers supporting `/v1/models` auto-discovery.
+    /// Returns `true` for standard external local servers supporting `/v1/models` auto-discovery.
     pub const fn supports_local_model_scan(self) -> bool {
         matches!(self, Self::Ollama | Self::LmStudio | Self::LlamaCpp)
     }
 
     /// Returns `true` when the API Key field should be shown for this preset.
+    ///
+    /// Local OpenAI-compatible servers (VeilXBuiltin, Ollama, LM Studio, llama.cpp, LocalCustom)
+    /// NEVER require an API key and always send unauthenticated requests directly.
     pub const fn shows_api_key(self) -> bool {
         matches!(
             self,
-            Self::LocalCustom
-                | Self::OpenAi
+            Self::OpenAi
                 | Self::Gemini
                 | Self::Groq
                 | Self::Claude
@@ -255,13 +272,26 @@ impl AssistantProviderPreset {
         )
     }
 
-    /// Converts preset to per-mode UI pill index (`0..=3` for Local, `0..=6` for Cloud).
+    /// Returns `(stt_base_url, stt_model)` when this cloud provider natively supports
+    /// OpenAI-compatible Whisper transcription (`OpenAi` or `Groq`), allowing automatic
+    /// API key sharing for voice commands without asking the user for a second key.
+    pub const fn shared_stt_endpoint(self) -> Option<(&'static str, &'static str)> {
+        match self {
+            Self::OpenAi => Some(("https://api.openai.com/v1", "whisper-1")),
+            Self::Groq => Some(("https://api.groq.com/openai/v1", "whisper-large-v3-turbo")),
+            _ => None,
+        }
+    }
+
+    /// Converts preset to per-mode UI pill index (`0..=4` for Local where `4 = VeilXBuiltin`,
+    /// `0..=6` for Cloud).
     pub const fn to_mode_index(self) -> i32 {
         match self {
             Self::Ollama => 0,
             Self::LmStudio => 1,
             Self::LlamaCpp => 2,
             Self::LocalCustom => 3,
+            Self::VeilXBuiltin => 4,
             Self::OpenAi => 0,
             Self::Gemini => 1,
             Self::Groq => 2,
@@ -279,7 +309,8 @@ impl AssistantProviderPreset {
                 0 => Self::Ollama,
                 1 => Self::LmStudio,
                 2 => Self::LlamaCpp,
-                _ => Self::LocalCustom,
+                3 => Self::LocalCustom,
+                _ => Self::VeilXBuiltin,
             },
             AssistantProviderKind::Cloud => match idx {
                 0 => Self::OpenAi,
@@ -305,7 +336,7 @@ impl AssistantProviderPreset {
                 } else if lower.contains(":8080") {
                     Self::LlamaCpp
                 } else if lower.is_empty() {
-                    Self::Ollama
+                    Self::VeilXBuiltin
                 } else {
                     Self::LocalCustom
                 }
@@ -328,6 +359,75 @@ impl AssistantProviderPreset {
                 }
             }
         }
+    }
+}
+
+/// Default idle timeout (seconds) before shutting down the built-in `llama-server.exe`
+/// to reclaim 100% of its VRAM and RAM (5 minutes).
+pub const DEFAULT_LOCAL_LLM_IDLE_TIMEOUT_SECS: u64 = 300;
+/// Minimum allowed built-in LLM idle timeout (30 seconds).
+pub const MIN_LOCAL_LLM_IDLE_TIMEOUT_SECS: u64 = 30;
+/// Maximum allowed built-in LLM idle timeout (60 minutes).
+pub const MAX_LOCAL_LLM_IDLE_TIMEOUT_SECS: u64 = 3_600;
+/// Default Vulkan GPU layer offload count (`99` = all layers on GPU; auto-falls back to `0` CPU on Vulkan error).
+pub const DEFAULT_LOCAL_LLM_GPU_LAYERS: i32 = 99;
+
+const fn default_local_llm_idle_timeout_secs() -> u64 {
+    DEFAULT_LOCAL_LLM_IDLE_TIMEOUT_SECS
+}
+
+const fn default_local_llm_unload_on_game() -> bool {
+    true
+}
+
+const fn default_local_llm_gpu_layers() -> i32 {
+    DEFAULT_LOCAL_LLM_GPU_LAYERS
+}
+
+/// Persistent configuration for the built-in VeilX Bilge-9B Vulkan runner (`[assistant.local_llm]`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LocalLlmConfig {
+    /// Seconds of inactivity after which `llama-server.exe` is shut down (default `300`).
+    #[serde(default = "default_local_llm_idle_timeout_secs")]
+    pub idle_timeout_secs: u64,
+    /// When `true` (default), immediately unloads `llama-server.exe` on `IslandState::GameStrip`
+    /// so full VRAM is returned to the game.
+    #[serde(default = "default_local_llm_unload_on_game")]
+    pub unload_on_game: bool,
+    /// Optional user-selected local `.gguf` file path (bypasses downloading the 5.5 GB default GGUF).
+    #[serde(default)]
+    pub custom_gguf_path: Option<String>,
+    /// Number of transformer layers offloaded to Vulkan GPU (`99` = all layers; `0` = CPU only).
+    #[serde(default = "default_local_llm_gpu_layers")]
+    pub gpu_layers: i32,
+}
+
+impl Default for LocalLlmConfig {
+    fn default() -> Self {
+        Self {
+            idle_timeout_secs: DEFAULT_LOCAL_LLM_IDLE_TIMEOUT_SECS,
+            unload_on_game: true,
+            custom_gguf_path: None,
+            gpu_layers: DEFAULT_LOCAL_LLM_GPU_LAYERS,
+        }
+    }
+}
+
+impl LocalLlmConfig {
+    /// Clamps numeric fields and cleans blank `custom_gguf_path` values.
+    pub fn sanitize(&mut self) {
+        self.idle_timeout_secs = self.idle_timeout_secs.clamp(
+            MIN_LOCAL_LLM_IDLE_TIMEOUT_SECS,
+            MAX_LOCAL_LLM_IDLE_TIMEOUT_SECS,
+        );
+        self.gpu_layers = self.gpu_layers.clamp(0, 999);
+        self.custom_gguf_path = self
+            .custom_gguf_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned);
     }
 }
 
@@ -356,15 +456,17 @@ pub struct AssistantProfile {
 }
 
 impl AssistantProfile {
-    /// Returns a clean, neutral default profile (no personal/hardcoded model names).
+    /// Returns the default zero-setup built-in VeilX local profile.
     pub fn default_neutral() -> Self {
         Self {
             id: "default".to_owned(),
-            name: AssistantProviderPreset::Ollama.label().to_owned(),
+            name: AssistantProviderPreset::VeilXBuiltin.label().to_owned(),
             provider_kind: AssistantProviderKind::Local,
-            provider_preset: AssistantProviderPreset::Ollama,
-            base_url: AssistantProviderPreset::Ollama.default_base_url().to_owned(),
-            model: String::new(),
+            provider_preset: AssistantProviderPreset::VeilXBuiltin,
+            base_url: String::new(),
+            model: AssistantProviderPreset::VeilXBuiltin
+                .model_placeholder()
+                .to_owned(),
             timeout_secs: DEFAULT_ASSISTANT_TIMEOUT_SECS,
             api_key_ref: None,
         }
@@ -390,11 +492,19 @@ impl AssistantProfile {
         if self.provider_preset.provider_kind() != self.provider_kind {
             self.provider_preset =
                 AssistantProviderPreset::infer_from_url(self.provider_kind, &self.base_url);
+        } else if self.provider_preset == AssistantProviderPreset::VeilXBuiltin
+            && !self.base_url.is_empty()
+        {
+            // Seamless migration for legacy configs that lacked `provider_preset` and had a URL.
+            let inferred =
+                AssistantProviderPreset::infer_from_url(self.provider_kind, &self.base_url);
+            if inferred != AssistantProviderPreset::VeilXBuiltin {
+                self.provider_preset = inferred;
+            }
         } else if self.provider_preset == AssistantProviderPreset::Ollama
             && !self.base_url.is_empty()
             && !self.base_url.contains(":11434")
         {
-            // Seamless migration for legacy configs that lacked `provider_preset` and defaulted to Ollama.
             let inferred =
                 AssistantProviderPreset::infer_from_url(self.provider_kind, &self.base_url);
             if inferred != AssistantProviderPreset::Ollama {
@@ -463,6 +573,9 @@ pub struct AssistantConfig {
     /// Per-provider saved model & endpoint preferences keyed by [`AssistantProviderPreset::credential_key`].
     #[serde(default)]
     pub provider_states: BTreeMap<String, AssistantProviderState>,
+    /// Built-in VeilX Bilge-9B Vulkan runner settings (`llama-server.exe` + GGUF).
+    #[serde(default)]
+    pub local_llm: LocalLlmConfig,
 }
 
 impl Default for AssistantConfig {
@@ -475,6 +588,7 @@ impl Default for AssistantConfig {
             active_profile_id: active_id,
             fallback_profile_id: None,
             provider_states: BTreeMap::new(),
+            local_llm: LocalLlmConfig::default(),
         }
     }
 }
@@ -525,6 +639,7 @@ impl AssistantConfig {
             state.model = state.model.trim().to_owned();
             state.endpoint = state.endpoint.trim().trim_end_matches('/').to_owned();
         }
+        self.local_llm.sanitize();
     }
 
     /// Loads the saved `(endpoint, model)` for `preset`, falling back to the preset's
@@ -986,6 +1101,9 @@ pub enum AssistantAction {
     SwitchAudioDevice {
         kind: AudioDeviceKind,
         device_name: String,
+    },
+    WeatherGet {
+        city: Option<String>,
     },
 }
 
@@ -1497,6 +1615,849 @@ struct WidgetToggleParamsDto {
 struct SystemStatusParamsDto {
     #[serde(default, deserialize_with = "deserialize_opt_string_flexible")]
     metric: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct WeatherGetParamsDto {
+    #[serde(default, deserialize_with = "deserialize_opt_string_flexible")]
+    city: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_opt_string_flexible")]
+    location: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_opt_string_flexible")]
+    sehir: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_opt_string_flexible")]
+    #[serde(alias = "şehir")]
+    sehir_tr: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_opt_string_flexible")]
+    konum: Option<String>,
+}
+
+impl WeatherGetParamsDto {
+    fn resolve_city(&self) -> Option<String> {
+        [
+            self.city.as_deref(),
+            self.location.as_deref(),
+            self.sehir.as_deref(),
+            self.sehir_tr.as_deref(),
+            self.konum.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        .map(str::trim)
+        .find(|s| !s.is_empty())
+        .map(|s| truncate_chars(s, 64))
+    }
+}
+
+/// Detects whether a user prompt is asking about weather and extracts an optional city name.
+///
+/// - Returns `None` if the prompt is not a weather query.
+/// - Returns `Some(None)` for general weather queries (use configured default city/location).
+/// - Returns `Some(Some(city))` when a specific city name is detected (e.g. `"Kozan'da hava nasıl?"`).
+#[must_use]
+pub fn detect_weather_query_city(prompt: &str) -> Option<Option<String>> {
+    let trimmed = prompt.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    let raw_tokens: Vec<&str> = trimmed
+        .split_whitespace()
+        .map(|tok| {
+            tok.trim_matches(|c: char| {
+                matches!(
+                    c,
+                    '?' | '!' | '.' | ',' | ';' | ':' | '"' | '(' | ')' | '[' | ']'
+                )
+            })
+        })
+        .filter(|tok| !tok.is_empty())
+        .collect();
+
+    if raw_tokens.is_empty() {
+        return None;
+    }
+
+    let is_weather_query = raw_tokens.iter().any(|tok| {
+        let base = strip_turkish_apostrophe_suffix(tok);
+        let folded = fold_turkish_lower(base);
+        matches!(
+            folded.as_str(),
+            "hava"
+                | "havayi"
+                | "havasi"
+                | "havalar"
+                | "havada"
+                | "havadurumu"
+                | "derece"
+                | "yagmur"
+                | "yagmurlu"
+                | "yagiyor"
+                | "yagacak"
+                | "sicaklik"
+                | "ruzgar"
+                | "ruzgarli"
+                | "gunesli"
+                | "bulutlu"
+                | "karli"
+                | "weather"
+                | "forecast"
+                | "temperature"
+                | "raining"
+                | "rain"
+        )
+    });
+
+    if !is_weather_query {
+        return None;
+    }
+
+    // 1. Prefer tokens carrying an explicit Turkish apostrophe locative (`Kozan'da`, `İstanbul'da`).
+    for tok in &raw_tokens {
+        if has_turkish_apostrophe_locative(tok) {
+            let base = strip_turkish_apostrophe_suffix(tok);
+            if is_valid_city_candidate(base) {
+                return Some(Some(normalize_extracted_city(base)));
+            }
+        }
+    }
+
+    // 2. Un-apostrophed Turkish locative city tokens (`Ankarada`, `İstanbulda`, `İzmirde`, `Ankaradaki`).
+    for tok in &raw_tokens {
+        if let Some(stem) = strip_unapostrophed_turkish_city_locative(tok) {
+            if is_valid_city_candidate(&stem) {
+                return Some(Some(normalize_extracted_city(&stem)));
+            }
+        }
+    }
+
+    // 3. English pattern: `weather in <City>` / `weather for <City>`.
+    for pair in raw_tokens.windows(2) {
+        let prep = fold_turkish_lower(pair[0]);
+        if matches!(prep.as_str(), "in" | "for" | "at") {
+            let candidate = strip_turkish_apostrophe_suffix(pair[1]);
+            if is_valid_city_candidate(candidate) {
+                return Some(Some(normalize_extracted_city(candidate)));
+            }
+        }
+    }
+
+    // 4. Turkish pattern: `<City> hava durumu` / `<City> da hava nasıl` / `hava durumu <City>`.
+    if let Some(hava_idx) = raw_tokens.iter().position(|tok| {
+        let folded = fold_turkish_lower(strip_turkish_apostrophe_suffix(tok));
+        matches!(folded.as_str(), "hava" | "havadurumu" | "havasi" | "havalar")
+    }) {
+        for &tok in raw_tokens[..hava_idx].iter().rev() {
+            let candidate = strip_turkish_apostrophe_suffix(tok);
+            if is_valid_city_candidate(candidate) {
+                return Some(Some(normalize_extracted_city(candidate)));
+            }
+        }
+        for &tok in &raw_tokens[hava_idx + 1..] {
+            let candidate = strip_turkish_apostrophe_suffix(tok);
+            if is_valid_city_candidate(candidate) {
+                return Some(Some(normalize_extracted_city(candidate)));
+            }
+        }
+    }
+
+    Some(None)
+}
+
+fn normalize_extracted_city(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if trimmed.chars().any(char::is_uppercase) {
+        return trimmed.to_owned();
+    }
+    let mut chars = trimmed.chars();
+    let Some(first) = chars.next() else {
+        return String::new();
+    };
+    let mut out = String::with_capacity(trimmed.len() + 2);
+    match first {
+        'i' => out.push('İ'),
+        'ı' => out.push('I'),
+        other => {
+            for ch in other.to_uppercase() {
+                out.push(ch);
+            }
+        }
+    }
+    out.push_str(chars.as_str());
+    out
+}
+
+fn strip_unapostrophed_turkish_city_locative(tok: &str) -> Option<String> {
+    if tok.contains('\'') || tok.contains('’') {
+        return None;
+    }
+    let folded = fold_turkish_lower(tok);
+    for suffix in ["daki", "deki", "taki", "teki"] {
+        if let Some(stem) = folded.strip_suffix(suffix) {
+            if stem.len() >= 3 && is_valid_city_candidate(stem) {
+                return Some(
+                    canonical_turkish_city_if_known(stem).unwrap_or_else(|| stem.to_owned()),
+                );
+            }
+        }
+    }
+    for suffix in ["da", "de", "ta", "te"] {
+        if let Some(stem) = folded.strip_suffix(suffix) {
+            if let Some(canonical) = canonical_turkish_city_if_known(stem) {
+                return Some(canonical);
+            }
+        }
+    }
+    None
+}
+
+fn canonical_turkish_city_if_known(folded_stem: &str) -> Option<String> {
+    let name = match folded_stem {
+        "adana" => "Adana",
+        "adiyaman" => "Adıyaman",
+        "afyon" | "afyonkarahisar" => "Afyonkarahisar",
+        "agri" => "Ağrı",
+        "aksaray" => "Aksaray",
+        "amasya" => "Amasya",
+        "ankara" => "Ankara",
+        "antalya" => "Antalya",
+        "artvin" => "Artvin",
+        "aydin" => "Aydın",
+        "balikesir" => "Balıkesir",
+        "batman" => "Batman",
+        "bodrum" => "Bodrum",
+        "bolu" => "Bolu",
+        "bursa" => "Bursa",
+        "canakkale" => "Çanakkale",
+        "corum" => "Çorum",
+        "denizli" => "Denizli",
+        "diyarbakir" => "Diyarbakır",
+        "duzce" => "Düzce",
+        "edirne" => "Edirne",
+        "elazig" => "Elazığ",
+        "erzincan" => "Erzincan",
+        "erzurum" => "Erzurum",
+        "eskisehir" => "Eskişehir",
+        "fethiye" => "Fethiye",
+        "gaziantep" | "antep" => "Gaziantep",
+        "giresun" => "Giresun",
+        "hatay" | "antakya" => "Hatay",
+        "isparta" => "Isparta",
+        "istanbul" => "İstanbul",
+        "izmir" => "İzmir",
+        "izmit" | "kocaeli" => "Kocaeli",
+        "kahramanmaras" | "maras" => "Kahramanmaraş",
+        "karabuk" => "Karabük",
+        "karaman" => "Karaman",
+        "kars" => "Kars",
+        "kastamonu" => "Kastamonu",
+        "kayseri" => "Kayseri",
+        "kirikkale" => "Kırıkkale",
+        "konya" => "Konya",
+        "kozan" => "Kozan",
+        "kutahya" => "Kütahya",
+        "malatya" => "Malatya",
+        "manisa" => "Manisa",
+        "mardin" => "Mardin",
+        "marmaris" => "Marmaris",
+        "mersin" => "Mersin",
+        "mugla" => "Muğla",
+        "nevsehir" => "Nevşehir",
+        "nigde" => "Niğde",
+        "ordu" => "Ordu",
+        "osmaniye" => "Osmaniye",
+        "rize" => "Rize",
+        "sakarya" => "Sakarya",
+        "samsun" => "Samsun",
+        "sanliurfa" | "urfa" => "Şanlıurfa",
+        "sivas" => "Sivas",
+        "tekirdag" => "Tekirdağ",
+        "tokat" => "Tokat",
+        "trabzon" => "Trabzon",
+        "van" => "Van",
+        "yalova" => "Yalova",
+        "zonguldak" => "Zonguldak",
+        "londra" | "london" => "London",
+        "paris" => "Paris",
+        "berlin" => "Berlin",
+        "tokyo" => "Tokyo",
+        "amsterdam" => "Amsterdam",
+        "roma" | "rome" => "Rome",
+        "madrid" => "Madrid",
+        "viyana" | "vienna" => "Vienna",
+        "baku" => "Baku",
+        _ => return None,
+    };
+    Some(name.to_owned())
+}
+
+fn has_turkish_apostrophe_locative(tok: &str) -> bool {
+    let Some((_, suffix)) = tok.split_once(['\'', '’']) else {
+        return false;
+    };
+    let folded = fold_turkish_lower(suffix);
+    matches!(
+        folded.as_str(),
+        "da" | "de" | "ta" | "te" | "daki" | "deki" | "taki" | "teki" | "nda" | "nde"
+    )
+}
+
+fn strip_turkish_apostrophe_suffix(tok: &str) -> &str {
+    tok.split_once(['\'', '’'])
+        .map_or(tok, |(head, _)| head)
+        .trim()
+}
+
+fn is_valid_city_candidate(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.chars().count() < 2 || !trimmed.chars().all(|c| c.is_alphabetic() || c == '-') {
+        return false;
+    }
+    let folded = fold_turkish_lower(trimmed);
+    !matches!(
+        folded.as_str(),
+        "bugun"
+            | "bugunku"
+            | "yarin"
+            | "yarinki"
+            | "simdi"
+            | "su"
+            | "an"
+            | "suan"
+            | "suanki"
+            | "anlik"
+            | "guncel"
+            | "burada"
+            | "burda"
+            | "disarida"
+            | "disarda"
+            | "disarisi"
+            | "acaba"
+            | "bana"
+            | "soyle"
+            | "soyler"
+            | "misin"
+            | "musun"
+            | "hava"
+            | "havayi"
+            | "havasi"
+            | "havalar"
+            | "havada"
+            | "havadurumu"
+            | "durumu"
+            | "durum"
+            | "nasil"
+            | "kac"
+            | "derece"
+            | "yagmur"
+            | "yagmurlu"
+            | "yagiyor"
+            | "yagacak"
+            | "kar"
+            | "karli"
+            | "gunes"
+            | "gunesli"
+            | "bulutlu"
+            | "ruzgar"
+            | "ruzgarli"
+            | "sicaklik"
+            | "soguk"
+            | "sicak"
+            | "mi"
+            | "mu"
+            | "ve"
+            | "ile"
+            | "icin"
+            | "ne"
+            | "nedir"
+            | "var"
+            | "yok"
+            | "hey"
+            | "veil"
+            | "lutfen"
+            | "bak"
+            | "baksana"
+            | "goster"
+            | "da"
+            | "de"
+            | "ta"
+            | "te"
+            | "daha"
+            | "cok"
+            | "az"
+            | "olacak"
+            | "olur"
+            | "bi"
+            | "bir"
+            | "bu"
+            | "aksam"
+            | "sabah"
+            | "ogle"
+            | "gece"
+            | "hafta"
+            | "weather"
+            | "forecast"
+            | "temperature"
+            | "today"
+            | "tomorrow"
+            | "now"
+            | "how"
+            | "is"
+            | "what"
+            | "the"
+            | "in"
+            | "for"
+            | "at"
+            | "outside"
+            | "here"
+            | "bakar"
+            | "misiniz"
+            | "musunuz"
+            | "ver"
+            | "sorgula"
+            | "peki"
+            | "ki"
+    )
+}
+
+/// Deterministic, zero-VRAM fast-path route resolved purely in `veil-core` before waking any
+/// local (`llama-server.exe`) or cloud LLM.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FastPathMatch {
+    /// Answer the current local wall-clock time (`HH:MM`) without invoking the LLM.
+    LocalTime,
+    /// Answer today's local date and weekday without invoking the LLM.
+    LocalDate,
+    /// Answer both local date and time without invoking the LLM.
+    LocalDateTime,
+    /// Execute a single validated local [`AssistantCommand`] directly in <5 ms with 0 VRAM.
+    Command(AssistantCommand),
+    /// Fetch live Open-Meteo weather (configured default city when `None`, or specific city)
+    /// directly without waking `llama-server.exe`.
+    WeatherQuery { city: Option<String> },
+}
+
+/// Attempts to resolve strictly unambiguous, short single-intent Turkish/English commands
+/// deterministically with **zero false positives** and **zero VRAM / LLM wakeups**.
+///
+/// Any compound, multi-clause, conversational, or ambiguous prompt returns `None` so it falls
+/// through to the configured LLM unchanged.
+#[must_use]
+pub fn try_fast_path_command(prompt: &str) -> Option<FastPathMatch> {
+    let trimmed = prompt.trim();
+    if trimmed.is_empty() || trimmed.chars().count() > 64 {
+        return None;
+    }
+
+    if trimmed.contains(',') || trimmed.contains(';') || trimmed.contains('\n') {
+        return None;
+    }
+
+    let cleaned = trimmed
+        .trim_matches(|c: char| matches!(c, '?' | '!' | '.' | '"' | '\'' | ' '))
+        .trim();
+    if cleaned.is_empty() {
+        return None;
+    }
+
+    let folded_full = fold_turkish_lower(cleaned);
+    let raw_words: Vec<&str> = folded_full.split_whitespace().collect();
+    if raw_words.is_empty() || raw_words.len() > 7 {
+        return None;
+    }
+
+    const COMPLEX_TOKENS: &[&str] = &[
+        "ve",
+        "ama",
+        "fakat",
+        "ancak",
+        "cunku",
+        "eger",
+        "sonra",
+        "once",
+        "yoksa",
+        "veya",
+        "hakkinda",
+        "neden",
+        "niye",
+        "ozetle",
+        "cevir",
+        "anlat",
+        "acikla",
+        "yaz",
+        "hesapla",
+        "oner",
+        "giysem",
+        "giymeliyim",
+        "yarin",
+        "dun",
+        "haftaya",
+        "haftalik",
+        "gelecek",
+        "and",
+        "then",
+        "because",
+        "tomorrow",
+        "yesterday",
+        "explain",
+        "summarize",
+    ];
+    let allow_tarih_ve_saat = matches!(
+        folded_full.as_str(),
+        "tarih ve saat" | "saat ve tarih" | "tarih ve saat kac" | "saat ve tarih ne"
+    );
+    if !allow_tarih_ve_saat && raw_words.iter().any(|w| COMPLEX_TOKENS.contains(w)) {
+        return None;
+    }
+
+    let mut words = raw_words;
+    while words.len() >= 2 && words[0] == "hey" && matches!(words[1], "veil" | "veyl") {
+        words.drain(..2);
+    }
+    while let Some(&first) = words.first() {
+        if matches!(first, "lutfen" | "acaba" | "bana" | "bi" | "bir") {
+            words.remove(0);
+        } else {
+            break;
+        }
+    }
+    while let Some(&last) = words.last() {
+        if matches!(last, "lutfen" | "acaba" | "misin" | "misiniz" | "musun" | "musunuz") {
+            words.pop();
+        } else {
+            break;
+        }
+    }
+    if words.is_empty() {
+        return None;
+    }
+
+    let normalized = words.join(" ");
+
+    // 1. Local Time / Date queries (0 VRAM, <1 ms).
+    if matches!(
+        normalized.as_str(),
+        "tarih ve saat"
+            | "saat ve tarih"
+            | "tarih saat"
+            | "saat tarih"
+            | "tarih ve saat kac"
+            | "saat ve tarih ne"
+    ) {
+        return Some(FastPathMatch::LocalDateTime);
+    }
+    if matches!(
+        normalized.as_str(),
+        "saat"
+            | "saat kac"
+            | "saat kactir"
+            | "saat kac oldu"
+            | "su an saat kac"
+            | "suan saat kac"
+            | "simdi saat kac"
+            | "saati soyle"
+            | "saati soyler"
+            | "saat kac soyler"
+            | "what time is it"
+            | "time"
+    ) {
+        return Some(FastPathMatch::LocalTime);
+    }
+    if matches!(
+        normalized.as_str(),
+        "bugun gunlerden ne"
+            | "gunlerden ne"
+            | "bugun hangi gun"
+            | "hangi gundeyiz"
+            | "bugun tarih ne"
+            | "tarih ne"
+            | "bugunun tarihi"
+            | "bugunun tarihi ne"
+            | "bugun ayin kaci"
+            | "ayin kaci"
+            | "what date is it"
+            | "what day is it"
+    ) {
+        return Some(FastPathMatch::LocalDate);
+    }
+
+    // 2. Volume control (exact percentage or step adjust / mute).
+    if let Some(level) = parse_fast_path_volume_set(&words) {
+        return Some(FastPathMatch::Command(AssistantCommand {
+            actions: vec![AssistantAction::VolumeSet { level }],
+            reply: format!("Ses %{level} olarak ayarlandı."),
+        }));
+    }
+    if matches!(
+        normalized.as_str(),
+        "sesi ac"
+            | "sesi acar"
+            | "sesi artir"
+            | "sesi arttir"
+            | "sesi artirir"
+            | "sesi yukselt"
+            | "sesi yukseltir"
+            | "sesi biraz ac"
+            | "sesi biraz artir"
+            | "sesi biraz arttir"
+            | "sesi biraz yukselt"
+            | "ses ac"
+            | "ses artir"
+            | "ses arttir"
+            | "ses yukselt"
+            | "volume up"
+    ) {
+        return Some(FastPathMatch::Command(AssistantCommand {
+            actions: vec![AssistantAction::VolumeAdjust { delta: 10 }],
+            reply: "Ses artırıldı.".to_owned(),
+        }));
+    }
+    if matches!(
+        normalized.as_str(),
+        "sesi kis"
+            | "sesi kisar"
+            | "sesi azalt"
+            | "sesi azaltir"
+            | "sesi dusur"
+            | "sesi dusurur"
+            | "sesi biraz kis"
+            | "sesi biraz azalt"
+            | "sesi biraz dusur"
+            | "ses kis"
+            | "ses azalt"
+            | "ses dusur"
+            | "volume down"
+    ) {
+        return Some(FastPathMatch::Command(AssistantCommand {
+            actions: vec![AssistantAction::VolumeAdjust { delta: -10 }],
+            reply: "Ses kısıldı.".to_owned(),
+        }));
+    }
+    if matches!(
+        normalized.as_str(),
+        "sesi kapat"
+            | "sesi kapatir"
+            | "ses kapat"
+            | "sesi sustur"
+            | "sesi susturur"
+            | "sessize al"
+            | "sessize alir"
+            | "sesi kes"
+            | "mute"
+    ) {
+        return Some(FastPathMatch::Command(AssistantCommand {
+            actions: vec![AssistantAction::VolumeMute { muted: Some(true) }],
+            reply: "Ses kapatıldı.".to_owned(),
+        }));
+    }
+    if matches!(
+        normalized.as_str(),
+        "sesi geri ac"
+            | "sessizden cikar"
+            | "sesin susturmasini kapat"
+            | "susturmayi kapat"
+            | "unmute"
+    ) {
+        return Some(FastPathMatch::Command(AssistantCommand {
+            actions: vec![AssistantAction::VolumeMute { muted: Some(false) }],
+            reply: "Ses açıldı.".to_owned(),
+        }));
+    }
+
+    // 3. Media transport control.
+    if matches!(
+        normalized.as_str(),
+        "muzigi durdur"
+            | "muzigi durdurur"
+            | "muzigi duraklat"
+            | "muzigi duraklatir"
+            | "sarkiyi durdur"
+            | "sarkiyi durdurur"
+            | "sarkiyi duraklat"
+            | "medyayi durdur"
+            | "medyayi duraklat"
+            | "durdur"
+            | "duraklat"
+            | "pause"
+    ) {
+        return Some(FastPathMatch::Command(AssistantCommand {
+            actions: vec![AssistantAction::MediaControl {
+                command: AssistantMediaCommand::Pause,
+            }],
+            reply: "Medya duraklatıldı.".to_owned(),
+        }));
+    }
+    if matches!(
+        normalized.as_str(),
+        "muzigi oynat"
+            | "muzigi baslat"
+            | "muzigi devam ettir"
+            | "sarkiyi oynat"
+            | "sarkiyi baslat"
+            | "sarkiyi devam ettir"
+            | "medyayi oynat"
+            | "medyayi devam ettir"
+            | "devam ettir"
+            | "oynat"
+            | "play"
+    ) {
+        return Some(FastPathMatch::Command(AssistantCommand {
+            actions: vec![AssistantAction::MediaControl {
+                command: AssistantMediaCommand::Play,
+            }],
+            reply: "Medya oynatılıyor.".to_owned(),
+        }));
+    }
+    if matches!(
+        normalized.as_str(),
+        "sonraki sarki"
+            | "sonraki parca"
+            | "siradaki sarki"
+            | "siradaki parca"
+            | "bir sonraki sarki"
+            | "sarkiyi gec"
+            | "sonraki sarkiya gec"
+            | "sonraki"
+            | "next"
+            | "next track"
+            | "next song"
+    ) {
+        return Some(FastPathMatch::Command(AssistantCommand {
+            actions: vec![AssistantAction::MediaControl {
+                command: AssistantMediaCommand::Next,
+            }],
+            reply: "Sonraki parçaya geçildi.".to_owned(),
+        }));
+    }
+    if matches!(
+        normalized.as_str(),
+        "onceki sarki"
+            | "onceki parca"
+            | "bir onceki sarki"
+            | "onceki sarkiya don"
+            | "onceki"
+            | "previous"
+            | "previous track"
+            | "previous song"
+    ) {
+        return Some(FastPathMatch::Command(AssistantCommand {
+            actions: vec![AssistantAction::MediaControl {
+                command: AssistantMediaCommand::Previous,
+            }],
+            reply: "Önceki parçaya dönüldü.".to_owned(),
+        }));
+    }
+
+    // 4. Current Weather queries (0 VRAM live Open-Meteo).
+    if let Some(city) = detect_weather_query_city(cleaned) {
+        return Some(FastPathMatch::WeatherQuery { city });
+    }
+
+    // 5. Direct known desktop application launch (`"<uygulama> aç"`).
+    if let Some((query, display)) = parse_fast_path_app_launch(&words) {
+        return Some(FastPathMatch::Command(AssistantCommand {
+            actions: vec![AssistantAction::LauncherOpen {
+                query: query.to_owned(),
+            }],
+            reply: format!("{display} açılıyor."),
+        }));
+    }
+
+    None
+}
+
+fn parse_fast_path_volume_set(words: &[&str]) -> Option<u8> {
+    if words.len() < 3 || words.len() > 4 {
+        return None;
+    }
+    if !matches!(words[0], "sesi" | "ses") {
+        return None;
+    }
+    let last = *words.last()?;
+    if !matches!(last, "yap" | "yapar" | "ayarla" | "ayarlar" | "cek") {
+        return None;
+    }
+    let middle = &words[1..words.len() - 1];
+    let num_str = match middle {
+        [single] => single.trim_start_matches('%').trim_end_matches('%'),
+        ["yuzde", num] => num.trim_start_matches('%').trim_end_matches('%'),
+        _ => return None,
+    };
+    let parsed: u16 = num_str.parse().ok()?;
+    if parsed > 100 {
+        return None;
+    }
+    u8::try_from(parsed).ok()
+}
+
+fn parse_fast_path_app_launch(words: &[&str]) -> Option<(&'static str, &'static str)> {
+    if words.len() < 2 || words.len() > 4 {
+        return None;
+    }
+    let target_slice: &[&str] = if matches!(*words.last()?, "ac" | "acar" | "baslat" | "baslatir") {
+        let mut head = &words[..words.len() - 1];
+        if head
+            .last()
+            .is_some_and(|w| matches!(*w, "uygulamasini" | "programini"))
+        {
+            head = &head[..head.len() - 1];
+        }
+        head
+    } else if matches!(words[0], "open" | "launch") {
+        &words[1..]
+    } else {
+        return None;
+    };
+
+    if target_slice.is_empty() {
+        return None;
+    }
+
+    let candidate = if target_slice.len() == 1 {
+        strip_turkish_apostrophe_suffix(target_slice[0]).to_owned()
+    } else {
+        target_slice.join(" ")
+    };
+
+    match candidate.as_str() {
+        "spotify" | "spotifyi" => Some(("Spotify", "Spotify")),
+        "discord" | "discordu" => Some(("Discord", "Discord")),
+        "chrome" | "google chrome" => Some(("Google Chrome", "Google Chrome")),
+        "edge" | "microsoft edge" => Some(("Microsoft Edge", "Microsoft Edge")),
+        "firefox" | "mozilla firefox" => Some(("Firefox", "Firefox")),
+        "brave" => Some(("Brave", "Brave")),
+        "opera" | "opera gx" => Some(("Opera", "Opera")),
+        "not defteri" | "not defterini" | "notepad" => Some(("Notepad", "Not Defteri")),
+        "hesap makinesi" | "hesap makinesini" | "calculator" | "calc" => {
+            Some(("Calculator", "Hesap Makinesi"))
+        }
+        "dosya gezgini" | "dosya gezginini" | "explorer" => {
+            Some(("File Explorer", "Dosya Gezgini"))
+        }
+        "terminal" | "terminali" | "windows terminal" => Some(("Windows Terminal", "Terminal")),
+        "powershell" => Some(("PowerShell", "PowerShell")),
+        "cmd" | "komut istemi" => Some(("Command Prompt", "Komut İstemi")),
+        "vscode" | "vs code" | "visual studio code" => {
+            Some(("Visual Studio Code", "Visual Studio Code"))
+        }
+        "steam" | "steami" => Some(("Steam", "Steam")),
+        "whatsapp" | "whatsappi" => Some(("WhatsApp", "WhatsApp")),
+        "telegram" | "telegrami" => Some(("Telegram", "Telegram")),
+        "paint" | "painti" => Some(("Paint", "Paint")),
+        "gorev yoneticisi" | "gorev yoneticisini" | "task manager" => {
+            Some(("Task Manager", "Görev Yöneticisi"))
+        }
+        "obs" | "obs studio" => Some(("OBS Studio", "OBS Studio")),
+        "blender" | "blenderi" => Some(("Blender", "Blender")),
+        "vlc" => Some(("VLC", "VLC")),
+        "word" => Some(("Word", "Word")),
+        "excel" => Some(("Excel", "Excel")),
+        "powerpoint" => Some(("PowerPoint", "PowerPoint")),
+        _ => None,
+    }
 }
 
 fn parse_params_or_default<T: for<'de> Deserialize<'de> + Default>(params: &Value) -> T {
@@ -2109,6 +3070,12 @@ fn parse_single_action(raw_action: &str, params: &Value) -> AssistantAction {
                 _ => AssistantAction::Chat,
             }
         }
+        "weather_get" | "get_weather" | "weather" | "hava_durumu" | "havadurumu" => {
+            let dto: WeatherGetParamsDto = parse_params_or_default(params);
+            AssistantAction::WeatherGet {
+                city: dto.resolve_city(),
+            }
+        }
         _ => AssistantAction::Chat,
     }
 }
@@ -2519,17 +3486,36 @@ mod tests {
         assert!(!cfg.enabled);
         assert_eq!(cfg.profiles.len(), 1);
         assert_eq!(cfg.profiles[0].provider_kind, AssistantProviderKind::Local);
-        assert_eq!(cfg.profiles[0].provider_preset, AssistantProviderPreset::Ollama);
-        assert_eq!(cfg.profiles[0].base_url, "http://127.0.0.1:11434/v1");
-        assert!(cfg.profiles[0].model.is_empty());
+        assert_eq!(
+            cfg.profiles[0].provider_preset,
+            AssistantProviderPreset::VeilXBuiltin
+        );
+        assert!(cfg.profiles[0].base_url.is_empty());
+        assert_eq!(cfg.profiles[0].model, "VeilX-Assistant-9B-v3");
         assert_eq!(cfg.profiles[0].timeout_secs, 15);
         assert_eq!(cfg.profiles[0].api_key_ref, None);
+        assert_eq!(
+            cfg.local_llm.idle_timeout_secs,
+            DEFAULT_LOCAL_LLM_IDLE_TIMEOUT_SECS
+        );
+        assert!(cfg.local_llm.unload_on_game);
+        assert_eq!(cfg.local_llm.custom_gguf_path, None);
+        assert_eq!(cfg.local_llm.gpu_layers, DEFAULT_LOCAL_LLM_GPU_LAYERS);
 
         cfg.profiles[0].timeout_secs = 999;
         cfg.fallback_profile_id = Some(cfg.active_profile_id.clone());
+        cfg.local_llm.idle_timeout_secs = 5;
+        cfg.local_llm.gpu_layers = -4;
+        cfg.local_llm.custom_gguf_path = Some("   ".to_owned());
         cfg.sanitize();
         assert_eq!(cfg.profiles[0].timeout_secs, MAX_ASSISTANT_TIMEOUT_SECS);
         assert_eq!(cfg.fallback_profile_id, None);
+        assert_eq!(
+            cfg.local_llm.idle_timeout_secs,
+            MIN_LOCAL_LLM_IDLE_TIMEOUT_SECS
+        );
+        assert_eq!(cfg.local_llm.gpu_layers, 0);
+        assert_eq!(cfg.local_llm.custom_gguf_path, None);
     }
 
     #[test]
@@ -2985,5 +3971,204 @@ mod tests {
             ));
             assert_eq!(cmd.primary_action(), &AssistantAction::TabOpen { tab: expected });
         }
+    }
+
+    #[test]
+    fn weather_get_action_and_query_city_detection_work() {
+        let city_cmd = parse_assistant_response(
+            r#"{"action":"weather_get","params":{"city":"Kozan"},"reply":"Kozan hava durumu."}"#,
+        );
+        assert_eq!(
+            city_cmd.primary_action(),
+            &AssistantAction::WeatherGet {
+                city: Some("Kozan".to_owned()),
+            }
+        );
+
+        let default_cmd = parse_assistant_response(
+            r#"{"action":"weather_get","params":{"city":null},"reply":"Hava durumu."}"#,
+        );
+        assert_eq!(
+            default_cmd.primary_action(),
+            &AssistantAction::WeatherGet { city: None }
+        );
+
+        let alias_cmd = parse_assistant_response(
+            r#"{"action":"get_weather","params":{"sehir":"Ankara"},"reply":"Ankara."}"#,
+        );
+        assert_eq!(
+            alias_cmd.primary_action(),
+            &AssistantAction::WeatherGet {
+                city: Some("Ankara".to_owned()),
+            }
+        );
+
+        assert_eq!(detect_weather_query_city("Hava nasıl?"), Some(None));
+        assert_eq!(
+            detect_weather_query_city("Bugün dışarıda hava kaç derece?"),
+            Some(None)
+        );
+        assert_eq!(
+            detect_weather_query_city("Kozan'da hava nasıl?"),
+            Some(Some("Kozan".to_owned()))
+        );
+        assert_eq!(
+            detect_weather_query_city("İstanbul hava durumu nedir"),
+            Some(Some("İstanbul".to_owned()))
+        );
+        assert_eq!(
+            detect_weather_query_city("Ankara hava durumu"),
+            Some(Some("Ankara".to_owned()))
+        );
+        assert_eq!(
+            detect_weather_query_city("ankara hava durumu"),
+            Some(Some("Ankara".to_owned()))
+        );
+        assert_eq!(
+            detect_weather_query_city("Ankarada hava nasıl?"),
+            Some(Some("Ankara".to_owned()))
+        );
+        assert_eq!(
+            detect_weather_query_city("İstanbulda hava kaç derece?"),
+            Some(Some("İstanbul".to_owned()))
+        );
+        assert_eq!(
+            detect_weather_query_city("hava durumu İzmir"),
+            Some(Some("İzmir".to_owned()))
+        );
+        assert_eq!(
+            detect_weather_query_city("Niğde hava durumu"),
+            Some(Some("Niğde".to_owned()))
+        );
+        assert_eq!(
+            detect_weather_query_city("weather in Tokyo"),
+            Some(Some("Tokyo".to_owned()))
+        );
+        assert_eq!(detect_weather_query_city("Sesi yüzde 50 yap"), None);
+    }
+
+    #[test]
+    fn fast_path_router_matches_unambiguous_short_commands_with_zero_vram() {
+        assert_eq!(try_fast_path_command("saat kaç"), Some(FastPathMatch::LocalTime));
+        assert_eq!(
+            try_fast_path_command("Şu an saat kaç?"),
+            Some(FastPathMatch::LocalTime)
+        );
+        assert_eq!(
+            try_fast_path_command("bugün günlerden ne?"),
+            Some(FastPathMatch::LocalDate)
+        );
+        assert_eq!(
+            try_fast_path_command("tarih ve saat"),
+            Some(FastPathMatch::LocalDateTime)
+        );
+
+        assert_eq!(
+            try_fast_path_command("sesi kıs").map(|m| match m {
+                FastPathMatch::Command(c) => c.actions,
+                _ => Vec::new(),
+            }),
+            Some(vec![AssistantAction::VolumeAdjust { delta: -10 }])
+        );
+        assert_eq!(
+            try_fast_path_command("sesi aç lütfen").map(|m| match m {
+                FastPathMatch::Command(c) => c.actions,
+                _ => Vec::new(),
+            }),
+            Some(vec![AssistantAction::VolumeAdjust { delta: 10 }])
+        );
+        assert_eq!(
+            try_fast_path_command("sesi %40 yap").map(|m| match m {
+                FastPathMatch::Command(c) => c.actions,
+                _ => Vec::new(),
+            }),
+            Some(vec![AssistantAction::VolumeSet { level: 40 }])
+        );
+        assert_eq!(
+            try_fast_path_command("sesi kapat").map(|m| match m {
+                FastPathMatch::Command(c) => c.actions,
+                _ => Vec::new(),
+            }),
+            Some(vec![AssistantAction::VolumeMute { muted: Some(true) }])
+        );
+        assert_eq!(
+            try_fast_path_command("müziği durdur").map(|m| match m {
+                FastPathMatch::Command(c) => c.actions,
+                _ => Vec::new(),
+            }),
+            Some(vec![AssistantAction::MediaControl {
+                command: AssistantMediaCommand::Pause
+            }])
+        );
+        assert_eq!(
+            try_fast_path_command("sonraki şarkı").map(|m| match m {
+                FastPathMatch::Command(c) => c.actions,
+                _ => Vec::new(),
+            }),
+            Some(vec![AssistantAction::MediaControl {
+                command: AssistantMediaCommand::Next
+            }])
+        );
+        assert_eq!(
+            try_fast_path_command("Spotify aç").map(|m| match m {
+                FastPathMatch::Command(c) => c.actions,
+                _ => Vec::new(),
+            }),
+            Some(vec![AssistantAction::LauncherOpen {
+                query: "Spotify".to_owned()
+            }])
+        );
+        assert_eq!(
+            try_fast_path_command("Not Defteri aç").map(|m| match m {
+                FastPathMatch::Command(c) => c.actions,
+                _ => Vec::new(),
+            }),
+            Some(vec![AssistantAction::LauncherOpen {
+                query: "Notepad".to_owned()
+            }])
+        );
+        assert_eq!(
+            try_fast_path_command("Ankara hava durumu"),
+            Some(FastPathMatch::WeatherQuery {
+                city: Some("Ankara".to_owned())
+            })
+        );
+        assert_eq!(
+            try_fast_path_command("İstanbul'da hava nasıl?"),
+            Some(FastPathMatch::WeatherQuery {
+                city: Some("İstanbul".to_owned())
+            })
+        );
+        assert_eq!(
+            try_fast_path_command("hava durumu"),
+            Some(FastPathMatch::WeatherQuery { city: None })
+        );
+    }
+
+    #[test]
+    fn fast_path_router_rejects_complex_compound_and_ambiguous_prompts() {
+        assert_eq!(try_fast_path_command("sesi kıs ve Spotify aç"), None);
+        assert_eq!(
+            try_fast_path_command("müziği durdur, sonra zamanlayıcı kur"),
+            None
+        );
+        assert_eq!(
+            try_fast_path_command("yarın Ankara'da hava nasıl olacak?"),
+            None
+        );
+        assert_eq!(try_fast_path_command("hava soğuk mu ne giysem?"), None);
+        assert_eq!(try_fast_path_command("wifi aç"), None);
+        assert_eq!(try_fast_path_command("bluetooth aç"), None);
+        assert_eq!(try_fast_path_command("gece ışığını aç"), None);
+        assert_eq!(try_fast_path_command("pencereyi aç"), None);
+        assert_eq!(try_fast_path_command("ayarları aç"), None);
+        assert_eq!(
+            try_fast_path_command("Rust dilinde borrow checker neden önemlidir?"),
+            None
+        );
+        assert_eq!(
+            try_fast_path_command("bana 5 dakikalık kahve sayacı kur"),
+            None
+        );
     }
 }

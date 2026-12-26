@@ -13,7 +13,7 @@ use windows::Win32::Graphics::Gdi::{
     GetObjectW, ReleaseDC, SelectObject, BITMAP, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
     DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ, SRCCOPY,
 };
-use windows::Win32::Storage::FileSystem::FILE_FLAGS_AND_ATTRIBUTES;
+use windows::Win32::Storage::FileSystem::{GetDiskFreeSpaceExW, FILE_FLAGS_AND_ATTRIBUTES};
 use windows::Win32::UI::Controls::Dialogs::{
     GetOpenFileNameW, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OFN_NODEREFERENCELINKS,
     OFN_PATHMUSTEXIST, OPENFILENAMEW,
@@ -402,6 +402,78 @@ pub fn pick_image_file_dialog(owner_hwnd: isize) -> Option<PathBuf> {
     } else {
         Some(PathBuf::from(os))
     }
+}
+
+/// Opens the native Windows file picker filtered for local GGUF model files (`*.gguf`) and
+/// returns the selected path, or `None` if cancelled.
+pub fn pick_gguf_file_dialog(owner_hwnd: isize) -> Option<PathBuf> {
+    let filter: Vec<u16> = "GGUF Modelleri (*.gguf)\0*.gguf\0Tüm Dosyalar (*.*)\0*.*\0\0"
+        .encode_utf16()
+        .collect();
+    let title = encode_wide_nul("GGUF Model Dosyası Seç");
+    let mut file_buf = vec![0u16; 4096];
+
+    let owner = if owner_hwnd != 0 {
+        HWND(owner_hwnd as *mut c_void)
+    } else {
+        HWND(std::ptr::null_mut())
+    };
+
+    let mut ofn = OPENFILENAMEW {
+        lStructSize: u32::try_from(size_of::<OPENFILENAMEW>()).unwrap_or(0),
+        hwndOwner: owner,
+        lpstrFilter: PCWSTR(filter.as_ptr()),
+        nFilterIndex: 1,
+        lpstrFile: PWSTR(file_buf.as_mut_ptr()),
+        nMaxFile: u32::try_from(file_buf.len()).unwrap_or(4096),
+        lpstrTitle: PCWSTR(title.as_ptr()),
+        Flags: OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR,
+        ..Default::default()
+    };
+
+    // SAFETY: All pointers inside `ofn` (`filter`, `file_buf`, `title`) remain alive and pinned
+    // on the stack for the full duration of `GetOpenFileNameW`.
+    let accepted = unsafe { GetOpenFileNameW(&mut ofn) }.as_bool();
+    if !accepted {
+        return None;
+    }
+
+    let nul_pos = file_buf
+        .iter()
+        .position(|&unit| unit == 0)
+        .unwrap_or(file_buf.len());
+    if nul_pos == 0 {
+        return None;
+    }
+    let os = OsString::from_wide(&file_buf[..nul_pos]);
+    if os.is_empty() {
+        None
+    } else {
+        Some(PathBuf::from(os))
+    }
+}
+
+/// Returns the available free disk space in bytes on the volume hosting `path` (walking up to
+/// the nearest existing ancestor directory if `path` does not exist yet).
+pub fn available_disk_space_bytes(path: &Path) -> Option<u64> {
+    let mut probe = path;
+    while !probe.exists() {
+        probe = probe.parent()?;
+    }
+    let wide = encode_path_wide_nul(probe);
+    let mut free_bytes_available: u64 = 0;
+    // SAFETY: `wide` is a NUL-terminated UTF-16 path to an existing directory, and
+    // `free_bytes_available` is a valid aligned `u64` output pointer.
+    unsafe {
+        GetDiskFreeSpaceExW(
+            PCWSTR(wide.as_ptr()),
+            Some(&mut free_bytes_available),
+            None,
+            None,
+        )
+    }
+    .ok()?;
+    Some(free_bytes_available)
 }
 
 /// Extracts the real 32-bit RGBA application icon for an `.exe`, `.lnk`, or file path via

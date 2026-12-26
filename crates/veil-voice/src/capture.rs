@@ -23,17 +23,21 @@ use crate::VoiceError;
 /// Target sample rate for downstream VAD and STT modules.
 pub const TARGET_SAMPLE_RATE: u32 = 16_000;
 
-/// Default mono ring-buffer horizon in seconds (absorbs worker jitter without dropping audio).
-const RINGBUF_SECONDS: usize = 4;
+/// Default mono ring-buffer horizon in seconds (absorbs short CPU/UI bursts without dropping audio
+/// or hurting wake-word latency).
+const RINGBUF_SECONDS: usize = 8;
 
 /// Stack scratch buffer length used inside the real-time audio callback (zero heap allocation).
-const CALLBACK_STACK_FRAMES: usize = 256;
+const CALLBACK_STACK_FRAMES: usize = 512;
 
 /// Capacity of the lock-free error queue carrying exact `cpal::Error` values out of `err_fn`.
 const ERROR_QUEUE_CAPACITY: usize = 16;
 
 /// Target FFT input chunk hint (frames) for synchronous resampling.
 const DEFAULT_RESAMPLER_CHUNK_HINT: usize = 1024;
+
+/// Drain scratch capacity per `drain_16k` pop iteration (reduces loop overhead under bursts).
+const DRAIN_SCRATCH_LEN: usize = 8192;
 
 /// Metadata describing the active audio capture stream.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -346,13 +350,35 @@ impl AudioCapture {
                 let device_name = device.to_string();
 
                 let mut stream_config: StreamConfig = default_cfg.into();
-                // Always prefer BufferSize::Default for maximum Windows WASAPI compatibility.
-                stream_config.buffer_size = BufferSize::Default;
+                // Prefer a ~20 ms WASAPI buffer when the device explicitly advertises a compatible
+                // fixed range (absorbs short scheduler/CPU spikes and reduces `Xrun` notices while
+                // keeping wake-word latency well below its 80 ms step). Fall back to `Default` if
+                // fixed sizing is unsupported or stream construction rejects it.
+                let target_frames = (native_sample_rate / 50).clamp(256, 2048);
+                let preferred_fixed = match device.supported_input_configs() {
+                    Ok(mut ranges) => ranges.any(|r| {
+                        r.channels() == native_channels
+                            && r.sample_format() == sample_format
+                            && native_sample_rate >= r.min_sample_rate()
+                            && native_sample_rate <= r.max_sample_rate()
+                            && matches!(
+                                r.buffer_size(),
+                                cpal::SupportedBufferSize::Range { min, max }
+                                    if target_frames >= *min && target_frames <= *max
+                            )
+                    }),
+                    Err(_) => false,
+                };
+                stream_config.buffer_size = if preferred_fixed {
+                    BufferSize::Fixed(target_frames)
+                } else {
+                    BufferSize::Default
+                };
 
                 // Ring buffer stores already-downmixed mono f32 samples at native_sample_rate.
                 let rb_capacity = (native_sample_rate as usize)
                     .saturating_mul(RINGBUF_SECONDS)
-                    .max(4096);
+                    .max(8192);
                 let rb = HeapRb::<f32>::new(rb_capacity);
                 let (producer, consumer) = rb.split();
 
@@ -370,8 +396,30 @@ impl AudioCapture {
                     err_producer,
                 );
 
-                let stream = match stream_res {
-                    Ok(s) => s,
+                // If the driver rejected Fixed buffer size, retry cleanly with BufferSize::Default.
+                let (stream, consumer, error_consumer) = match stream_res {
+                    Ok(s) => (s, consumer, error_consumer),
+                    Err(_) if preferred_fixed => {
+                        let rb_fb = HeapRb::<f32>::new(rb_capacity);
+                        let (prod_fb, cons_fb) = rb_fb.split();
+                        let err_rb_fb = HeapRb::<cpal::Error>::new(ERROR_QUEUE_CAPACITY);
+                        let (err_prod_fb, err_cons_fb) = err_rb_fb.split();
+                        stream_config.buffer_size = BufferSize::Default;
+                        match build_typed_input_stream(
+                            &device,
+                            stream_config,
+                            sample_format,
+                            usize::from(native_channels),
+                            prod_fb,
+                            err_prod_fb,
+                        ) {
+                            Ok(s) => (s, cons_fb, err_cons_fb),
+                            Err(e) => {
+                                let _ = ready_tx.send(Err(e));
+                                return;
+                            }
+                        }
+                    }
                     Err(e) => {
                         let _ = ready_tx.send(Err(e));
                         return;
@@ -447,7 +495,7 @@ impl AudioCapture {
             consumer: init.consumer,
             error_consumer: init.error_consumer,
             resampler,
-            drain_scratch: vec![0.0; 4096],
+            drain_scratch: vec![0.0; DRAIN_SCRATCH_LEN],
             stop_signal,
             stream_thread: Some(stream_thread),
         })

@@ -22,15 +22,19 @@ pub mod updater;
 pub mod widgets;
 
 pub use assistant::{
-    find_world_clock_preset, fold_turkish_lower, format_user_message_with_context,
-    normalize_chat_completions_url, normalize_models_endpoint_urls, parse_assistant_response,
-    parse_surface_theme_name, AssistantAction, AssistantCaptureMode, AssistantCommand,
+    detect_weather_query_city, find_world_clock_preset, fold_turkish_lower,
+    format_user_message_with_context, normalize_chat_completions_url,
+    normalize_models_endpoint_urls, parse_assistant_response, parse_surface_theme_name,
+    try_fast_path_command, AssistantAction, AssistantCaptureMode, AssistantCommand,
     AssistantConfig, AssistantLiveContext, AssistantMediaCommand, AssistantProfile,
     AssistantProviderKind, AssistantProviderPreset, AssistantProviderState, AssistantStatusMetric,
     AssistantTabTarget, AssistantTimerCommand, AssistantWidgetSlot, AssistantWidgetTarget,
-    AudioDeviceKind, PowerMode, ASSISTANT_SYSTEM_PROMPT, DEFAULT_ASSISTANT_TIMEOUT_SECS,
-    MAX_ASSISTANT_ACTIONS_PER_TURN, MAX_ASSISTANT_CONTEXT_LIST_ITEMS, MAX_ASSISTANT_FALLBACK_CHARS,
-    MAX_ASSISTANT_TIMEOUT_SECS, MAX_ASSISTANT_TIMER_MINUTES, MIN_ASSISTANT_TIMEOUT_SECS,
+    AudioDeviceKind, FastPathMatch, LocalLlmConfig, PowerMode, ASSISTANT_SYSTEM_PROMPT,
+    DEFAULT_ASSISTANT_TIMEOUT_SECS, DEFAULT_LOCAL_LLM_GPU_LAYERS,
+    DEFAULT_LOCAL_LLM_IDLE_TIMEOUT_SECS, MAX_ASSISTANT_ACTIONS_PER_TURN,
+    MAX_ASSISTANT_CONTEXT_LIST_ITEMS, MAX_ASSISTANT_FALLBACK_CHARS, MAX_ASSISTANT_TIMEOUT_SECS,
+    MAX_ASSISTANT_TIMER_MINUTES, MAX_LOCAL_LLM_IDLE_TIMEOUT_SECS, MIN_ASSISTANT_TIMEOUT_SECS,
+    MIN_LOCAL_LLM_IDLE_TIMEOUT_SECS,
 };
 pub use audio::{clamp_scalar_volume, AudioState, MicState};
 pub use clipboard::{
@@ -42,16 +46,17 @@ pub use config::{
     format_hex_rgb, hsv_to_rgb, launcher_app_name_from_path, map_wmo_code,
     map_wmo_code_with_context, normalize_hex_color, normalize_quick_link_url, parse_hex_rgb,
     quick_link_short_domain, rgb_to_hsv, volume_icon_level, wifi_signal_icon_level, AccentMode,
-    AppConfig, AppearanceConfig, BorderStyle, CornerStyle, EyeMood, EyeStyle,
+    AppConfig, AppearanceConfig, BorderStyle, CornerStyle, DedicatedSttProvider, EyeMood, EyeStyle,
     GameStripMetricsConfig, HotkeyModifiers, HotkeySpec, IdleDisplayMode, IdleFontStyle,
-    LauncherApp, QuickLink, SurfacePalette,
+    LauncherApp, LocalWhisperConfig, LocalWhisperModel, QuickLink, SttMode, SurfacePalette,
     SurfaceTheme, VoiceSettingsConfig, WeatherKind, WeatherLocationCandidate, WeatherSnapshot,
     DEFAULT_ACCENT_ALPHA, DEFAULT_BG_OPACITY, DEFAULT_CUSTOM_ACCENT_HEX,
-    DEFAULT_LIQUID_TRANSPARENCY, DEFAULT_MIC_MUTE_HOTKEY, DEFAULT_TOP_MARGIN_PX,
+    DEFAULT_LIQUID_TRANSPARENCY, DEFAULT_LOCAL_WHISPER_IDLE_TIMEOUT_SECS,
+    DEFAULT_LOCAL_WHISPER_LANGUAGE, DEFAULT_MIC_MUTE_HOTKEY, DEFAULT_TOP_MARGIN_PX,
     DEFAULT_VOICE_SPEAKER_THRESHOLD, DEFAULT_VOICE_STT_BASE_URL, DEFAULT_VOICE_STT_MODEL,
     DEFAULT_VOICE_WAKEWORD_THRESHOLD, DEFAULT_WEATHER_CITY, LAUNCHER_SLOT_COUNT, MAX_ACCENT_ALPHA,
-    MAX_BG_OPACITY, MAX_LIQUID_TRANSPARENCY, MAX_QUICK_LINKS, MAX_TOP_MARGIN_PX, MIN_ACCENT_ALPHA,
-    MIN_BG_OPACITY,
+    MAX_BG_OPACITY, MAX_LIQUID_TRANSPARENCY, MAX_LOCAL_WHISPER_IDLE_TIMEOUT_SECS, MAX_QUICK_LINKS,
+    MAX_TOP_MARGIN_PX, MIN_ACCENT_ALPHA, MIN_BG_OPACITY, MIN_LOCAL_WHISPER_IDLE_TIMEOUT_SECS,
 };
 pub use deck::{DeckInputEvent, DeckSessionInfo, InputInjector, MediaKeyKind, MouseButton};
 pub use error::CoreError;

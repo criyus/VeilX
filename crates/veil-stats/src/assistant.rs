@@ -323,6 +323,25 @@ pub fn build_chat_request_body(
     user_prompt: &str,
     allow_response_format: bool,
 ) -> Result<String, String> {
+    build_chat_request_body_with_max_tokens(
+        normalized_url,
+        model,
+        user_prompt,
+        allow_response_format,
+        None,
+    )
+}
+
+/// Builds the serialized JSON body for `/chat/completions` with an optional `max_tokens` cap
+/// (used by built-in `llama-server.exe` to cap responses to concise JSON commands while still
+/// keeping zero `null` fields).
+pub fn build_chat_request_body_with_max_tokens(
+    normalized_url: &str,
+    model: &str,
+    user_prompt: &str,
+    allow_response_format: bool,
+    max_tokens: Option<u32>,
+) -> Result<String, String> {
     let include_rf = allow_response_format && should_send_response_format(normalized_url);
     let request = ChatCompletionsRequest {
         model,
@@ -337,9 +356,7 @@ pub fn build_chat_request_body(
             },
         ],
         temperature: Some(0.2),
-        // Deliberately omit `max_tokens` so reasoning models (DeepSeek-R1/QwQ) do not get
-        // truncated mid-`<think>` block and no `:null` field is ever serialized.
-        max_tokens: None,
+        max_tokens,
         response_format: include_rf.then_some(ResponseFormat {
             kind: "json_object",
         }),
@@ -595,25 +612,107 @@ pub fn send_assistant_prompt(
     }
 }
 
-/// Sends a single diagnostic prompt to test connectivity and latency (`ms`) for a profile.
+/// Fast connection-test timeout cap in seconds (keeps Settings tests snappy and bounded).
+const TEST_CONNECTION_TIMEOUT_SECS: u64 = 4;
+
+fn simplify_test_error_message(raw: &str, is_local: bool) -> String {
+    let lower = raw.to_ascii_lowercase();
+    if is_local {
+        return "Yerel sunucu kapalı".to_owned();
+    }
+    if lower.contains("401")
+        || lower.contains("403")
+        || lower.contains("geçersiz")
+        || lower.contains("yetkisiz")
+        || lower.contains("unauthorized")
+        || lower.contains("invalid api key")
+    {
+        "Anahtar geçersiz".to_owned()
+    } else if lower.contains("429") || lower.contains("limit") || lower.contains("kota") {
+        "İstek limiti aşıldı".to_owned()
+    } else {
+        "Sunucuya ulaşılamadı".to_owned()
+    }
+}
+
+/// Sends a fast diagnostic connectivity check (capped at 4 seconds) for a Local or Cloud profile
+/// and returns plain Turkish status text (`"Yerel sunucu hazır"`, `"Yerel sunucu kapalı"`,
+/// `"Bağlandı"`, `"Anahtar geçersiz"`, or `"Sunucuya ulaşılamadı"`).
 pub fn test_assistant_profile(target: &AssistantRequestTarget) -> AssistantTestResult {
-    if target.profile.base_url.trim().is_empty() {
+    let is_local = target.profile.provider_kind == veil_core::AssistantProviderKind::Local;
+    let base_url = target.profile.base_url.trim();
+    if base_url.is_empty() {
         return AssistantTestResult {
             ok: false,
             latency_ms: 0,
-            message: "Endpoint adresi boş.".to_owned(),
+            message: if is_local {
+                "Yerel sunucu kapalı".to_owned()
+            } else {
+                "Sunucu adresi boş".to_owned()
+            },
         };
     }
-    if target.profile.model.trim().is_empty() {
-        return AssistantTestResult {
-            ok: false,
-            latency_ms: 0,
-            message: "Lütfen bir model adı girin.".to_owned(),
-        };
-    }
+
     let started = Instant::now();
+
+    // Local servers NEVER require an API key; probe `/models` (or Ollama `/api/tags`) directly.
+    if is_local {
+        return match list_provider_models(base_url, None, TEST_CONNECTION_TIMEOUT_SECS) {
+            Ok(_) => AssistantTestResult {
+                ok: true,
+                latency_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(0),
+                message: "Yerel sunucu hazır".to_owned(),
+            },
+            Err(_) => AssistantTestResult {
+                ok: false,
+                latency_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(0),
+                message: "Yerel sunucu kapalı".to_owned(),
+            },
+        };
+    }
+
+    // Cloud providers require a non-empty API key.
+    let has_key = target
+        .api_key
+        .as_deref()
+        .is_some_and(|k| !k.trim().is_empty());
+    if !has_key {
+        return AssistantTestResult {
+            ok: false,
+            latency_ms: 0,
+            message: "Anahtar geçersiz".to_owned(),
+        };
+    }
+
+    // Fast path: lightweight `/models` auth & reachability check (<= 4s, zero token spend).
+    match list_provider_models(base_url, target.api_key.as_deref(), TEST_CONNECTION_TIMEOUT_SECS) {
+        Ok(_) => {
+            return AssistantTestResult {
+                ok: true,
+                latency_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(0),
+                message: "Bağlandı".to_owned(),
+            };
+        }
+        Err(err) if err.to_ascii_lowercase().contains("geçersiz") => {
+            return AssistantTestResult {
+                ok: false,
+                latency_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(0),
+                message: "Anahtar geçersiz".to_owned(),
+            };
+        }
+        Err(_) => {
+            // Fall through to a short 4-second chat completion check for custom proxies without `/models`.
+        }
+    }
+
+    let mut fast_target = target.clone();
+    fast_target.profile.timeout_secs = TEST_CONNECTION_TIMEOUT_SECS;
+    if fast_target.profile.model.trim().is_empty() {
+        fast_target.profile.model = fast_target.profile.provider_preset.model_placeholder().to_owned();
+    }
+
     match call_single_target(
-        target,
+        &fast_target,
         "Bağlantı testi: Kısa bir selamlama ile chat aksiyonu döndür.",
     ) {
         Ok((raw_content, latency_ms)) => {
@@ -621,7 +720,7 @@ pub fn test_assistant_profile(target: &AssistantRequestTarget) -> AssistantTestR
             AssistantTestResult {
                 ok: true,
                 latency_ms,
-                message: format!("Bağlantı başarılı · {latency_ms} ms"),
+                message: "Bağlandı".to_owned(),
             }
         }
         Err(err) => {
@@ -629,7 +728,7 @@ pub fn test_assistant_profile(target: &AssistantRequestTarget) -> AssistantTestR
             AssistantTestResult {
                 ok: false,
                 latency_ms: elapsed_ms,
-                message: err.message,
+                message: simplify_test_error_message(&err.message, false),
             }
         }
     }

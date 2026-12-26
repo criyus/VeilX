@@ -1,8 +1,8 @@
 use std::time::Duration;
 
 use veil_core::{
-    map_wmo_code_with_context, AppConfig, IdleDisplayMode, IslandCommand, IslandEvent,
-    WeatherLocationCandidate, WeatherSnapshot, DEFAULT_WEATHER_CITY,
+    fold_turkish_lower, map_wmo_code_with_context, AppConfig, IdleDisplayMode, IslandCommand,
+    IslandEvent, WeatherLocationCandidate, WeatherSnapshot, DEFAULT_WEATHER_CITY,
 };
 use serde::Deserialize;
 use tokio::sync::{broadcast, mpsc, watch};
@@ -15,6 +15,8 @@ use crate::error::StatsError;
 pub const WEATHER_REFRESH_INTERVAL: Duration = Duration::from_secs(30 * 60);
 /// Retry backoff interval after a failed network/geocoding query (5 minutes).
 pub const WEATHER_RETRY_INTERVAL: Duration = Duration::from_secs(5 * 60);
+/// Bounded HTTP timeout for on-demand assistant weather queries (5 seconds).
+pub const ASSISTANT_WEATHER_TIMEOUT: Duration = Duration::from_secs(5);
 
 const HTTP_TIMEOUT: Duration = Duration::from_secs(10);
 const GEOCODING_ENDPOINT: &str = "https://geocoding-api.open-meteo.com/v1/search";
@@ -207,10 +209,15 @@ impl Default for OpenMeteoFetcher {
 impl OpenMeteoFetcher {
     /// Creates a new Open-Meteo client with conservative connect/read timeouts.
     pub fn new() -> Self {
+        Self::with_timeout(HTTP_TIMEOUT)
+    }
+
+    /// Creates a new Open-Meteo client with a custom connect/read timeout.
+    pub fn with_timeout(timeout: Duration) -> Self {
         let agent = ureq::AgentBuilder::new()
-            .timeout_connect(HTTP_TIMEOUT)
-            .timeout_read(HTTP_TIMEOUT)
-            .timeout(HTTP_TIMEOUT)
+            .timeout_connect(timeout)
+            .timeout_read(timeout)
+            .timeout(timeout)
             .build();
         Self {
             agent,
@@ -409,6 +416,95 @@ pub fn parse_forecast_json(body: &str, city: &str) -> Option<WeatherSnapshot> {
 pub fn fetch_weather_once(city: &str, coords: Option<(f64, f64)>) -> Option<WeatherSnapshot> {
     let mut fetcher = OpenMeteoFetcher::new();
     fetcher.fetch_location(city, coords)
+}
+
+/// Result of resolving weather for an Assistant query (independent of dock/widget visibility).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AssistantWeatherResolution {
+    pub snapshot: WeatherSnapshot,
+    /// `true` when answered from the fresh in-memory cache with zero network traffic.
+    pub from_cache: bool,
+    /// `true` when the resolved weather corresponds to the user's configured default city.
+    pub is_default_city: bool,
+}
+
+/// Resolves weather for an Assistant query completely independently of `IdleDisplayMode` or
+/// Weather widget visibility:
+/// - Reuses `cached` when fresh (`cache_age < max_cache_age`) and matching the requested/default city.
+/// - Otherwise (e.g. `cached` is `None` in "Sadece Gözler" mode, stale, or user asked for a
+///   specific city like `"Kozan"`), fetches on-demand via `fetcher`.
+pub fn resolve_assistant_weather<F: WeatherFetcher>(
+    cached: Option<&WeatherSnapshot>,
+    cache_age: Option<Duration>,
+    requested_city: Option<&str>,
+    default_city: &str,
+    default_coords: Option<(f64, f64)>,
+    max_cache_age: Duration,
+    fetcher: &mut F,
+) -> Option<AssistantWeatherResolution> {
+    let (default_display, _) = normalize_weather_city(default_city);
+    let default_key = fold_turkish_lower(&default_display);
+
+    let req_trimmed = requested_city
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let target_is_default = match req_trimmed {
+        None => true,
+        Some(city) => fold_turkish_lower(city) == default_key,
+    };
+
+    let cache_fresh = cache_age.is_some_and(|age| age < max_cache_age);
+    if let Some(snap) = cached {
+        if cache_fresh {
+            let snap_key = fold_turkish_lower(&snap.city);
+            let matches_request = match req_trimmed {
+                None => snap_key == default_key || snap.city.trim().is_empty(),
+                Some(city) => snap_key == fold_turkish_lower(city),
+            };
+            if matches_request {
+                return Some(AssistantWeatherResolution {
+                    snapshot: snap.clone(),
+                    from_cache: true,
+                    is_default_city: target_is_default,
+                });
+            }
+        }
+    }
+
+    let fetched = if target_is_default {
+        fetcher.fetch_location(&default_display, default_coords)
+    } else if let Some(city) = req_trimmed {
+        fetcher.fetch_city(city)
+    } else {
+        None
+    };
+
+    fetched.map(|snapshot| AssistantWeatherResolution {
+        snapshot,
+        from_cache: false,
+        is_default_city: target_is_default,
+    })
+}
+
+/// Live Open-Meteo wrapper around [`resolve_assistant_weather`] with a bounded 5-second timeout.
+pub fn resolve_assistant_weather_live(
+    cached: Option<&WeatherSnapshot>,
+    cache_age: Option<Duration>,
+    requested_city: Option<&str>,
+    default_city: &str,
+    default_coords: Option<(f64, f64)>,
+) -> Option<AssistantWeatherResolution> {
+    let mut fetcher = OpenMeteoFetcher::with_timeout(ASSISTANT_WEATHER_TIMEOUT);
+    resolve_assistant_weather(
+        cached,
+        cache_age,
+        requested_city,
+        default_city,
+        default_coords,
+        WEATHER_REFRESH_INTERVAL,
+        &mut fetcher,
+    )
 }
 
 /// Zero-unnecessary-traffic background weather watcher for the idle `Collapsed` pill.
@@ -794,5 +890,125 @@ mod tests {
         assert_eq!(list[0].country_code, "TR");
         assert_eq!(list[0].compact_label(), "Adana · TR");
         assert_eq!(list[1].display_label(), "Paris, Ile-de-France, FR");
+    }
+
+    struct RecordingWeatherFetcher {
+        calls: Vec<(String, Option<(f64, f64)>)>,
+        temp_c: i8,
+    }
+
+    impl WeatherFetcher for RecordingWeatherFetcher {
+        fn fetch_city(&mut self, city: &str) -> Option<WeatherSnapshot> {
+            self.calls.push((city.to_owned(), None));
+            Some(WeatherSnapshot {
+                temp_c: self.temp_c,
+                kind: WeatherKind::Clear,
+                city: city.to_owned(),
+                high_c: Some(self.temp_c.saturating_add(4)),
+                low_c: Some(self.temp_c.saturating_sub(5)),
+            })
+        }
+
+        fn fetch_location(
+            &mut self,
+            city: &str,
+            coords: Option<(f64, f64)>,
+        ) -> Option<WeatherSnapshot> {
+            self.calls.push((city.to_owned(), coords));
+            Some(WeatherSnapshot {
+                temp_c: self.temp_c,
+                kind: WeatherKind::PartlyCloudy,
+                city: city.to_owned(),
+                high_c: Some(self.temp_c.saturating_add(3)),
+                low_c: Some(self.temp_c.saturating_sub(4)),
+            })
+        }
+    }
+
+    #[test]
+    fn assistant_weather_falls_back_to_on_demand_when_widget_off_and_cache_none() {
+        // In "Sadece Gözler" (Eyes) mode, background polling is strictly disabled (`should_fetch_weather == false`),
+        // so the in-memory cache is `None`. Assistant must still fetch on-demand using default city/coords.
+        assert!(!should_fetch_weather(IdleDisplayMode::Eyes));
+
+        let mut fetcher = RecordingWeatherFetcher {
+            calls: Vec::new(),
+            temp_c: 19,
+        };
+        let res = resolve_assistant_weather(
+            None,
+            None,
+            None,
+            "Istanbul",
+            Some((41.01, 28.97)),
+            WEATHER_REFRESH_INTERVAL,
+            &mut fetcher,
+        );
+        assert!(res.is_some());
+        if let Some(resolved) = res {
+            assert!(!resolved.from_cache);
+            assert!(resolved.is_default_city);
+            assert_eq!(resolved.snapshot.city, "Istanbul");
+            assert_eq!(resolved.snapshot.temp_c, 19);
+        }
+        assert_eq!(fetcher.calls.len(), 1);
+        assert_eq!(fetcher.calls[0].0, "Istanbul");
+        assert_eq!(fetcher.calls[0].1, Some((41.01, 28.97)));
+    }
+
+    #[test]
+    fn assistant_weather_uses_fresh_cache_and_fetches_on_stale_or_different_city() {
+        let cached = WeatherSnapshot {
+            temp_c: 22,
+            kind: WeatherKind::Clear,
+            city: "İstanbul".to_owned(),
+            high_c: Some(25),
+            low_c: Some(15),
+        };
+        let mut fetcher = RecordingWeatherFetcher {
+            calls: Vec::new(),
+            temp_c: 27,
+        };
+
+        // 1. Fresh cache for default city -> zero network calls.
+        let hit = resolve_assistant_weather(
+            Some(&cached),
+            Some(Duration::from_secs(60)),
+            None,
+            "Istanbul",
+            Some((41.01, 28.97)),
+            WEATHER_REFRESH_INTERVAL,
+            &mut fetcher,
+        );
+        assert!(hit.as_ref().is_some_and(|r| r.from_cache && r.is_default_city && r.snapshot.temp_c == 22));
+        assert!(fetcher.calls.is_empty());
+
+        // 2. Explicit different city ("Kozan") bypasses default cache and default coords.
+        let kozan = resolve_assistant_weather(
+            Some(&cached),
+            Some(Duration::from_secs(60)),
+            Some("Kozan"),
+            "Istanbul",
+            Some((41.01, 28.97)),
+            WEATHER_REFRESH_INTERVAL,
+            &mut fetcher,
+        );
+        assert!(kozan.as_ref().is_some_and(|r| !r.from_cache && !r.is_default_city && r.snapshot.city == "Kozan"));
+        assert_eq!(fetcher.calls.len(), 1);
+        assert_eq!(fetcher.calls[0], ("Kozan".to_owned(), None));
+
+        // 3. Stale cache (> 30 min) triggers on-demand refresh for default city.
+        let stale = resolve_assistant_weather(
+            Some(&cached),
+            Some(WEATHER_REFRESH_INTERVAL + Duration::from_secs(10)),
+            None,
+            "Istanbul",
+            Some((41.01, 28.97)),
+            WEATHER_REFRESH_INTERVAL,
+            &mut fetcher,
+        );
+        assert!(stale.as_ref().is_some_and(|r| !r.from_cache && r.is_default_city && r.snapshot.temp_c == 27));
+        assert_eq!(fetcher.calls.len(), 2);
+        assert_eq!(fetcher.calls[1], ("Istanbul".to_owned(), Some((41.01, 28.97))));
     }
 }

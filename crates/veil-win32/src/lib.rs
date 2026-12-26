@@ -26,6 +26,7 @@ pub mod liquid_backdrop;
 pub mod monitor;
 pub mod notify;
 pub mod power;
+pub mod process_job;
 pub mod resolvers;
 pub mod single_instance;
 pub mod sys_stats;
@@ -81,14 +82,16 @@ pub use hotkey::HotkeyWatcher;
 pub use hover::HoverPollerConfig;
 pub use input::Win32InputInjector;
 pub use launcher::{
-    capture_fullscreen_bgra, extract_file_icon_rgba, launch_snipping_tool, launch_target_path,
-    open_external_url, open_windows_camera, pick_application_dialog, pick_image_file_dialog,
+    available_disk_space_bytes, capture_fullscreen_bgra, extract_file_icon_rgba,
+    launch_snipping_tool, launch_target_path, open_external_url, open_windows_camera,
+    pick_application_dialog, pick_gguf_file_dialog, pick_image_file_dialog,
     trigger_screen_recording,
 };
 pub use liquid_backdrop::{LiquidBackdropWindow, LiquidShellGeometry};
 pub use monitor::{enumerate_monitors, format_monitor_label, monitor_device_for_window};
 pub use notify::{play_timer_alarm_wav, stop_timer_alarm};
 pub use power::{read_system_power_status, SystemPowerInfo};
+pub use process_job::{trim_process_working_set, JobGuard};
 pub use resolvers::{resolve_app_shortcut, resolve_user_path};
 pub use single_instance::SingleInstanceGuard;
 pub use sys_stats::{SystemStatsReader, SystemStatsSnapshot};

@@ -46,22 +46,25 @@ use veil_audio::{
 use veil_clipboard::{copy_text_to_clipboard, ClipboardError, ClipboardService};
 use veil_core::{
     build_timer_chime_wav, clamp_widget_timer_secs, classify_item, classify_shelf_item,
-    default_accent_for_domain, extract_link_domain, find_world_clock_preset, fold_turkish_lower,
+    default_accent_for_domain, detect_weather_query_city, extract_link_domain,
+    find_world_clock_preset, fold_turkish_lower,
     format_hex_rgb, format_mm_ss, format_notification_age, format_relative_age,
     format_user_message_with_context, format_world_clock_hhmm, format_world_clock_offset,
     hsv_to_rgb, is_allowed_release_page_url, launcher_app_name_from_path,
     middle_truncate_filename, normalize_hex_color, parse_hex_rgb, parse_release_notes,
     parse_surface_theme_name, quick_link_short_domain, resolve_target_monitor, rgb_to_hsv,
-    turkish_weekday_short, wifi_signal_icon_level, AccentMode, ActiveTab, AppConfig,
-    AssistantAction, AssistantCaptureMode, AssistantLiveContext, AssistantMediaCommand,
-    AssistantProfile, AssistantProviderKind, AssistantProviderPreset, AssistantStatusMetric,
-    AssistantTabTarget, AssistantTimerCommand, AssistantWidgetTarget, AudioDeviceKind,
-    ClipboardCardKind, ClipboardItem, ClipboardKind, CornerStyle, EyeMood, EyeStyle,
-    FullscreenKind, HardwareStats, HotkeySpec, IdleDisplayMode, IdleFontStyle, InputInjector,
-    IslandCommand, IslandEvent, IslandState,
-    LauncherApp, LogicalSize, MediaPlaybackStatus, MediaTimeline, MonitorInfo, MonitorPreference,
+    try_fast_path_command, turkish_weekday_short, wifi_signal_icon_level, AccentMode, ActiveTab,
+    AppConfig, AssistantAction, AssistantCaptureMode, AssistantCommand, AssistantLiveContext,
+    AssistantMediaCommand, AssistantProfile, AssistantProviderKind, AssistantProviderPreset,
+    AssistantStatusMetric, AssistantTabTarget, AssistantTimerCommand, AssistantWidgetTarget,
+    AudioDeviceKind, ClipboardCardKind, ClipboardItem, ClipboardKind, CornerStyle,
+    DedicatedSttProvider, EyeMood, EyeStyle, FastPathMatch, FullscreenKind, HardwareStats, HotkeySpec, IdleDisplayMode, IdleFontStyle,
+    InputInjector, IslandCommand, IslandEvent, IslandState,
+    LauncherApp, LocalWhisperModel, LogicalSize, MediaPlaybackStatus, MediaTimeline, MonitorInfo,
+    MonitorPreference,
     NotificationCategory, NotificationStore, PillKind, PowerMode, QuickLink, ReleaseInfo,
-    ShelfFileKind, ShelfItem, StateMachine, SurfaceTheme, TimerPhase, TimerState, TodoList,
+    ShelfFileKind, ShelfItem, StateMachine, SttMode, SurfaceTheme, TimerPhase, TimerState,
+    TodoList,
     UpdateCheckOutcome, WeatherKind, WeatherLocationCandidate, WeatherSnapshot, WidgetKind,
     WidgetSlotConfig, WidgetTimerRuntime, DEFAULT_ACCENT_ALPHA, DEFAULT_CUSTOM_ACCENT_HEX,
     DEFAULT_LIQUID_TRANSPARENCY, GITHUB_RELEASES_PAGE_URL, LAUNCHER_SLOT_COUNT, MAX_ACCENT_ALPHA,
@@ -75,32 +78,39 @@ use veil_shelf::{
 };
 use veil_smtc::{SmtcError, SmtcService};
 use veil_stats::{
-    check_latest_release, download_and_verify_installer, fetch_weather_once,
-    launch_silent_installer, list_provider_models, search_locations, send_assistant_prompt,
-    test_assistant_profile, AssistantRequestTarget, StatsError, StatsService, WeatherWatcher,
+    check_latest_release, default_llm_models_dir, download_and_verify_installer,
+    download_local_llm_assets, fetch_weather_once, is_llama_server_installed, is_local_llm_ready,
+    launch_silent_installer, list_provider_models, remove_local_llm_files,
+    resolve_assistant_weather_live, search_locations, send_assistant_prompt,
+    test_assistant_profile, AssistantCallSuccess, AssistantRequestTarget,
+    AssistantWeatherResolution, LlmChildJobBinder,
+    LocalLlmDownloadProgress, LocalLlmManager, LocalLlmManagerConfig, StatsError, StatsService,
+    WeatherWatcher, DEFAULT_GGUF_BYTES, LLAMA_SERVER_ZIP_BYTES, LOCAL_LLM_NOT_INSTALLED_ERR,
 };
 use veil_win32::{
     adjust_system_master_volume_percent, apply_brightness_delta, apply_rounded_window_corners,
     attach_frameless_drag_subclass, attach_overlay_to_hwnd_with_controller,
-    capture_fullscreen_bgra, center_window_on_monitor, compute_floating_popover_origin,
-    compute_monitor_canvas_rect, configure_floating_popover, delete_provider_api_key,
-    delete_voice_stt_api_key, dpi::enable_per_monitor_v2, enumerate_monitors,
-    extract_file_icon_rgba, has_provider_api_key,
-    is_autostart_enabled, launch_snipping_tool, launch_target_path, load_provider_api_key,
-    open_external_url, open_focus_settings, open_windows_camera, pick_application_dialog,
-    pick_image_file_dialog, play_timer_alarm_wav,
-    read_brightness, read_controls_snapshot, read_fast_controls_snapshot, read_radio_states,
-    read_system_power_status, refresh_dwm_transparent_frame, resolve_app_shortcut,
-    resolve_user_path, send_media_transport_key, set_autostart, set_bluetooth_enabled,
-    set_brightness, set_brightness_detailed, set_clipboard_dib_bgra, set_clipboard_files,
-    set_night_light_enabled, set_power_mode, set_system_master_mute, set_system_master_volume_percent, set_wifi_enabled,
+    available_disk_space_bytes, capture_fullscreen_bgra, center_window_on_monitor,
+    compute_floating_popover_origin, compute_monitor_canvas_rect, configure_floating_popover,
+    delete_provider_api_key, delete_voice_stt_api_key, dpi::enable_per_monitor_v2,
+    enumerate_monitors, extract_file_icon_rgba, has_provider_api_key, is_autostart_enabled,
+    launch_snipping_tool, launch_target_path, load_provider_api_key, open_external_url,
+    open_focus_settings, open_windows_camera, pick_application_dialog, pick_gguf_file_dialog,
+    pick_image_file_dialog, play_timer_alarm_wav, read_brightness, read_controls_snapshot,
+    read_fast_controls_snapshot, read_radio_states, read_system_power_status,
+    refresh_dwm_transparent_frame, resolve_app_shortcut, resolve_user_path,
+    send_media_transport_key, set_autostart, set_bluetooth_enabled, set_brightness,
+    set_brightness_detailed, set_clipboard_dib_bgra, set_clipboard_files, set_night_light_enabled,
+    set_power_mode, set_system_master_mute, set_system_master_volume_percent, set_wifi_enabled,
     set_window_keyboard_focusable, stop_timer_alarm, store_provider_api_key,
-    store_voice_stt_api_key, toggle_system_master_mute, trigger_screen_recording, AttachedOverlayGuard, ControlsSnapshot,
-    ExternalOverlayController, FastControlsSnapshot,
-    ExternalOverlayOptions, FpsWatcher, FullscreenWatcher, GpuResetWatcher, HotkeyWatcher,
-    HoverPollerConfig, HoverWatcher, LiquidBackdropWindow, SingleInstanceGuard, SystemPowerInfo,
-    SystemStatsReader, SystemStatsSnapshot, VoiceTriggerConfig, VoiceTriggerWatcher, Win32Error,
-    Win32InputInjector, DEFAULT_TOP_MARGIN_LOGICAL, EXTERNAL_CANVAS_LOGICAL_SIZE,
+    store_voice_stt_api_key, toggle_system_master_mute, trigger_screen_recording,
+    trim_process_working_set, AttachedOverlayGuard, ControlsSnapshot, ExternalOverlayController,
+    ExternalOverlayOptions,
+    FastControlsSnapshot, FpsWatcher, FullscreenWatcher, GpuResetWatcher, HotkeyWatcher,
+    HoverPollerConfig, HoverWatcher, JobGuard, LiquidBackdropWindow, SingleInstanceGuard,
+    SystemPowerInfo, SystemStatsReader, SystemStatsSnapshot, VoiceTriggerConfig,
+    VoiceTriggerWatcher, Win32Error, Win32InputInjector, DEFAULT_TOP_MARGIN_LOGICAL,
+    EXTERNAL_CANVAS_LOGICAL_SIZE,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use slint::{ComponentHandle, ModelRc, SharedString, Timer, TimerMode, VecModel, Weak};
@@ -124,13 +134,23 @@ use crate::tray::{
     ID_OPEN_CONFIG, ID_OPEN_SETTINGS, ID_QUIT, ID_TOGGLE_DECK, ID_TOGGLE_GAME_STRIP,
     ID_TOGGLE_MIC, ID_TOGGLE_VISIBILITY,
 };
-use crate::voice_bridge::{run_enrollment_job, VoiceController};
+use crate::voice_bridge::{
+    model_spec_for, resolve_effective_stt_config, run_enrollment_job, VoiceController,
+    VoiceSyncStatusTarget,
+};
 use veil_voice::pack::{download_missing_voice_models, VoicePackStatus};
-use veil_voice::{state::VoiceState, VoiceEvent};
+use veil_voice::stt::download_local_whisper_assets;
+use veil_voice::{state::VoiceState, VoiceError, VoiceEvent};
+
+const MISSING_STT_KEY_USER_MESSAGE: &str =
+    "Sesli komut için Ayarlar > Asistan'dan ses servisini ayarlayın.";
+const MISSING_LOCAL_WHISPER_USER_MESSAGE: &str =
+    "Yerel ses modeli kurulu değil. Ayarlar > Asistan'dan indirin.";
 
 const EQ_TICK_INTERVAL: Duration = Duration::from_millis(125);
 const TIMELINE_TICK_INTERVAL: Duration = Duration::from_millis(250);
-const EYE_ANIM_TICK_INTERVAL: Duration = Duration::from_millis(20);
+// 30 FPS cap during active eye animations (Listening / Thinking / Error); 0 FPS when Idle.
+const EYE_ANIM_TICK_INTERVAL: Duration = Duration::from_millis(33);
 const EYE_ERROR_ORBIT_DURATION_MS: f32 = 620.0;
 const EYE_BLINK_CLOSE_HOLD: Duration = Duration::from_millis(80);
 const EYE_BLINK_INTERVALS_MS: [u64; 4] = [6_600, 7_700, 6_900, 7_900];
@@ -738,7 +758,7 @@ impl UiTimers {
                             return;
                         };
                         let mut phase = phase_cell.borrow_mut();
-                        *phase += 0.085;
+                        *phase += 0.14;
                         if *phase > std::f32::consts::TAU * 4.0 {
                             *phase -= std::f32::consts::TAU * 4.0;
                         }
@@ -1013,6 +1033,119 @@ fn main() {
     }
 }
 
+/// Builds a LowPower (iGPU-preferred) WGPU 30 configuration for Slint Skia that preserves DX12
+/// `DxgiFromVisual` transparency while stripping `MAPPABLE_PRIMARY_BUFFERS` (preventing dGPU
+/// warnings and excessive GPU/VRAM usage on hybrid laptops). Falls back safely to
+/// `WGPUConfiguration::Automatic` with `PowerPreference::LowPower` if manual setup fails.
+fn build_low_power_wgpu_configuration(
+    runtime: &tokio::runtime::Runtime,
+) -> slint::wgpu_30::WGPUConfiguration {
+    use slint::wgpu_30::{wgpu, WGPUConfiguration, WGPUSettings};
+
+    let mut backend_options = wgpu::BackendOptions::from_env_or_default();
+    if wgpu::Dx12SwapchainKind::from_env().is_none() {
+        backend_options.dx12.presentation_system = wgpu::Dx12SwapchainKind::DxgiFromVisual;
+    }
+
+    let backends = wgpu::Backends::from_env()
+        .unwrap_or(wgpu::Backends::DX12 | wgpu::Backends::VULKAN);
+    let instance_flags = wgpu::InstanceFlags::from_build_config().with_env();
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+        backends,
+        flags: instance_flags,
+        backend_options: backend_options.clone(),
+        memory_budget_thresholds: wgpu::MemoryBudgetThresholds::default(),
+        display: None,
+    });
+
+    let manual_result: Option<(wgpu::Adapter, wgpu::Device, wgpu::Queue)> =
+        runtime.block_on(async {
+            let adapter = instance
+                .request_adapter(&wgpu::RequestAdapterOptions {
+                    power_preference: wgpu::PowerPreference::LowPower,
+                    force_fallback_adapter: false,
+                    compatible_surface: None,
+                    apply_limit_buckets: false,
+                })
+                .await
+                .ok()?;
+
+            let info = adapter.get_info();
+            if info.device_type == wgpu::DeviceType::Cpu {
+                return None;
+            }
+
+            // Strip experimental features AND `MAPPABLE_PRIMARY_BUFFERS` (unused by Slint Skia,
+            // causes WGPU warnings and extra staging allocations on hybrid/dGPU drivers).
+            let safe_features = (adapter.features() - wgpu::Features::all_experimental_mask())
+                - wgpu::Features::MAPPABLE_PRIMARY_BUFFERS;
+
+            let (device, queue) = adapter
+                .request_device(&wgpu::DeviceDescriptor {
+                    label: Some("VeilX-LowPower-WGPU"),
+                    required_features: safe_features,
+                    required_limits: adapter.limits(),
+                    experimental_features: wgpu::ExperimentalFeatures::disabled(),
+                    memory_hints: wgpu::MemoryHints::MemoryUsage,
+                    trace: wgpu::Trace::default(),
+                })
+                .await
+                .ok()?;
+
+            info!(
+                adapter = %info.name,
+                device_type = ?info.device_type,
+                backend = ?info.backend,
+                "initialized LowPower WGPU device for Slint UI (MAPPABLE_PRIMARY_BUFFERS disabled)"
+            );
+            Some((adapter, device, queue))
+        });
+
+    if let Some((adapter, device, queue)) = manual_result {
+        WGPUConfiguration::Manual {
+            instance,
+            adapter,
+            device,
+            queue,
+        }
+    } else {
+        let mut settings = WGPUSettings::default();
+        settings.backends = backends;
+        settings.backend_options = backend_options;
+        settings.power_preference = wgpu::PowerPreference::LowPower;
+        WGPUConfiguration::Automatic(settings)
+    }
+}
+
+/// Formats today's local date in natural Turkish (e.g. `"26 Aralık 2026, Cumartesi"`).
+fn format_local_date_turkish() -> String {
+    let now = Local::now();
+    let month = match now.month() {
+        1 => "Ocak",
+        2 => "Şubat",
+        3 => "Mart",
+        4 => "Nisan",
+        5 => "Mayıs",
+        6 => "Haziran",
+        7 => "Temmuz",
+        8 => "Ağustos",
+        9 => "Eylül",
+        10 => "Ekim",
+        11 => "Kasım",
+        _ => "Aralık",
+    };
+    let weekday = match now.weekday() {
+        chrono::Weekday::Mon => "Pazartesi",
+        chrono::Weekday::Tue => "Salı",
+        chrono::Weekday::Wed => "Çarşamba",
+        chrono::Weekday::Thu => "Perşembe",
+        chrono::Weekday::Fri => "Cuma",
+        chrono::Weekday::Sat => "Cumartesi",
+        chrono::Weekday::Sun => "Pazar",
+    };
+    format!("{} {} {}, {}", now.day(), month, now.year(), weekday)
+}
+
 fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiError> {
     let process_started_at = Instant::now();
     info!(
@@ -1025,12 +1158,23 @@ fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiErro
     let mut config = AppConfig::load_or_default(&paths.config_path);
     sync_autostart_with_config(config.autostart);
 
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .map_err(UiError::RuntimeInit)?;
+
     // Configure Slint's winit backend: the main overlay is frameless, transparent, topmost, and
     // non-activating, whereas the lazily created external `SettingsWindow` is opaque, normal,
     // and focusable so keyboard inputs (`LineEdit`) work reliably.
+    // Force WGPU `PowerPreference::LowPower` (prefer integrated iGPU) and strip unnecessary
+    // `MAPPABLE_PRIMARY_BUFFERS` to eliminate dGPU warnings and GPU spikes on hybrid systems.
+    let wgpu_cfg = build_low_power_wgpu_configuration(&runtime);
     let creating_overlay_window = Arc::new(AtomicBool::new(true));
     let overlay_flag_for_hook = Arc::clone(&creating_overlay_window);
     let backend = i_slint_backend_winit::Backend::builder()
+        .request_graphics_api(i_slint_core::graphics::RequestedGraphicsAPI::WGPU30(
+            wgpu_cfg,
+        ))
         .with_window_attributes_hook(move |attrs| {
             if overlay_flag_for_hook.load(Ordering::Acquire) {
                 attrs
@@ -1050,11 +1194,6 @@ fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiErro
         })
         .build()?;
     slint::platform::set_platform(Box::new(backend))?;
-
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-        .map_err(UiError::RuntimeInit)?;
 
     // Build central FSM from config and initialize channel topology.
     let state_machine = StateMachine::with_config(&config);
@@ -1490,6 +1629,7 @@ fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiErro
         let cached_sample_media: Rc<RefCell<Option<CachedSampleMedia>>> =
             Rc::new(RefCell::new(None));
         let mut last_lazy_weather_fetch: Option<Instant> = None;
+        let mut last_weather_cache_at: Option<Instant> = None;
         let weather_rx_loop = weather_rx_widgets;
         let event_tx_for_widgets = event_tx.clone();
         let transparency_save_timer = Timer::default();
@@ -1498,6 +1638,13 @@ fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiErro
         let tray_paths = paths.clone();
         let loop_msg_tx = tray_msg_tx.clone();
         let rt_handle_for_loop = runtime.handle().clone();
+        let local_llm_dir = default_llm_models_dir();
+        let local_llm_manager = Arc::new(LocalLlmManager::new(build_local_llm_manager_config(
+            &local_llm_dir,
+            &config.assistant.local_llm,
+            &rt_handle_for_loop,
+        )));
+        let mut local_llm_ui = LocalLlmUiState::default();
 
         slint::spawn_local(async move {
             let Some(ui) = app_weak.upgrade() else {
@@ -1515,13 +1662,13 @@ fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiErro
                         &gpu_reset_cb_loop,
                     );
                     if config.voice.enabled {
-                        if let Err(err) = voice_cell.borrow_mut().sync(
-                            &config.voice,
+                        voice_cell.borrow_mut().request_sync(
+                            &config,
                             &rt_handle_for_loop,
                             loop_msg_tx.clone(),
-                        ) {
-                            warn!(error = %err, "voice engine failed to start on boot");
-                        }
+                            VoiceSyncStatusTarget::Silent,
+                            None,
+                        );
                     }
                     if let Some(ui_init) = app_weak.upgrade() {
                         sync_quick_links_to_island(&ui_init, &config.quick_links);
@@ -1940,6 +2087,13 @@ fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiErro
                                 &config,
                                 &voice_cell.borrow(),
                             );
+                            sync_local_llm_to_settings(
+                                settings_win,
+                                &config,
+                                &local_llm_dir,
+                                &local_llm_manager,
+                                &local_llm_ui,
+                            );
                             settings_widgets_active = settings_win.get_active_category() == 3;
                         } else {
                             settings_widgets_active = false;
@@ -1990,6 +2144,10 @@ fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiErro
                         if gen == settings_generation {
                             settings_widgets_active = false;
                             *cached_sample_media.borrow_mut() = None;
+                            cached_weather_results.clear();
+                            cached_weather_results.shrink_to_fit();
+                            assistant_discovered_models.clear();
+                            assistant_discovered_models.shrink_to_fit();
                             sync_widget_stats_gating(
                                 &config,
                                 island_widgets_active,
@@ -2006,6 +2164,7 @@ fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiErro
                             );
                             let dropped = settings_cell.borrow_mut().take();
                             drop(dropped);
+                            trim_process_working_set();
                         }
                     }
                     TrayUiMessage::ShelfItemsUpdated(items) => {
@@ -2651,6 +2810,7 @@ fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiErro
                             config.appearance.weather_lon = Some(loc.lon);
                             config.sanitize();
                             cached_weather_results.clear();
+                            last_weather_cache_at = None;
                             if let Some(settings_win) = settings_cell.borrow().as_ref() {
                                 settings_win.set_weather_searching(false);
                                 settings_win.set_weather_search_empty(false);
@@ -3214,8 +3374,9 @@ fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiErro
                         );
                     }
                     TrayUiMessage::SyncSettingsPreviewWeather => {
+                        let weather_snap = weather_rx_loop.borrow().clone();
+                        last_weather_cache_at = weather_snap.as_ref().map(|_| Instant::now());
                         if let Some(settings_win) = settings_cell.borrow().as_ref() {
-                            let weather_snap = weather_rx_loop.borrow().clone();
                             apply_weather_to_settings(
                                 settings_win,
                                 weather_snap.as_ref(),
@@ -3529,7 +3690,249 @@ fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiErro
                             }
                             continue;
                         }
-                        let Some(primary_profile) = config.assistant.active_profile().cloned() else {
+
+                        // 0-VRAM Deterministic Fast-Path Router: resolves unambiguous short commands
+                        // (time/date, volume, media, known app launch, current/city weather) BEFORE
+                        // ever checking or waking `llama-server.exe` or a cloud LLM.
+                        let fast_match = if follow_up_context.is_none() {
+                            try_fast_path_command(&prompt)
+                        } else {
+                            None
+                        };
+                        if let Some(matched) = fast_match {
+                            active_assistant_request_id =
+                                active_assistant_request_id.wrapping_add(1);
+                            active_assistant_from_voice = from_voice;
+                            let req_id = active_assistant_request_id;
+                            let turn_id = assistant_turn_id.load(Ordering::Acquire);
+                            follow_up_safety_timer.stop();
+                            eye_mood_reset_timer.stop();
+                            answer_auto_close_timer.stop();
+                            answer_shown_at = None;
+                            answer_close_pending = false;
+                            let was_follow_up = awaiting_follow_up_voice;
+                            awaiting_follow_up_voice = false;
+                            if !from_voice {
+                                follow_up_depth = 0;
+                                follow_up_context = None;
+                            }
+                            last_user_prompt = prompt.clone();
+                            if from_voice && !was_follow_up {
+                                let _ = tray_cmd_tx
+                                    .try_send(IslandCommand::SetAssistantAnswerPill(false));
+                            }
+                            if let Some(ui) = app_weak.upgrade() {
+                                ui.set_assistant_prompt(SharedString::from(""));
+                                ui.set_assistant_error(false);
+                                ui.set_assistant_action_badge(SharedString::from(""));
+                                ui.set_assistant_profile_name(SharedString::from("VeilX Hızlı"));
+                            }
+                            match matched {
+                                FastPathMatch::LocalTime => {
+                                    let reply = format!("Saat {}.", format_local_hhmm());
+                                    let _ = loop_msg_tx.send(TrayUiMessage::AssistantCompleted {
+                                        request_id: req_id,
+                                        turn_id,
+                                        result: Ok(AssistantCallSuccess {
+                                            command: AssistantCommand {
+                                                actions: vec![AssistantAction::Chat],
+                                                reply,
+                                            },
+                                            used_profile_name: "VeilX Hızlı".to_owned(),
+                                            used_fallback: false,
+                                            latency_ms: 0,
+                                        }),
+                                        system_snapshot: None,
+                                        controls_snapshot: None,
+                                        resolved_weather: None,
+                                    });
+                                }
+                                FastPathMatch::LocalDate => {
+                                    let reply = format!("Bugün {}.", format_local_date_turkish());
+                                    let _ = loop_msg_tx.send(TrayUiMessage::AssistantCompleted {
+                                        request_id: req_id,
+                                        turn_id,
+                                        result: Ok(AssistantCallSuccess {
+                                            command: AssistantCommand {
+                                                actions: vec![AssistantAction::Chat],
+                                                reply,
+                                            },
+                                            used_profile_name: "VeilX Hızlı".to_owned(),
+                                            used_fallback: false,
+                                            latency_ms: 0,
+                                        }),
+                                        system_snapshot: None,
+                                        controls_snapshot: None,
+                                        resolved_weather: None,
+                                    });
+                                }
+                                FastPathMatch::LocalDateTime => {
+                                    let reply = format!(
+                                        "{}, saat {}.",
+                                        format_local_date_turkish(),
+                                        format_local_hhmm()
+                                    );
+                                    let _ = loop_msg_tx.send(TrayUiMessage::AssistantCompleted {
+                                        request_id: req_id,
+                                        turn_id,
+                                        result: Ok(AssistantCallSuccess {
+                                            command: AssistantCommand {
+                                                actions: vec![AssistantAction::Chat],
+                                                reply,
+                                            },
+                                            used_profile_name: "VeilX Hızlı".to_owned(),
+                                            used_fallback: false,
+                                            latency_ms: 0,
+                                        }),
+                                        system_snapshot: None,
+                                        controls_snapshot: None,
+                                        resolved_weather: None,
+                                    });
+                                }
+                                FastPathMatch::Command(cmd) => {
+                                    // Offload `LauncherOpen` shortcut resolution & ShellExecuteW off
+                                    // the UI thread so fast-path app launch never stalls the UI loop.
+                                    if let [AssistantAction::LauncherOpen { ref query }] =
+                                        cmd.actions.as_slice()
+                                    {
+                                        let query_owned = query.clone();
+                                        let needle = fold_turkish_lower(&query_owned);
+                                        let pinned = config
+                                            .launcher_slots
+                                            .iter()
+                                            .flatten()
+                                            .find(|app| {
+                                                let nf = fold_turkish_lower(&app.name);
+                                                nf == needle || nf.contains(&needle)
+                                            })
+                                            .map(|app| {
+                                                (app.name.clone(), PathBuf::from(&app.path))
+                                            });
+                                        let tx = loop_msg_tx.clone();
+                                        let reply_ok = cmd.reply.clone();
+                                        rt_handle_for_loop.spawn_blocking(move || {
+                                            let started = Instant::now();
+                                            let resolved = pinned.or_else(|| {
+                                                resolve_app_shortcut(&query_owned).map(|p| {
+                                                    let p_str = p.to_string_lossy().into_owned();
+                                                    (launcher_app_name_from_path(&p_str), p)
+                                                })
+                                            });
+                                            let res = match resolved {
+                                                None => Err(format!(
+                                                    "'{query_owned}' uygulaması bulunamadı."
+                                                )),
+                                                Some((label, target_path)) => {
+                                                    match launch_target_path(&target_path) {
+                                                        Ok(()) => Ok(AssistantCallSuccess {
+                                                            command: AssistantCommand {
+                                                                actions: vec![AssistantAction::Chat],
+                                                                reply: if reply_ok.is_empty() {
+                                                                    format!("{label} açılıyor.")
+                                                                } else {
+                                                                    reply_ok
+                                                                },
+                                                            },
+                                                            used_profile_name: "VeilX Hızlı"
+                                                                .to_owned(),
+                                                            used_fallback: false,
+                                                            latency_ms: u64::try_from(
+                                                                started.elapsed().as_millis(),
+                                                            )
+                                                            .unwrap_or(0),
+                                                        }),
+                                                        Err(err) => Err(format!(
+                                                            "'{label}' başlatılamadı: {err}"
+                                                        )),
+                                                    }
+                                                }
+                                            };
+                                            let _ = tx.send(TrayUiMessage::AssistantCompleted {
+                                                request_id: req_id,
+                                                turn_id,
+                                                result: res,
+                                                system_snapshot: None,
+                                                controls_snapshot: None,
+                                                resolved_weather: None,
+                                            });
+                                        });
+                                    } else {
+                                        let _ = loop_msg_tx.send(TrayUiMessage::AssistantCompleted {
+                                            request_id: req_id,
+                                            turn_id,
+                                            result: Ok(AssistantCallSuccess {
+                                                command: cmd,
+                                                used_profile_name: "VeilX Hızlı".to_owned(),
+                                                used_fallback: false,
+                                                latency_ms: 0,
+                                            }),
+                                            system_snapshot: None,
+                                            controls_snapshot: None,
+                                            resolved_weather: None,
+                                        });
+                                    }
+                                }
+                                FastPathMatch::WeatherQuery { city } => {
+                                    lock_anim(&anim_for_loop).eye_mood = EyeMood::Thinking;
+                                    if let Some(ui) = app_weak.upgrade() {
+                                        ui.set_assistant_loading(true);
+                                        ui.set_eye_mood(EyeMood::Thinking.to_index());
+                                    }
+                                    if let Some(guards) = guards_cell.borrow().as_ref() {
+                                        guards.timers.sync(
+                                            &app_weak,
+                                            &anim_for_loop,
+                                            &loop_msg_tx,
+                                        );
+                                    }
+                                    let weather_snap = weather_rx_loop.borrow().clone();
+                                    let weather_cache_age =
+                                        last_weather_cache_at.map(|ts| ts.elapsed());
+                                    let default_weather_city =
+                                        config.appearance.weather_city.clone();
+                                    let default_weather_coords = config
+                                        .appearance
+                                        .weather_lat
+                                        .zip(config.appearance.weather_lon);
+                                    let tx = loop_msg_tx.clone();
+                                    rt_handle_for_loop.spawn_blocking(move || {
+                                        let started = Instant::now();
+                                        let resolved_weather = resolve_assistant_weather_live(
+                                            weather_snap.as_ref(),
+                                            weather_cache_age,
+                                            city.as_deref(),
+                                            &default_weather_city,
+                                            default_weather_coords,
+                                        );
+                                        let latency_ms =
+                                            u64::try_from(started.elapsed().as_millis())
+                                                .unwrap_or(0);
+                                        let _ = tx.send(TrayUiMessage::AssistantCompleted {
+                                            request_id: req_id,
+                                            turn_id,
+                                            result: Ok(AssistantCallSuccess {
+                                                command: AssistantCommand {
+                                                    actions: vec![AssistantAction::WeatherGet {
+                                                        city,
+                                                    }],
+                                                    reply: String::new(),
+                                                },
+                                                used_profile_name: "VeilX Hızlı".to_owned(),
+                                                used_fallback: false,
+                                                latency_ms,
+                                            }),
+                                            system_snapshot: None,
+                                            controls_snapshot: None,
+                                            resolved_weather,
+                                        });
+                                    });
+                                }
+                            }
+                            continue;
+                        }
+
+                        let Some(mut primary_profile) = config.assistant.active_profile().cloned()
+                        else {
                             if from_voice {
                                 let _ = tray_cmd_tx.try_send(IslandCommand::SetVoicePill(false));
                                 lock_anim(&anim_for_loop).eye_mood = EyeMood::Idle;
@@ -3543,22 +3946,49 @@ fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiErro
                             }
                             continue;
                         };
-                        if primary_profile.base_url.trim().is_empty()
+                        let is_builtin_local = primary_profile.provider_preset.is_builtin_local();
+                        if !is_builtin_local && primary_profile.base_url.trim().is_empty() {
+                            primary_profile.base_url = primary_profile
+                                .provider_preset
+                                .default_base_url()
+                                .to_owned();
+                        }
+                        if primary_profile.model.trim().is_empty() {
+                            let placeholder = primary_profile.provider_preset.model_placeholder();
+                            if !placeholder.is_empty() {
+                                primary_profile.model = placeholder.to_owned();
+                            }
+                        }
+                        let missing_msg_opt = if is_builtin_local {
+                            (!is_local_llm_ready(
+                                &local_llm_dir,
+                                config.assistant.local_llm.custom_gguf_path.as_deref(),
+                            ))
+                            .then_some(LOCAL_LLM_NOT_INSTALLED_ERR)
+                        } else if primary_profile.base_url.trim().is_empty()
                             || primary_profile.model.trim().is_empty()
                         {
-                            let missing_msg = "Önce Ayarlar'dan bir sağlayıcı ve model seçin.";
+                            Some("Önce Ayarlar'dan bir sağlayıcı ve model seçin.")
+                        } else {
+                            None
+                        };
+                        if let Some(missing_msg) = missing_msg_opt {
+                            let mut show_split = from_voice;
                             if let Some(ui) = app_weak.upgrade() {
                                 ui.set_assistant_loading(false);
                                 ui.set_assistant_error(true);
                                 ui.set_assistant_action_badge(SharedString::from("Eksik Ayar"));
                                 ui.set_assistant_reply(SharedString::from(missing_msg));
-                                if from_voice {
+                                if ui.get_view_mode() != 3 {
+                                    show_split = true;
+                                }
+                                if show_split {
                                     ui.set_assistant_answer_text(SharedString::from(missing_msg));
                                     ui.set_assistant_answer_error(true);
                                     ui.set_eye_mood(EyeMood::Error.to_index());
                                 }
                             }
-                            if from_voice {
+                            if show_split {
                                 let _ = tray_cmd_tx.try_send(IslandCommand::SetVoicePill(false));
                                 let _ =
                                     tray_cmd_tx.try_send(IslandCommand::SetAssistantAnswerPill(true));
@@ -3621,6 +4051,12 @@ fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiErro
                         lock_anim(&anim_for_loop).eye_mood = EyeMood::Thinking;
                         let ui_opt = app_weak.upgrade();
                         let weather_snap = weather_rx_loop.borrow().clone();
+                        let weather_cache_age = last_weather_cache_at.map(|ts| ts.elapsed());
+                        let default_weather_city = config.appearance.weather_city.clone();
+                        let default_weather_coords = config
+                            .appearance
+                            .weather_lat
+                            .zip(config.appearance.weather_lon);
                         let mut live_ctx = build_live_assistant_context(
                             ui_opt.as_ref(),
                             &config,
@@ -3645,6 +4081,8 @@ fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiErro
                             guards.timers.sync(&app_weak, &anim_for_loop, &loop_msg_tx);
                         }
                         let tx = loop_msg_tx.clone();
+                        let llm_mgr_bg = Arc::clone(&local_llm_manager);
+                        let rt_for_llm = rt_handle_for_loop.clone();
                         rt_handle_for_loop.spawn_blocking(move || {
                             // One-shot accurate Win32 CPU/RAM/Battery + Controls sample strictly on
                             // user submit (0% idle CPU) so `[Durum: ...]` carries real telemetry.
@@ -3672,23 +4110,99 @@ fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiErro
                             live_ctx.focus_enabled = ctrl_snap.focus_enabled;
                             live_ctx.power_mode = Some(ctrl_snap.power_mode);
 
+                            // Widget-independent on-demand weather resolution: works even in
+                            // "Sadece Gözler" (Eyes) mode with 0% background polling, and handles
+                            // explicit city queries like "Kozan'da hava nasıl?".
+                            let mut resolved_weather: Option<AssistantWeatherResolution> = None;
+                            if let Some(requested_city) =
+                                detect_weather_query_city(&llm_user_prompt)
+                            {
+                                if let Some(res) = resolve_assistant_weather_live(
+                                    weather_snap.as_ref(),
+                                    weather_cache_age,
+                                    requested_city.as_deref(),
+                                    &default_weather_city,
+                                    default_weather_coords,
+                                ) {
+                                    live_ctx.weather =
+                                        Some(format_weather_snapshot_for_assistant(&res.snapshot));
+                                    resolved_weather = Some(res);
+                                }
+                            }
+
                             let api_prompt =
                                 format_user_message_with_context(&llm_user_prompt, &live_ctx);
-                            let primary_target = resolve_assistant_target(&primary_profile);
-                            let fallback_target = fallback_profile
-                                .as_ref()
-                                .map(resolve_assistant_target);
-                            let result = send_assistant_prompt(
-                                &primary_target,
-                                fallback_target.as_ref(),
-                                &api_prompt,
-                            );
+                            let result = if is_builtin_local {
+                                let builtin_res = rt_for_llm.block_on(llm_mgr_bg.send_prompt(
+                                    &api_prompt,
+                                    primary_profile.timeout_secs.max(30),
+                                ));
+                                match builtin_res {
+                                    Ok(ok) => Ok(ok),
+                                    Err(err) => {
+                                        if let Some(fb_profile) = fallback_profile.as_ref() {
+                                            let fb_target = resolve_assistant_target(fb_profile);
+                                            send_assistant_prompt(&fb_target, None, &api_prompt)
+                                                .map(|mut s| {
+                                                    s.used_fallback = true;
+                                                    s
+                                                })
+                                                .map_err(|_| err)
+                                        } else {
+                                            Err(err)
+                                        }
+                                    }
+                                }
+                            } else {
+                                let primary_target = resolve_assistant_target(&primary_profile);
+                                let fallback_target = fallback_profile
+                                    .as_ref()
+                                    .map(resolve_assistant_target);
+                                send_assistant_prompt(
+                                    &primary_target,
+                                    fallback_target.as_ref(),
+                                    &api_prompt,
+                                )
+                            };
+
+                            // If the LLM explicitly emitted `weather_get` (e.g. for an indirect
+                            // prompt or another city), resolve it off the UI thread right here.
+                            if let Ok(ref success) = result {
+                                if let Some(requested_city) = success
+                                    .command
+                                    .actions
+                                    .iter()
+                                    .take(MAX_ASSISTANT_ACTIONS_PER_TURN)
+                                    .find_map(|action| match action {
+                                        AssistantAction::WeatherGet { city } => {
+                                            Some(city.as_deref())
+                                        }
+                                        _ => None,
+                                    })
+                                {
+                                    let (eff_cached, eff_age) = match resolved_weather.as_ref() {
+                                        Some(prev) => {
+                                            (Some(&prev.snapshot), Some(Duration::ZERO))
+                                        }
+                                        None => (weather_snap.as_ref(), weather_cache_age),
+                                    };
+                                    resolved_weather = resolve_assistant_weather_live(
+                                        eff_cached,
+                                        eff_age,
+                                        requested_city,
+                                        &default_weather_city,
+                                        default_weather_coords,
+                                    );
+                                }
+                            }
+
                             let _ = tx.send(TrayUiMessage::AssistantCompleted {
                                 request_id: req_id,
                                 turn_id,
                                 result,
                                 system_snapshot: Some((stats, power)),
                                 controls_snapshot: Some(ctrl_snap),
+                                resolved_weather,
                             });
                         });
                     }
@@ -3698,6 +4212,7 @@ fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiErro
                         result,
                         system_snapshot,
                         controls_snapshot,
+                        resolved_weather,
                     } => {
                         if request_id != active_assistant_request_id
                             || turn_id != assistant_turn_id.load(Ordering::Acquire)
@@ -3709,6 +4224,23 @@ fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiErro
                             if let Some(ui) = app_weak.upgrade() {
                                 apply_controls_snapshot_to_island(&ui, &last_controls_snapshot);
                             }
+                        }
+                        if let Some(ref weather_res) = resolved_weather {
+                            if !weather_res.from_cache && weather_res.is_default_city {
+                                last_weather_cache_at = Some(Instant::now());
+                                let _ = event_tx_for_widgets.try_send(
+                                    IslandEvent::WeatherUpdated(Some(weather_res.snapshot.clone())),
+                                );
+                            }
+                        }
+                        if let Some(settings_win) = settings_cell.borrow().as_ref() {
+                            sync_local_llm_to_settings(
+                                settings_win,
+                                &config,
+                                &local_llm_dir,
+                                &local_llm_manager,
+                                &local_llm_ui,
+                            );
                         }
                         match result {
                             Ok(success) => {
@@ -5010,6 +5542,29 @@ fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiErro
                                             });
                                             Ok(format!("{label} · {device_name}"))
                                         }
+                                        AssistantAction::WeatherGet { city } => {
+                                            match resolved_weather.as_ref() {
+                                                Some(weather_res) => {
+                                                    let snap = &weather_res.snapshot;
+                                                    let summary =
+                                                        format_weather_snapshot_for_assistant(snap);
+                                                    status_details.push(summary);
+                                                    let badge = if snap.city.trim().is_empty() {
+                                                        format!("{}°C", snap.temp_c)
+                                                    } else {
+                                                        format!("{} {}°C", snap.city.trim(), snap.temp_c)
+                                                    };
+                                                    Ok(badge)
+                                                }
+                                                None => Err(match city.as_deref() {
+                                                    Some(c) if !c.trim().is_empty() => format!(
+                                                        "'{}' için hava durumu bilgisi alınamadı.",
+                                                        c.trim()
+                                                    ),
+                                                    _ => "Hava durumu bilgisi alınamadı.".to_owned(),
+                                                }),
+                                            }
+                                        }
                                     };
 
                                     match exec_res {
@@ -5040,11 +5595,19 @@ fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiErro
                                         badges.join(" · ")
                                     };
                                     let mut reply_text = success.command.reply.clone();
+                                    let only_weather_get = success.command.actions.len() == 1
+                                        && matches!(
+                                            success.command.actions.first(),
+                                            Some(AssistantAction::WeatherGet { .. })
+                                        );
                                     if !status_details.is_empty() {
                                         let metrics_summary = status_details.join(" · ");
-                                        if reply_text.is_empty() || reply_text == "Tamam." {
+                                        if (only_weather_get && !reply_text.contains('°'))
+                                            || reply_text.is_empty()
+                                            || reply_text == "Tamam."
+                                        {
                                             reply_text = metrics_summary;
-                                        } else {
+                                        } else if !reply_text.contains('°') || !only_weather_get {
                                             reply_text =
                                                 format!("{reply_text} ({metrics_summary})");
                                         }
@@ -5255,6 +5818,7 @@ fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiErro
                         config.sanitize();
                         save_and_broadcast_config(&config, &tray_paths, &tray_cmd_tx);
                         if !config.assistant.enabled {
+                            local_llm_manager.shutdown();
                             active_assistant_request_id =
                                 active_assistant_request_id.wrapping_add(1);
                             assistant_scan_id = assistant_scan_id.wrapping_add(1);
@@ -5320,7 +5884,9 @@ fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiErro
                             .filter(|p| p.provider_kind == next_kind)
                             .map(|p| p.provider_preset)
                             .unwrap_or(match next_kind {
-                                AssistantProviderKind::Local => AssistantProviderPreset::Ollama,
+                                AssistantProviderKind::Local => {
+                                    AssistantProviderPreset::VeilXBuiltin
+                                }
                                 AssistantProviderKind::Cloud => AssistantProviderPreset::OpenAi,
                             });
                         let provider_state = config.assistant.provider_state_for(next_preset);
@@ -5349,6 +5915,13 @@ fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiErro
                                 &assistant_test_message,
                                 Some((next_url.as_str(), next_model.as_str())),
                             );
+                            sync_local_llm_to_settings(
+                                settings_win,
+                                &config,
+                                &local_llm_dir,
+                                &local_llm_manager,
+                                &local_llm_ui,
+                            );
                         }
                         if should_auto_scan_assistant(&config, next_preset) && !next_url.is_empty()
                         {
@@ -5364,6 +5937,22 @@ fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiErro
                             preset_idx,
                         );
                         assistant_draft_preset = next_preset;
+                        if next_preset.is_builtin_local() {
+                            let profile = config.assistant.active_profile_mut();
+                            profile.provider_kind = AssistantProviderKind::Local;
+                            profile.provider_preset = AssistantProviderPreset::VeilXBuiltin;
+                            profile.name = AssistantProviderPreset::VeilXBuiltin.label().to_owned();
+                            profile.base_url.clear();
+                            profile.model = AssistantProviderPreset::VeilXBuiltin
+                                .model_placeholder()
+                                .to_owned();
+                            profile.api_key_ref = None;
+                            config.sanitize();
+                            save_and_broadcast_config(&config, &tray_paths, &tray_cmd_tx);
+                            if let Some(ui) = app_weak.upgrade() {
+                                sync_assistant_to_island(&ui, &config);
+                            }
+                        }
                         let provider_state = config.assistant.provider_state_for(next_preset);
                         let next_url = provider_state.endpoint;
                         let next_model = provider_state.model;
@@ -5388,6 +5977,13 @@ fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiErro
                                 assistant_test_status,
                                 &assistant_test_message,
                                 Some((next_url.as_str(), next_model.as_str())),
+                            );
+                            sync_local_llm_to_settings(
+                                settings_win,
+                                &config,
+                                &local_llm_dir,
+                                &local_llm_manager,
+                                &local_llm_ui,
                             );
                         }
                         if should_auto_scan_assistant(&config, next_preset) && !next_url.is_empty()
@@ -5529,23 +6125,48 @@ fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiErro
                         api_key,
                     } => {
                         let save_preset = assistant_draft_preset;
+                        let is_cloud = assistant_draft_kind == AssistantProviderKind::Cloud;
+                        if !save_preset.is_builtin_local() {
+                            local_llm_manager.shutdown();
+                        }
                         let key_trimmed = api_key.trim();
-                        if !key_trimmed.is_empty() {
+                        if is_cloud && save_preset.shows_api_key() && !key_trimmed.is_empty() {
                             if let Err(err) = store_provider_api_key(save_preset, key_trimmed) {
                                 warn!(error = %err, "failed to store provider API key in Windows Credential Manager");
                             }
                         }
-                        config
-                            .assistant
-                            .save_provider_state(save_preset, &base_url, &model);
+                        let effective_url = if base_url.trim().is_empty() {
+                            save_preset.default_base_url().to_owned()
+                        } else {
+                            base_url.trim().to_owned()
+                        };
+                        let effective_model = if model.trim().is_empty() {
+                            if !is_cloud {
+                                assistant_discovered_models
+                                    .first()
+                                    .cloned()
+                                    .unwrap_or_else(|| save_preset.model_placeholder().to_owned())
+                            } else {
+                                save_preset.model_placeholder().to_owned()
+                            }
+                        } else {
+                            model.trim().to_owned()
+                        };
+                        config.assistant.save_provider_state(
+                            save_preset,
+                            &effective_url,
+                            &effective_model,
+                        );
                         let profile = config.assistant.active_profile_mut();
                         profile.provider_kind = assistant_draft_kind;
                         profile.provider_preset = save_preset;
                         profile.name = save_preset.label().to_owned();
-                        profile.base_url = base_url.trim().to_owned();
-                        profile.model = model.trim().to_owned();
-                        profile.api_key_ref = has_provider_api_key(save_preset)
-                            .then(|| save_preset.credential_target_name());
+                        profile.base_url = effective_url;
+                        profile.model = effective_model;
+                        profile.api_key_ref = (is_cloud
+                            && save_preset.shows_api_key()
+                            && has_provider_api_key(save_preset))
+                        .then(|| save_preset.credential_target_name());
                         config.sanitize();
                         let saved_url = config
                             .assistant
@@ -5557,6 +6178,15 @@ fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiErro
                         assistant_test_status = 2;
                         assistant_test_message = "Ayarlar kaydedildi".to_owned();
                         save_and_broadcast_config(&config, &tray_paths, &tray_cmd_tx);
+                        if config.voice.enabled {
+                            voice_cell.borrow_mut().request_sync(
+                                &config,
+                                &rt_handle_for_loop,
+                                loop_msg_tx.clone(),
+                                VoiceSyncStatusTarget::Stt,
+                                None,
+                            );
+                        }
                         if let Some(ui) = app_weak.upgrade() {
                             ui.set_assistant_loading(false);
                             sync_assistant_to_island(&ui, &config);
@@ -5574,6 +6204,7 @@ fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiErro
                                 &assistant_test_message,
                                 None,
                             );
+                            sync_voice_to_settings(settings_win, &config, &voice_cell.borrow());
                         }
                         if should_auto_scan_assistant(&config, assistant_draft_preset)
                             && !saved_url.is_empty()
@@ -5584,18 +6215,82 @@ fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiErro
                             });
                         }
                     }
-                    TrayUiMessage::AssistantClearApiKey => {
-                        let clear_preset = assistant_draft_preset;
-                        let _ = delete_provider_api_key(clear_preset);
-                        let profile = config.assistant.active_profile_mut();
-                        if profile.provider_preset == clear_preset {
-                            profile.api_key_ref = None;
-                            save_and_broadcast_config(&config, &tray_paths, &tray_cmd_tx);
+                    TrayUiMessage::AssistantSaveAndTest {
+                        base_url,
+                        model,
+                        api_key,
+                    } => {
+                        let save_preset = assistant_draft_preset;
+                        let is_cloud = assistant_draft_kind == AssistantProviderKind::Cloud;
+                        if !save_preset.is_builtin_local() {
+                            local_llm_manager.shutdown();
                         }
-                        assistant_scan_id = assistant_scan_id.wrapping_add(1);
-                        assistant_scanning = false;
-                        assistant_discovered_models.clear();
-                        assistant_scan_message.clear();
+                        let key_trimmed = api_key.trim();
+                        if is_cloud && save_preset.shows_api_key() && !key_trimmed.is_empty() {
+                            if let Err(err) = store_provider_api_key(save_preset, key_trimmed) {
+                                warn!(error = %err, "failed to store provider API key in Windows Credential Manager");
+                            }
+                        }
+                        let effective_url = if base_url.trim().is_empty() {
+                            save_preset.default_base_url().to_owned()
+                        } else {
+                            base_url.trim().to_owned()
+                        };
+                        let effective_model = if model.trim().is_empty() {
+                            if !is_cloud {
+                                assistant_discovered_models
+                                    .first()
+                                    .cloned()
+                                    .unwrap_or_else(|| save_preset.model_placeholder().to_owned())
+                            } else {
+                                save_preset.model_placeholder().to_owned()
+                            }
+                        } else {
+                            model.trim().to_owned()
+                        };
+                        config.assistant.save_provider_state(
+                            save_preset,
+                            &effective_url,
+                            &effective_model,
+                        );
+                        let profile = config.assistant.active_profile_mut();
+                        profile.provider_kind = assistant_draft_kind;
+                        profile.provider_preset = save_preset;
+                        profile.name = save_preset.label().to_owned();
+                        profile.base_url = effective_url.clone();
+                        profile.model = effective_model.clone();
+                        profile.api_key_ref = (is_cloud
+                            && save_preset.shows_api_key()
+                            && has_provider_api_key(save_preset))
+                        .then(|| save_preset.credential_target_name());
+                        config.sanitize();
+                        active_assistant_request_id =
+                            active_assistant_request_id.wrapping_add(1);
+                        save_and_broadcast_config(&config, &tray_paths, &tray_cmd_tx);
+                        if config.voice.enabled {
+                            voice_cell.borrow_mut().request_sync(
+                                &config,
+                                &rt_handle_for_loop,
+                                loop_msg_tx.clone(),
+                                VoiceSyncStatusTarget::Stt,
+                                None,
+                            );
+                        }
+                        if let Some(ui) = app_weak.upgrade() {
+                            ui.set_assistant_loading(false);
+                            sync_assistant_to_island(&ui, &config);
+                        }
+
+                        assistant_test_id = assistant_test_id.wrapping_add(1);
+                        let test_id = assistant_test_id;
+                        assistant_test_status = 1;
+                        assistant_test_message = if save_preset.is_builtin_local() {
+                            "Dahili model başlatılıyor ve test ediliyor...".to_owned()
+                        } else if is_cloud {
+                            "Bağlantı test ediliyor...".to_owned()
+                        } else {
+                            "Yerel sunucu kontrol ediliyor...".to_owned()
+                        };
                         if let Some(settings_win) = settings_cell.borrow().as_ref() {
                             sync_assistant_to_settings(
                                 settings_win,
@@ -5609,6 +6304,105 @@ fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiErro
                                 &assistant_test_message,
                                 None,
                             );
+                            sync_voice_to_settings(settings_win, &config, &voice_cell.borrow());
+                            sync_local_llm_to_settings(
+                                settings_win,
+                                &config,
+                                &local_llm_dir,
+                                &local_llm_manager,
+                                &local_llm_ui,
+                            );
+                        }
+                        if save_preset.is_builtin_local() {
+                            let mgr = Arc::clone(&local_llm_manager);
+                            let tx = loop_msg_tx.clone();
+                            rt_handle_for_loop.spawn(async move {
+                                let result = mgr.test_connection().await;
+                                let _ = tx.send(TrayUiMessage::AssistantTestCompleted {
+                                    test_id,
+                                    result,
+                                });
+                            });
+                            continue;
+                        }
+                        let mut probe_profile = config
+                            .assistant
+                            .active_profile()
+                            .cloned()
+                            .unwrap_or_else(AssistantProfile::default_neutral);
+                        probe_profile.provider_kind = assistant_draft_kind;
+                        probe_profile.provider_preset = save_preset;
+                        probe_profile.name = save_preset.label().to_owned();
+                        probe_profile.base_url = effective_url;
+                        probe_profile.model = effective_model;
+                        probe_profile.sanitize();
+                        let draft_key = if is_cloud {
+                            key_trimmed.to_owned()
+                        } else {
+                            String::new()
+                        };
+                        let tx = loop_msg_tx.clone();
+                        rt_handle_for_loop.spawn_blocking(move || {
+                            let resolved_key = if !is_cloud {
+                                None
+                            } else if !draft_key.is_empty() {
+                                Some(draft_key)
+                            } else if probe_profile.provider_preset.shows_api_key() {
+                                load_provider_api_key(probe_profile.provider_preset)
+                                    .ok()
+                                    .flatten()
+                            } else {
+                                None
+                            };
+                            let target = AssistantRequestTarget {
+                                profile: probe_profile,
+                                api_key: resolved_key,
+                            };
+                            let result = test_assistant_profile(&target);
+                            let _ = tx.send(TrayUiMessage::AssistantTestCompleted {
+                                test_id,
+                                result,
+                            });
+                        });
+                    }
+                    TrayUiMessage::AssistantClearApiKey => {
+                        let clear_preset = assistant_draft_preset;
+                        let _ = delete_provider_api_key(clear_preset);
+                        let profile = config.assistant.active_profile_mut();
+                        if profile.provider_preset == clear_preset {
+                            profile.api_key_ref = None;
+                            save_and_broadcast_config(&config, &tray_paths, &tray_cmd_tx);
+                        }
+                        if config.voice.enabled {
+                            voice_cell.borrow_mut().request_sync(
+                                &config,
+                                &rt_handle_for_loop,
+                                loop_msg_tx.clone(),
+                                VoiceSyncStatusTarget::Silent,
+                                None,
+                            );
+                        }
+                        assistant_scan_id = assistant_scan_id.wrapping_add(1);
+                        assistant_scanning = false;
+                        assistant_discovered_models.clear();
+                        assistant_scan_message.clear();
+                        assistant_test_id = assistant_test_id.wrapping_add(1);
+                        assistant_test_status = 0;
+                        assistant_test_message.clear();
+                        if let Some(settings_win) = settings_cell.borrow().as_ref() {
+                            sync_assistant_to_settings(
+                                settings_win,
+                                &config,
+                                assistant_draft_kind,
+                                assistant_draft_preset,
+                                assistant_scanning,
+                                &assistant_discovered_models,
+                                &assistant_scan_message,
+                                assistant_test_status,
+                                &assistant_test_message,
+                                None,
+                            );
+                            sync_voice_to_settings(settings_win, &config, &voice_cell.borrow());
                         }
                     }
                     TrayUiMessage::AssistantTestConfig {
@@ -5618,8 +6412,13 @@ fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiErro
                     } => {
                         assistant_test_id = assistant_test_id.wrapping_add(1);
                         let test_id = assistant_test_id;
+                        let is_cloud = assistant_draft_kind == AssistantProviderKind::Cloud;
                         assistant_test_status = 1;
-                        assistant_test_message = "Bağlantı test ediliyor...".to_owned();
+                        assistant_test_message = if is_cloud {
+                            "Bağlantı test ediliyor...".to_owned()
+                        } else {
+                            "Yerel sunucu kontrol ediliyor...".to_owned()
+                        };
                         if let Some(settings_win) = settings_cell.borrow().as_ref() {
                             sync_assistant_to_settings(
                                 settings_win,
@@ -5642,13 +6441,27 @@ fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiErro
                         probe_profile.provider_kind = assistant_draft_kind;
                         probe_profile.provider_preset = assistant_draft_preset;
                         probe_profile.name = assistant_draft_preset.label().to_owned();
-                        probe_profile.base_url = base_url.trim().to_owned();
-                        probe_profile.model = model.trim().to_owned();
+                        probe_profile.base_url = if base_url.trim().is_empty() {
+                            assistant_draft_preset.default_base_url().to_owned()
+                        } else {
+                            base_url.trim().to_owned()
+                        };
+                        probe_profile.model = if model.trim().is_empty() {
+                            assistant_draft_preset.model_placeholder().to_owned()
+                        } else {
+                            model.trim().to_owned()
+                        };
                         probe_profile.sanitize();
-                        let draft_key = api_key.trim().to_owned();
+                        let draft_key = if is_cloud {
+                            api_key.trim().to_owned()
+                        } else {
+                            String::new()
+                        };
                         let tx = loop_msg_tx.clone();
                         rt_handle_for_loop.spawn_blocking(move || {
-                            let resolved_key = if !draft_key.is_empty() {
+                            let resolved_key = if !is_cloud {
+                                None
+                            } else if !draft_key.is_empty() {
                                 Some(draft_key)
                             } else if probe_profile.provider_preset.shows_api_key() {
                                 load_provider_api_key(probe_profile.provider_preset)
@@ -5686,6 +6499,254 @@ fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiErro
                                 assistant_test_status,
                                 &assistant_test_message,
                                 None,
+                            );
+                            sync_local_llm_to_settings(
+                                settings_win,
+                                &config,
+                                &local_llm_dir,
+                                &local_llm_manager,
+                                &local_llm_ui,
+                            );
+                        }
+                    }
+                    TrayUiMessage::LocalLlmDownload => {
+                        if !local_llm_ui.downloading {
+                            // Activate built-in profile cleanly so download -> immediate use works.
+                            let profile = config.assistant.active_profile_mut();
+                            profile.provider_kind = AssistantProviderKind::Local;
+                            profile.provider_preset = AssistantProviderPreset::VeilXBuiltin;
+                            profile.name = AssistantProviderPreset::VeilXBuiltin.label().to_owned();
+                            profile.base_url.clear();
+                            profile.model = AssistantProviderPreset::VeilXBuiltin
+                                .model_placeholder()
+                                .to_owned();
+                            profile.api_key_ref = None;
+                            assistant_draft_kind = AssistantProviderKind::Local;
+                            assistant_draft_preset = AssistantProviderPreset::VeilXBuiltin;
+                            config.sanitize();
+                            save_and_broadcast_config(&config, &tray_paths, &tray_cmd_tx);
+                            if let Some(ui) = app_weak.upgrade() {
+                                sync_assistant_to_island(&ui, &config);
+                            }
+
+                            let custom_gguf = config
+                                .assistant
+                                .local_llm
+                                .custom_gguf_path
+                                .as_deref()
+                                .filter(|p| Path::new(p).is_file())
+                                .map(ToOwned::to_owned);
+                            if custom_gguf.is_none()
+                                && config.assistant.local_llm.custom_gguf_path.is_some()
+                            {
+                                config.assistant.local_llm.custom_gguf_path = None;
+                                save_and_broadcast_config(&config, &tray_paths, &tray_cmd_tx);
+                            }
+                            let expected_mb = if custom_gguf.is_some() {
+                                u32::try_from(LLAMA_SERVER_ZIP_BYTES / (1024 * 1024)).unwrap_or(31)
+                            } else {
+                                u32::try_from(
+                                    (DEFAULT_GGUF_BYTES + LLAMA_SERVER_ZIP_BYTES) / (1024 * 1024),
+                                )
+                                .unwrap_or(5305)
+                            };
+                            let cancel = local_llm_ui.begin_download(expected_mb);
+                            let llm_dir_dl = local_llm_dir.clone();
+                            if let Some(settings_win) = settings_cell.borrow().as_ref() {
+                                sync_local_llm_to_settings(
+                                    settings_win,
+                                    &config,
+                                    &local_llm_dir,
+                                    &local_llm_manager,
+                                    &local_llm_ui,
+                                );
+                            }
+                            let dl_tx = loop_msg_tx.clone();
+                            rt_handle_for_loop.spawn(async move {
+                                let avail_bytes = available_disk_space_bytes(&llm_dir_dl);
+                                let res = download_local_llm_assets(
+                                    &llm_dir_dl,
+                                    custom_gguf.as_deref(),
+                                    avail_bytes,
+                                    cancel,
+                                    |progress| {
+                                        let _ = dl_tx.send(
+                                            TrayUiMessage::LocalLlmDownloadProgress(progress),
+                                        );
+                                    },
+                                )
+                                .await;
+                                let _ = dl_tx.send(TrayUiMessage::LocalLlmDownloadCompleted(res));
+                            });
+                        }
+                    }
+                    TrayUiMessage::LocalLlmDownloadProgress(progress) => {
+                        local_llm_ui.update_progress(progress);
+                        if let Some(settings_win) = settings_cell.borrow().as_ref() {
+                            sync_local_llm_to_settings(
+                                settings_win,
+                                &config,
+                                &local_llm_dir,
+                                &local_llm_manager,
+                                &local_llm_ui,
+                            );
+                        }
+                    }
+                    TrayUiMessage::LocalLlmDownloadCompleted(result) => {
+                        local_llm_ui.complete_download(result);
+                        local_llm_manager.update_config(build_local_llm_manager_config(
+                            &local_llm_dir,
+                            &config.assistant.local_llm,
+                            &rt_handle_for_loop,
+                        ));
+                        if let Some(settings_win) = settings_cell.borrow().as_ref() {
+                            sync_local_llm_to_settings(
+                                settings_win,
+                                &config,
+                                &local_llm_dir,
+                                &local_llm_manager,
+                                &local_llm_ui,
+                            );
+                        }
+                    }
+                    TrayUiMessage::LocalLlmDownloadCancel => {
+                        local_llm_ui.cancel_download();
+                        if let Some(settings_win) = settings_cell.borrow().as_ref() {
+                            sync_local_llm_to_settings(
+                                settings_win,
+                                &config,
+                                &local_llm_dir,
+                                &local_llm_manager,
+                                &local_llm_ui,
+                            );
+                        }
+                    }
+                    TrayUiMessage::LocalLlmPickGguf => {
+                        let tx = loop_msg_tx.clone();
+                        rt_handle_for_loop.spawn_blocking(move || {
+                            if let Some(selected) = pick_gguf_file_dialog(0) {
+                                let _ = tx.send(TrayUiMessage::LocalLlmGgufPicked(selected));
+                            }
+                        });
+                    }
+                    TrayUiMessage::LocalLlmGgufPicked(path) => {
+                        let path_str = path.to_string_lossy().into_owned();
+                        config.assistant.local_llm.custom_gguf_path = Some(path_str);
+                        let profile = config.assistant.active_profile_mut();
+                        profile.provider_kind = AssistantProviderKind::Local;
+                        profile.provider_preset = AssistantProviderPreset::VeilXBuiltin;
+                        profile.name = AssistantProviderPreset::VeilXBuiltin.label().to_owned();
+                        profile.base_url.clear();
+                        profile.model = path
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| "VeilX-Assistant-9B-v3".to_owned());
+                        profile.api_key_ref = None;
+                        assistant_draft_kind = AssistantProviderKind::Local;
+                        assistant_draft_preset = AssistantProviderPreset::VeilXBuiltin;
+                        config.sanitize();
+                        save_and_broadcast_config(&config, &tray_paths, &tray_cmd_tx);
+                        local_llm_manager.update_config(build_local_llm_manager_config(
+                            &local_llm_dir,
+                            &config.assistant.local_llm,
+                            &rt_handle_for_loop,
+                        ));
+                        local_llm_ui.status = if is_llama_server_installed(&local_llm_dir) {
+                            "Mevcut .gguf modeli bağlandı ve kullanıma hazır.".to_owned()
+                        } else {
+                            "Mevcut .gguf seçildi · Vulkan çalışma motoru (~31 MB) indiriliyor..."
+                                .to_owned()
+                        };
+                        if let Some(ui) = app_weak.upgrade() {
+                            sync_assistant_to_island(&ui, &config);
+                        }
+                        if let Some(settings_win) = settings_cell.borrow().as_ref() {
+                            sync_local_llm_to_settings(
+                                settings_win,
+                                &config,
+                                &local_llm_dir,
+                                &local_llm_manager,
+                                &local_llm_ui,
+                            );
+                        }
+                        if !is_llama_server_installed(&local_llm_dir) {
+                            let _ = loop_msg_tx.send(TrayUiMessage::LocalLlmDownload);
+                        }
+                    }
+                    TrayUiMessage::LocalLlmToggleUnloadOnGame => {
+                        config.assistant.local_llm.unload_on_game =
+                            !config.assistant.local_llm.unload_on_game;
+                        config.sanitize();
+                        save_and_broadcast_config(&config, &tray_paths, &tray_cmd_tx);
+                        if let Some(settings_win) = settings_cell.borrow().as_ref() {
+                            sync_local_llm_to_settings(
+                                settings_win,
+                                &config,
+                                &local_llm_dir,
+                                &local_llm_manager,
+                                &local_llm_ui,
+                            );
+                        }
+                    }
+                    TrayUiMessage::LocalLlmIdleTimeoutChanged(secs) => {
+                        config.assistant.local_llm.idle_timeout_secs =
+                            u64::try_from(secs).unwrap_or(300);
+                        config.sanitize();
+                        save_and_broadcast_config(&config, &tray_paths, &tray_cmd_tx);
+                        local_llm_manager.update_config(build_local_llm_manager_config(
+                            &local_llm_dir,
+                            &config.assistant.local_llm,
+                            &rt_handle_for_loop,
+                        ));
+                        if let Some(settings_win) = settings_cell.borrow().as_ref() {
+                            sync_local_llm_to_settings(
+                                settings_win,
+                                &config,
+                                &local_llm_dir,
+                                &local_llm_manager,
+                                &local_llm_ui,
+                            );
+                        }
+                    }
+                    TrayUiMessage::LocalLlmRemove => {
+                        local_llm_manager.shutdown();
+                        config.assistant.local_llm.custom_gguf_path = None;
+                        config.sanitize();
+                        save_and_broadcast_config(&config, &tray_paths, &tray_cmd_tx);
+                        local_llm_manager.update_config(build_local_llm_manager_config(
+                            &local_llm_dir,
+                            &config.assistant.local_llm,
+                            &rt_handle_for_loop,
+                        ));
+                        match remove_local_llm_files(&local_llm_dir) {
+                            Ok(()) => {
+                                local_llm_ui.status = "Dahili asistan modeli kaldırıldı.".to_owned();
+                            }
+                            Err(err) => {
+                                local_llm_ui.status = format!("Kaldırılamadı: {err}");
+                            }
+                        }
+                        assistant_test_status = 0;
+                        assistant_test_message.clear();
+                        if let Some(settings_win) = settings_cell.borrow().as_ref() {
+                            sync_assistant_to_settings(
+                                settings_win,
+                                &config,
+                                assistant_draft_kind,
+                                assistant_draft_preset,
+                                assistant_scanning,
+                                &assistant_discovered_models,
+                                &assistant_scan_message,
+                                assistant_test_status,
+                                &assistant_test_message,
+                                None,
+                            );
+                            sync_local_llm_to_settings(
+                                settings_win,
+                                &config,
+                                &local_llm_dir,
+                                &local_llm_manager,
+                                &local_llm_ui,
                             );
                         }
                     }
@@ -5862,33 +6923,98 @@ fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiErro
                                 warn!(error = %msg, "voice pipeline error");
                                 voice_reject_timer.stop();
                                 eye_mood_reset_timer.stop();
+                                answer_auto_close_timer.stop();
                                 follow_up_safety_timer.stop();
                                 active_voice_session_open = false;
                                 awaiting_follow_up_voice = false;
                                 follow_up_context = None;
                                 follow_up_depth = 0;
-                                let _ = tray_cmd_tx
-                                    .try_send(IslandCommand::SetAssistantAnswerPill(false));
+                                let lower_msg = msg.to_ascii_lowercase();
+                                let guidance_msg = if lower_msg
+                                    .contains("local whisper model or server binary is not installed")
+                                {
+                                    Some(MISSING_LOCAL_WHISPER_USER_MESSAGE)
+                                } else if lower_msg.contains("api key is missing") {
+                                    Some(MISSING_STT_KEY_USER_MESSAGE)
+                                } else {
+                                    None
+                                };
                                 lock_anim(&anim_for_loop).eye_mood = EyeMood::Error;
-                                let _ = tray_cmd_tx.try_send(IslandCommand::SetVoicePill(true));
-                                if let Some(ui) = app_weak.upgrade() {
-                                    ui.set_voice_ui_state(3);
-                                    ui.set_voice_status_text(SharedString::from("Ses hatası"));
-                                    ui.set_eye_mood(EyeMood::Error.to_index());
+                                if let Some(user_guidance) = guidance_msg {
+                                    let _ =
+                                        tray_cmd_tx.try_send(IslandCommand::SetVoicePill(false));
+                                    if let Some(ui) = app_weak.upgrade() {
+                                        ui.set_voice_ui_state(0);
+                                        ui.set_voice_status_text(SharedString::from(""));
+                                        ui.set_eye_mood(EyeMood::Error.to_index());
+                                        ui.set_assistant_answer_text(SharedString::from(
+                                            user_guidance,
+                                        ));
+                                        ui.set_assistant_answer_error(true);
+                                    }
+                                    if let Some(guards) = guards_cell.borrow().as_ref() {
+                                        guards.timers.sync(
+                                            &app_weak,
+                                            &anim_for_loop,
+                                            &loop_msg_tx,
+                                        );
+                                    }
+                                    let _ = tray_cmd_tx
+                                        .try_send(IslandCommand::SetAssistantAnswerPill(true));
+                                    answer_shown_at = Some(Instant::now());
+                                    answer_close_pending = false;
+                                    let reset_tx = loop_msg_tx.clone();
+                                    eye_mood_reset_timer.start(
+                                        TimerMode::SingleShot,
+                                        EYE_ERROR_HOLD_DURATION,
+                                        move || {
+                                            let _ =
+                                                reset_tx.send(TrayUiMessage::EyeMoodResetToIdle);
+                                        },
+                                    );
+                                    if !answer_hovered {
+                                        let close_tx = loop_msg_tx.clone();
+                                        answer_auto_close_timer.start(
+                                            TimerMode::SingleShot,
+                                            ASSISTANT_ANSWER_AUTO_CLOSE_DURATION,
+                                            move || {
+                                                let _ = close_tx.send(
+                                                    TrayUiMessage::AssistantAnswerAutoClose,
+                                                );
+                                            },
+                                        );
+                                    }
+                                } else {
+                                    let _ = tray_cmd_tx
+                                        .try_send(IslandCommand::SetAssistantAnswerPill(false));
+                                    let _ =
+                                        tray_cmd_tx.try_send(IslandCommand::SetVoicePill(true));
+                                    if let Some(ui) = app_weak.upgrade() {
+                                        ui.set_voice_ui_state(3);
+                                        ui.set_voice_status_text(SharedString::from("Ses hatası"));
+                                        ui.set_eye_mood(EyeMood::Error.to_index());
+                                    }
+                                    if let Some(guards) = guards_cell.borrow().as_ref() {
+                                        guards.timers.sync(
+                                            &app_weak,
+                                            &anim_for_loop,
+                                            &loop_msg_tx,
+                                        );
+                                    }
+                                    let clear_tx = loop_msg_tx.clone();
+                                    voice_reject_timer.start(
+                                        TimerMode::SingleShot,
+                                        EYE_ERROR_HOLD_DURATION,
+                                        move || {
+                                            let _ = clear_tx
+                                                .send(TrayUiMessage::VoiceClearRejectedPill);
+                                        },
+                                    );
                                 }
-                                if let Some(guards) = guards_cell.borrow().as_ref() {
-                                    guards.timers.sync(&app_weak, &anim_for_loop, &loop_msg_tx);
-                                }
-                                let clear_tx = loop_msg_tx.clone();
-                                voice_reject_timer.start(
-                                    TimerMode::SingleShot,
-                                    EYE_ERROR_HOLD_DURATION,
-                                    move || {
-                                        let _ = clear_tx.send(TrayUiMessage::VoiceClearRejectedPill);
-                                    },
-                                );
                                 let mut vc = voice_cell.borrow_mut();
-                                vc.pack_message = msg;
+                                vc.pack_message = guidance_msg
+                                    .map(ToOwned::to_owned)
+                                    .unwrap_or(msg);
                                 if let Some(settings_win) = settings_cell.borrow().as_ref() {
                                     sync_voice_to_settings(settings_win, &config, &vc);
                                 }
@@ -5896,6 +7022,25 @@ fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiErro
                             VoiceEvent::SpeechEnded
                             | VoiceEvent::SpeakerAccepted { .. }
                             | VoiceEvent::StateChanged(_) => {}
+                        }
+                    }
+                    TrayUiMessage::VoiceEngineSynced {
+                        generation,
+                        status_target,
+                        pre_message,
+                        result,
+                    } => {
+                        let mut vc = voice_cell.borrow_mut();
+                        vc.apply_synced_engine(
+                            generation,
+                            status_target,
+                            pre_message,
+                            result,
+                            &rt_handle_for_loop,
+                            loop_msg_tx.clone(),
+                        );
+                        if let Some(settings_win) = settings_cell.borrow().as_ref() {
+                            sync_voice_to_settings(settings_win, &config, &vc);
                         }
                     }
                     TrayUiMessage::VoiceClearRejectedPill => {
@@ -5923,9 +7068,70 @@ fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiErro
                                     || (ui.get_view_mode() == 1
                                         && (ui.get_pill_kind() == 3 || ui.get_pill_kind() == 4))
                             });
+                        let missing_stt_guidance = if voice_cell.borrow().is_running() {
+                            if config.voice.stt_mode == SttMode::LocalWhisper {
+                                (!voice_cell
+                                    .borrow()
+                                    .is_local_whisper_ready(config.voice.local_whisper.model))
+                                .then_some(MISSING_LOCAL_WHISPER_USER_MESSAGE)
+                            } else {
+                                resolve_effective_stt_config(&config)
+                                    .api_key
+                                    .trim()
+                                    .is_empty()
+                                    .then_some(MISSING_STT_KEY_USER_MESSAGE)
+                            }
+                        } else {
+                            None
+                        };
                         if is_active {
                             // Pressing Copilot key or Alt+Shift+V while active cancels immediately.
                             let _ = loop_msg_tx.send(TrayUiMessage::AssistantCancelRequested);
+                        } else if let Some(guidance_msg) = missing_stt_guidance {
+                            // Clear, actionable Split Answer guidance instead of silent red eyes.
+                            voice_reject_timer.stop();
+                            eye_mood_reset_timer.stop();
+                            answer_auto_close_timer.stop();
+                            follow_up_safety_timer.stop();
+                            active_voice_session_open = false;
+                            awaiting_follow_up_voice = false;
+                            follow_up_context = None;
+                            follow_up_depth = 0;
+                            let _ = tray_cmd_tx.try_send(IslandCommand::SetVoicePill(false));
+                            lock_anim(&anim_for_loop).eye_mood = EyeMood::Error;
+                            if let Some(ui) = app_weak.upgrade() {
+                                ui.set_voice_ui_state(0);
+                                ui.set_voice_status_text(SharedString::from(""));
+                                ui.set_eye_mood(EyeMood::Error.to_index());
+                                ui.set_assistant_answer_text(SharedString::from(guidance_msg));
+                                ui.set_assistant_answer_error(true);
+                            }
+                            if let Some(guards) = guards_cell.borrow().as_ref() {
+                                guards.timers.sync(&app_weak, &anim_for_loop, &loop_msg_tx);
+                            }
+                            let _ = tray_cmd_tx
+                                .try_send(IslandCommand::SetAssistantAnswerPill(true));
+                            answer_shown_at = Some(Instant::now());
+                            answer_close_pending = false;
+                            let reset_tx = loop_msg_tx.clone();
+                            eye_mood_reset_timer.start(
+                                TimerMode::SingleShot,
+                                EYE_ERROR_HOLD_DURATION,
+                                move || {
+                                    let _ = reset_tx.send(TrayUiMessage::EyeMoodResetToIdle);
+                                },
+                            );
+                            if !answer_hovered {
+                                let close_tx = loop_msg_tx.clone();
+                                answer_auto_close_timer.start(
+                                    TimerMode::SingleShot,
+                                    ASSISTANT_ANSWER_AUTO_CLOSE_DURATION,
+                                    move || {
+                                        let _ = close_tx
+                                            .send(TrayUiMessage::AssistantAnswerAutoClose);
+                                    },
+                                );
+                            }
                         } else if voice_cell.borrow().trigger_manual_listen() {
                             voice_reject_timer.stop();
                             eye_mood_reset_timer.stop();
@@ -5961,24 +7167,25 @@ fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiErro
                             }
                         }
                         let mut vc = voice_cell.borrow_mut();
-                        match vc.sync(
-                            &config.voice,
-                            &rt_handle_for_loop,
-                            loop_msg_tx.clone(),
-                        ) {
-                            Ok(true) => vc.pack_message = "Sesli asistan aktif.".to_owned(),
-                            Ok(false) => {
-                                vc.pack_message = if config.voice.enabled {
-                                    String::new()
-                                } else {
-                                    "Sesli asistan kapatıldı (%0 CPU, mikrofon kapalı).".to_owned()
-                                };
-                            }
-                            Err(err) => {
-                                vc.pack_message = err;
-                            }
-                        }
-                        if !config.voice.enabled {
+                        if config.voice.enabled {
+                            vc.pack_message = "Sesli asistan başlatılıyor...".to_owned();
+                            vc.request_sync(
+                                &config,
+                                &rt_handle_for_loop,
+                                loop_msg_tx.clone(),
+                                VoiceSyncStatusTarget::Pack,
+                                None,
+                            );
+                        } else {
+                            vc.pack_message =
+                                "Sesli asistan kapatıldı (%0 CPU, mikrofon kapalı).".to_owned();
+                            vc.request_sync(
+                                &config,
+                                &rt_handle_for_loop,
+                                loop_msg_tx.clone(),
+                                VoiceSyncStatusTarget::Silent,
+                                None,
+                            );
                             let _ = tray_cmd_tx.try_send(IslandCommand::SetVoicePill(false));
                         }
                         if let Some(settings_win) = settings_cell.borrow().as_ref() {
@@ -6044,6 +7251,21 @@ fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiErro
                                 );
                             }
                         }
+                        if active
+                            && config.assistant.local_llm.unload_on_game
+                            && local_llm_manager.is_running()
+                        {
+                            local_llm_manager.unload_for_game();
+                            if let Some(settings_win) = settings_cell.borrow().as_ref() {
+                                sync_local_llm_to_settings(
+                                    settings_win,
+                                    &config,
+                                    &local_llm_dir,
+                                    &local_llm_manager,
+                                    &local_llm_ui,
+                                );
+                            }
+                        }
                     }
                     TrayUiMessage::VoiceDownloadPack => {
                         let mut vc = voice_cell.borrow_mut();
@@ -6094,13 +7316,13 @@ fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiErro
                             Ok(()) => {
                                 vc.pack_message = "Voice Pack başarıyla indirildi.".to_owned();
                                 if config.voice.enabled {
-                                    if let Err(err) = vc.sync(
-                                        &config.voice,
+                                    vc.request_sync(
+                                        &config,
                                         &rt_handle_for_loop,
                                         loop_msg_tx.clone(),
-                                    ) {
-                                        vc.pack_message = err;
-                                    }
+                                        VoiceSyncStatusTarget::Pack,
+                                        None,
+                                    );
                                 }
                             }
                             Err(err) => {
@@ -6117,13 +7339,13 @@ fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiErro
                         save_and_broadcast_config(&config, &tray_paths, &tray_cmd_tx);
                         let mut vc = voice_cell.borrow_mut();
                         if config.voice.enabled {
-                            if let Err(err) = vc.sync(
-                                &config.voice,
+                            vc.request_sync(
+                                &config,
                                 &rt_handle_for_loop,
                                 loop_msg_tx.clone(),
-                            ) {
-                                vc.pack_message = err;
-                            }
+                                VoiceSyncStatusTarget::Pack,
+                                None,
+                            );
                         }
                         if let Some(settings_win) = settings_cell.borrow().as_ref() {
                             sync_voice_to_settings(settings_win, &config, &vc);
@@ -6135,13 +7357,13 @@ fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiErro
                         save_and_broadcast_config(&config, &tray_paths, &tray_cmd_tx);
                         let mut vc = voice_cell.borrow_mut();
                         if config.voice.enabled {
-                            if let Err(err) = vc.sync(
-                                &config.voice,
+                            vc.request_sync(
+                                &config,
                                 &rt_handle_for_loop,
                                 loop_msg_tx.clone(),
-                            ) {
-                                vc.pack_message = err;
-                            }
+                                VoiceSyncStatusTarget::Pack,
+                                None,
+                            );
                         }
                         if let Some(settings_win) = settings_cell.borrow().as_ref() {
                             sync_voice_to_settings(settings_win, &config, &vc);
@@ -6153,13 +7375,13 @@ fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiErro
                         save_and_broadcast_config(&config, &tray_paths, &tray_cmd_tx);
                         let mut vc = voice_cell.borrow_mut();
                         if config.voice.enabled && config.voice.speaker_lock_enabled {
-                            if let Err(err) = vc.sync(
-                                &config.voice,
+                            vc.request_sync(
+                                &config,
                                 &rt_handle_for_loop,
                                 loop_msg_tx.clone(),
-                            ) {
-                                vc.pack_message = err;
-                            }
+                                VoiceSyncStatusTarget::Pack,
+                                None,
+                            );
                         }
                         if let Some(settings_win) = settings_cell.borrow().as_ref() {
                             sync_voice_to_settings(settings_win, &config, &vc);
@@ -6207,13 +7429,13 @@ fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiErro
                         let mut vc = voice_cell.borrow_mut();
                         vc.cancel_enrollment();
                         if config.voice.enabled {
-                            if let Err(err) = vc.sync(
-                                &config.voice,
+                            vc.request_sync(
+                                &config,
                                 &rt_handle_for_loop,
                                 loop_msg_tx.clone(),
-                            ) {
-                                vc.pack_message = err;
-                            }
+                                VoiceSyncStatusTarget::Pack,
+                                None,
+                            );
                         }
                         if let Some(settings_win) = settings_cell.borrow().as_ref() {
                             sync_voice_to_settings(settings_win, &config, &vc);
@@ -6223,13 +7445,13 @@ fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiErro
                         let mut vc = voice_cell.borrow_mut();
                         vc.complete_enrollment(result);
                         if config.voice.enabled {
-                            if let Err(err) = vc.sync(
-                                &config.voice,
+                            vc.request_sync(
+                                &config,
                                 &rt_handle_for_loop,
                                 loop_msg_tx.clone(),
-                            ) {
-                                vc.pack_message = err;
-                            }
+                                VoiceSyncStatusTarget::Pack,
+                                None,
+                            );
                         }
                         if let Some(settings_win) = settings_cell.borrow().as_ref() {
                             sync_voice_to_settings(settings_win, &config, &vc);
@@ -6241,13 +7463,54 @@ fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiErro
                             vc.enroll_status = err;
                         }
                         if config.voice.enabled {
-                            if let Err(err) = vc.sync(
-                                &config.voice,
+                            vc.request_sync(
+                                &config,
                                 &rt_handle_for_loop,
                                 loop_msg_tx.clone(),
-                            ) {
-                                vc.pack_message = err;
-                            }
+                                VoiceSyncStatusTarget::Pack,
+                                None,
+                            );
+                        }
+                        if let Some(settings_win) = settings_cell.borrow().as_ref() {
+                            sync_voice_to_settings(settings_win, &config, &vc);
+                        }
+                    }
+                    TrayUiMessage::VoiceSttModeChanged(idx) => {
+                        config.voice.stt_mode = SttMode::from_index(idx);
+                        config.sanitize();
+                        save_and_broadcast_config(&config, &tray_paths, &tray_cmd_tx);
+                        let mut vc = voice_cell.borrow_mut();
+                        vc.stt_status.clear();
+                        if config.voice.enabled {
+                            vc.request_sync(
+                                &config,
+                                &rt_handle_for_loop,
+                                loop_msg_tx.clone(),
+                                VoiceSyncStatusTarget::Stt,
+                                None,
+                            );
+                        }
+                        if let Some(settings_win) = settings_cell.borrow().as_ref() {
+                            sync_voice_to_settings(settings_win, &config, &vc);
+                        }
+                    }
+                    TrayUiMessage::VoiceSttProviderChanged(idx) => {
+                        let provider = DedicatedSttProvider::from_index(idx);
+                        config.voice.stt_provider = provider;
+                        config.voice.stt_base_url = provider.default_base_url().to_owned();
+                        config.voice.stt_model = provider.default_model().to_owned();
+                        config.sanitize();
+                        save_and_broadcast_config(&config, &tray_paths, &tray_cmd_tx);
+                        let mut vc = voice_cell.borrow_mut();
+                        vc.stt_status.clear();
+                        if config.voice.enabled {
+                            vc.request_sync(
+                                &config,
+                                &rt_handle_for_loop,
+                                loop_msg_tx.clone(),
+                                VoiceSyncStatusTarget::Stt,
+                                None,
+                            );
                         }
                         if let Some(settings_win) = settings_cell.borrow().as_ref() {
                             sync_voice_to_settings(settings_win, &config, &vc);
@@ -6258,27 +7521,37 @@ fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiErro
                         model,
                         api_key,
                     } => {
-                        let trimmed_key = api_key.trim();
-                        let mut vc = voice_cell.borrow_mut();
-                        if !trimmed_key.is_empty() {
-                            if let Err(err) = store_voice_stt_api_key(trimmed_key) {
-                                vc.stt_status = format!("API anahtarı kaydedilemedi: {err}");
-                            }
-                        }
-                        config.voice.stt_base_url = base_url;
-                        config.voice.stt_model = model;
+                        let key_to_store = api_key.trim().to_owned();
+                        config.voice.stt_base_url = if base_url.trim().is_empty() {
+                            config.voice.stt_provider.default_base_url().to_owned()
+                        } else {
+                            base_url.trim().to_owned()
+                        };
+                        config.voice.stt_model = if model.trim().is_empty() {
+                            config.voice.stt_provider.default_model().to_owned()
+                        } else {
+                            model.trim().to_owned()
+                        };
+                        config.voice.stt_provider =
+                            DedicatedSttProvider::infer_from_url(&config.voice.stt_base_url);
                         config.sanitize();
                         save_and_broadcast_config(&config, &tray_paths, &tray_cmd_tx);
-                        vc.stt_status = "STT ayarları kaydedildi.".to_owned();
-                        if config.voice.enabled {
-                            if let Err(err) = vc.sync(
-                                &config.voice,
-                                &rt_handle_for_loop,
-                                loop_msg_tx.clone(),
-                            ) {
-                                vc.stt_status = err;
+                        let mut vc = voice_cell.borrow_mut();
+                        vc.stt_status = "Ses servisi ayarları kaydediliyor...".to_owned();
+                        let pre_action = Box::new(move || -> Result<Option<String>, String> {
+                            if !key_to_store.is_empty() {
+                                store_voice_stt_api_key(&key_to_store)
+                                    .map_err(|err| format!("API anahtarı kaydedilemedi: {err}"))?;
                             }
-                        }
+                            Ok(Some("Ses servisi ayarları kaydedildi.".to_owned()))
+                        });
+                        vc.request_sync(
+                            &config,
+                            &rt_handle_for_loop,
+                            loop_msg_tx.clone(),
+                            VoiceSyncStatusTarget::Stt,
+                            Some(pre_action),
+                        );
                         if let Some(settings_win) = settings_cell.borrow().as_ref() {
                             settings_win.set_voice_stt_api_key(SharedString::from(""));
                             sync_voice_to_settings(settings_win, &config, &vc);
@@ -6286,19 +7559,150 @@ fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiErro
                     }
                     TrayUiMessage::VoiceSttClearKey => {
                         let mut vc = voice_cell.borrow_mut();
-                        match delete_voice_stt_api_key() {
-                            Ok(()) => vc.stt_status = "STT API anahtarı silindi.".to_owned(),
-                            Err(err) => vc.stt_status = format!("Silinemedi: {err}"),
+                        vc.stt_status = "Ses API anahtarı siliniyor...".to_owned();
+                        let pre_action = Box::new(|| -> Result<Option<String>, String> {
+                            delete_voice_stt_api_key()
+                                .map(|()| Some("Ses API anahtarı silindi.".to_owned()))
+                                .map_err(|err| format!("Silinemedi: {err}"))
+                        });
+                        vc.request_sync(
+                            &config,
+                            &rt_handle_for_loop,
+                            loop_msg_tx.clone(),
+                            VoiceSyncStatusTarget::Stt,
+                            Some(pre_action),
+                        );
+                        if let Some(settings_win) = settings_cell.borrow().as_ref() {
+                            settings_win.set_voice_stt_api_key(SharedString::from(""));
+                            sync_voice_to_settings(settings_win, &config, &vc);
                         }
-                        if config.voice.enabled {
-                            let _ = vc.sync(
-                                &config.voice,
+                    }
+                    TrayUiMessage::VoiceLocalSttDownload => {
+                        let mut vc = voice_cell.borrow_mut();
+                        if !vc.local_stt_downloading {
+                            let model = config.voice.local_whisper.model;
+                            let cancel = vc.begin_local_whisper_download(model);
+                            let stt_dir = vc.stt_dir().clone();
+                            let spec = model_spec_for(model);
+                            if let Some(settings_win) = settings_cell.borrow().as_ref() {
+                                sync_voice_to_settings(settings_win, &config, &vc);
+                            }
+                            drop(vc);
+                            let dl_tx = loop_msg_tx.clone();
+                            rt_handle_for_loop.spawn(async move {
+                                let res = download_local_whisper_assets(
+                                    &stt_dir,
+                                    &spec,
+                                    cancel,
+                                    |progress| {
+                                        let _ = dl_tx.send(
+                                            TrayUiMessage::VoiceLocalSttDownloadProgress(progress),
+                                        );
+                                    },
+                                )
+                                .await
+                                .map_err(|err| match err {
+                                    VoiceError::DownloadCancelled => {
+                                        "İndirme iptal edildi.".to_owned()
+                                    }
+                                    other => format!("İndirme hatası: {other}"),
+                                });
+                                let _ = dl_tx.send(TrayUiMessage::VoiceLocalSttDownloadCompleted(res));
+                            });
+                        }
+                    }
+                    TrayUiMessage::VoiceLocalSttDownloadProgress(progress) => {
+                        let mut vc = voice_cell.borrow_mut();
+                        vc.update_local_whisper_progress(progress);
+                        if let Some(settings_win) = settings_cell.borrow().as_ref() {
+                            sync_voice_to_settings(settings_win, &config, &vc);
+                        }
+                    }
+                    TrayUiMessage::VoiceLocalSttDownloadCompleted(result) => {
+                        let mut vc = voice_cell.borrow_mut();
+                        let ok = result.is_ok();
+                        vc.complete_local_whisper_download(result);
+                        if ok && config.voice.enabled && config.voice.stt_mode == SttMode::LocalWhisper
+                        {
+                            vc.request_sync(
+                                &config,
                                 &rt_handle_for_loop,
                                 loop_msg_tx.clone(),
+                                VoiceSyncStatusTarget::LocalStt,
+                                None,
                             );
                         }
                         if let Some(settings_win) = settings_cell.borrow().as_ref() {
-                            settings_win.set_voice_stt_api_key(SharedString::from(""));
+                            sync_voice_to_settings(settings_win, &config, &vc);
+                        }
+                    }
+                    TrayUiMessage::VoiceLocalSttDownloadCancel => {
+                        let mut vc = voice_cell.borrow_mut();
+                        vc.cancel_local_whisper_download();
+                        if let Some(settings_win) = settings_cell.borrow().as_ref() {
+                            sync_voice_to_settings(settings_win, &config, &vc);
+                        }
+                    }
+                    TrayUiMessage::VoiceLocalSttModelChanged(idx) => {
+                        let next_model = LocalWhisperModel::from_index(idx);
+                        if config.voice.local_whisper.model != next_model {
+                            config.voice.local_whisper.model = next_model;
+                            config.sanitize();
+                            save_and_broadcast_config(&config, &tray_paths, &tray_cmd_tx);
+                            let mut vc = voice_cell.borrow_mut();
+                            vc.local_stt_status.clear();
+                            if config.voice.enabled
+                                && config.voice.stt_mode == SttMode::LocalWhisper
+                            {
+                                vc.request_sync(
+                                    &config,
+                                    &rt_handle_for_loop,
+                                    loop_msg_tx.clone(),
+                                    VoiceSyncStatusTarget::LocalStt,
+                                    None,
+                                );
+                            } else {
+                                vc.shutdown_local_whisper();
+                            }
+                            if let Some(settings_win) = settings_cell.borrow().as_ref() {
+                                sync_voice_to_settings(settings_win, &config, &vc);
+                            }
+                        }
+                    }
+                    TrayUiMessage::VoiceLocalSttIdleTimeoutChanged(secs) => {
+                        let next_secs = u64::try_from(secs).unwrap_or(300);
+                        config.voice.local_whisper.idle_timeout_secs = next_secs;
+                        config.sanitize();
+                        save_and_broadcast_config(&config, &tray_paths, &tray_cmd_tx);
+                        let mut vc = voice_cell.borrow_mut();
+                        if config.voice.enabled && config.voice.stt_mode == SttMode::LocalWhisper {
+                            vc.request_sync(
+                                &config,
+                                &rt_handle_for_loop,
+                                loop_msg_tx.clone(),
+                                VoiceSyncStatusTarget::Silent,
+                                None,
+                            );
+                        }
+                        if let Some(settings_win) = settings_cell.borrow().as_ref() {
+                            sync_voice_to_settings(settings_win, &config, &vc);
+                        }
+                    }
+                    TrayUiMessage::VoiceLocalSttRemove => {
+                        let mut vc = voice_cell.borrow_mut();
+                        if let Err(err) = vc.remove_local_whisper() {
+                            vc.local_stt_status = format!("Kaldırılamadı: {err}");
+                        }
+                        if config.voice.enabled && config.voice.stt_mode == SttMode::LocalWhisper {
+                            vc.request_sync(
+                                &config,
+                                &rt_handle_for_loop,
+                                loop_msg_tx.clone(),
+                                VoiceSyncStatusTarget::Silent,
+                                None,
+                            );
+                        }
+                        if let Some(settings_win) = settings_cell.borrow().as_ref() {
                             sync_voice_to_settings(settings_win, &config, &vc);
                         }
                     }
@@ -8300,7 +9704,9 @@ fn apply_update_state_to_settings(win: &SettingsWindow, state: &UpdateUiState) {
 }
 
 fn resolve_assistant_target(profile: &AssistantProfile) -> AssistantRequestTarget {
-    let api_key = if profile.provider_preset.shows_api_key() {
+    let api_key = if profile.provider_kind == AssistantProviderKind::Cloud
+        && profile.provider_preset.shows_api_key()
+    {
         load_provider_api_key(profile.provider_preset).ok().flatten()
     } else {
         None
@@ -8570,6 +9976,18 @@ fn show_controls_error_toast(
     });
 }
 
+fn format_weather_snapshot_for_assistant(snap: &WeatherSnapshot) -> String {
+    let base = if snap.city.trim().is_empty() {
+        format!("{}°C {}", snap.temp_c, snap.kind.label_tr())
+    } else {
+        format!("{} {}°C {}", snap.city.trim(), snap.temp_c, snap.kind.label_tr())
+    };
+    match (snap.high_c, snap.low_c) {
+        (Some(hi), Some(lo)) => format!("{base} (Y:{hi}° D:{lo}°)"),
+        _ => base,
+    }
+}
+
 fn build_live_assistant_context(
     app: Option<&IslandWindow>,
     config: &AppConfig,
@@ -8753,6 +10171,118 @@ fn sync_assistant_to_settings(
     }
 }
 
+#[derive(Default)]
+struct LocalLlmUiState {
+    downloading: bool,
+    stage: String,
+    percent: u8,
+    downloaded_mb: u32,
+    total_mb: u32,
+    status: String,
+    cancel: Option<Arc<AtomicBool>>,
+}
+
+impl LocalLlmUiState {
+    fn begin_download(&mut self, expected_total_mb: u32) -> Arc<AtomicBool> {
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.cancel = Some(Arc::clone(&cancel));
+        self.downloading = true;
+        self.stage = "Hazırlanıyor...".to_owned();
+        self.percent = 0;
+        self.downloaded_mb = 0;
+        self.total_mb = expected_total_mb;
+        self.status.clear();
+        cancel
+    }
+
+    fn update_progress(&mut self, progress: LocalLlmDownloadProgress) {
+        self.stage = progress.stage;
+        self.percent = progress.percent.min(100);
+        self.downloaded_mb =
+            u32::try_from(progress.downloaded_bytes / (1024 * 1024)).unwrap_or(u32::MAX);
+        self.total_mb = u32::try_from(progress.total_bytes / (1024 * 1024)).unwrap_or(u32::MAX);
+    }
+
+    fn cancel_download(&mut self) {
+        if let Some(flag) = self.cancel.as_ref() {
+            flag.store(true, Ordering::Relaxed);
+            self.status = "İndirme iptal ediliyor...".to_owned();
+        }
+    }
+
+    fn complete_download(&mut self, result: Result<(), String>) {
+        self.downloading = false;
+        self.cancel = None;
+        self.stage.clear();
+        match result {
+            Ok(()) => {
+                self.percent = 100;
+                self.status = "VeilX Dahili Model kuruldu ve kullanıma hazır.".to_owned();
+            }
+            Err(err) => {
+                self.percent = 0;
+                self.status = err;
+            }
+        }
+    }
+}
+
+fn build_local_llm_manager_config(
+    llm_dir: &Path,
+    cfg: &veil_core::LocalLlmConfig,
+    rt_handle: &tokio::runtime::Handle,
+) -> LocalLlmManagerConfig {
+    let binder: LlmChildJobBinder = Arc::new(|child| {
+        JobGuard::for_child(child)
+            .map(|g| Box::new(g) as Box<dyn Send + Sync>)
+            .map_err(|e| e.to_string())
+    });
+    LocalLlmManagerConfig {
+        llm_dir: llm_dir.to_path_buf(),
+        custom_gguf_path: cfg.custom_gguf_path.clone(),
+        idle_timeout: Duration::from_secs(cfg.idle_timeout_secs),
+        gpu_layers: cfg.gpu_layers,
+        job_binder: Some(binder),
+        watchdog_runtime: Some(rt_handle.clone()),
+    }
+}
+
+fn sync_local_llm_to_settings(
+    win: &SettingsWindow,
+    config: &AppConfig,
+    llm_dir: &Path,
+    mgr: &LocalLlmManager,
+    ui_state: &LocalLlmUiState,
+) {
+    let custom_path = config.assistant.local_llm.custom_gguf_path.as_deref();
+    let ready = is_local_llm_ready(llm_dir, custom_path);
+    let custom_name = custom_path
+        .and_then(|p| Path::new(p).file_name())
+        .map(|n| middle_truncate_filename(&n.to_string_lossy(), 36))
+        .unwrap_or_default();
+
+    win.set_local_llm_ready(ready);
+    win.set_local_llm_running(mgr.is_running());
+    win.set_local_llm_unload_on_game(config.assistant.local_llm.unload_on_game);
+    win.set_local_llm_idle_secs(
+        i32::try_from(config.assistant.local_llm.idle_timeout_secs).unwrap_or(300),
+    );
+    win.set_local_llm_custom_gguf_name(SharedString::from(custom_name));
+    win.set_local_llm_downloading(ui_state.downloading);
+    win.set_local_llm_stage(SharedString::from(ui_state.stage.as_str()));
+    win.set_local_llm_percent(i32::from(ui_state.percent));
+    win.set_local_llm_downloaded_mb(i32::try_from(ui_state.downloaded_mb).unwrap_or(0));
+    win.set_local_llm_total_mb(
+        i32::try_from(if ui_state.total_mb > 0 {
+            ui_state.total_mb
+        } else {
+            5_562
+        })
+        .unwrap_or(5_562),
+    );
+    win.set_local_llm_status(SharedString::from(ui_state.status.as_str()));
+}
+
 fn sync_voice_to_settings(win: &SettingsWindow, config: &AppConfig, vc: &VoiceController) {
     win.set_voice_enabled(config.voice.enabled);
     win.set_voice_hotkey_enabled(config.voice.voice_hotkey_enabled);
@@ -8770,6 +10300,8 @@ fn sync_voice_to_settings(win: &SettingsWindow, config: &AppConfig, vc: &VoiceCo
         "Model paketi eksik — Voice Pack indirin".to_owned()
     } else if vc.is_enroll_active() {
         "Ses profili kaydı sürüyor...".to_owned()
+    } else if vc.is_syncing() {
+        "Başlatılıyor...".to_owned()
     } else if vc.is_running() {
         "Dinleniyor ('Hey Veil')".to_owned()
     } else {
@@ -8791,10 +10323,38 @@ fn sync_voice_to_settings(win: &SettingsWindow, config: &AppConfig, vc: &VoiceCo
     win.set_voice_enroll_recording(vc.is_enroll_recording());
     win.set_voice_enroll_prompt(SharedString::from(vc.current_enroll_prompt()));
     win.set_voice_enroll_status(SharedString::from(vc.enroll_status.as_str()));
+    let resolved_stt = resolve_effective_stt_config(config);
     win.set_voice_stt_base_url(SharedString::from(config.voice.stt_base_url.as_str()));
     win.set_voice_stt_model(SharedString::from(config.voice.stt_model.as_str()));
     win.set_voice_stt_has_key(vc.has_stt_api_key());
     win.set_voice_stt_status(SharedString::from(vc.stt_status.as_str()));
+    win.set_voice_stt_mode(config.voice.stt_mode.to_index());
+    win.set_voice_stt_provider(config.voice.stt_provider.to_index());
+    win.set_voice_stt_auto_available(resolved_stt.auto_share_available);
+    win.set_voice_stt_using_shared(resolved_stt.using_shared_assistant_key);
+    win.set_voice_stt_shared_provider_label(SharedString::from(
+        resolved_stt.shared_provider_label.unwrap_or(""),
+    ));
+    let local_model = config.voice.local_whisper.model;
+    let local_ready = vc.is_local_whisper_ready(local_model);
+    win.set_voice_local_stt_ready(local_ready);
+    win.set_voice_local_stt_model(local_model.to_index());
+    win.set_voice_local_stt_idle_secs(
+        i32::try_from(config.voice.local_whisper.idle_timeout_secs).unwrap_or(300),
+    );
+    win.set_voice_local_stt_downloading(vc.local_stt_downloading);
+    win.set_voice_local_stt_stage(SharedString::from(vc.local_stt_stage.as_str()));
+    win.set_voice_local_stt_percent(i32::from(vc.local_stt_percent));
+    win.set_voice_local_stt_downloaded_mb(i32::try_from(vc.local_stt_downloaded_mb).unwrap_or(0));
+    win.set_voice_local_stt_total_mb(
+        i32::try_from(if vc.local_stt_total_mb > 0 {
+            vc.local_stt_total_mb
+        } else {
+            local_model.approx_size_mb()
+        })
+        .unwrap_or(190),
+    );
+    win.set_voice_local_stt_status(SharedString::from(vc.local_stt_status.as_str()));
 }
 
 fn format_system_status_summary(
@@ -9537,6 +11097,52 @@ fn open_or_focus_settings_window(
     }
     {
         let tx = ui_msg_tx.clone();
+        win.on_assistant_save_and_test(move |base_url, model, api_key| {
+            let _ = tx.send(TrayUiMessage::AssistantSaveAndTest {
+                base_url: base_url.to_string(),
+                model: model.to_string(),
+                api_key: api_key.to_string(),
+            });
+        });
+    }
+    {
+        let tx = ui_msg_tx.clone();
+        win.on_local_llm_download(move || {
+            let _ = tx.send(TrayUiMessage::LocalLlmDownload);
+        });
+    }
+    {
+        let tx = ui_msg_tx.clone();
+        win.on_local_llm_cancel(move || {
+            let _ = tx.send(TrayUiMessage::LocalLlmDownloadCancel);
+        });
+    }
+    {
+        let tx = ui_msg_tx.clone();
+        win.on_local_llm_pick_gguf(move || {
+            let _ = tx.send(TrayUiMessage::LocalLlmPickGguf);
+        });
+    }
+    {
+        let tx = ui_msg_tx.clone();
+        win.on_local_llm_toggle_unload_on_game(move || {
+            let _ = tx.send(TrayUiMessage::LocalLlmToggleUnloadOnGame);
+        });
+    }
+    {
+        let tx = ui_msg_tx.clone();
+        win.on_local_llm_idle_timeout_changed(move |secs| {
+            let _ = tx.send(TrayUiMessage::LocalLlmIdleTimeoutChanged(secs));
+        });
+    }
+    {
+        let tx = ui_msg_tx.clone();
+        win.on_local_llm_remove(move || {
+            let _ = tx.send(TrayUiMessage::LocalLlmRemove);
+        });
+    }
+    {
+        let tx = ui_msg_tx.clone();
         win.on_voice_toggle_enabled(move || {
             let _ = tx.send(TrayUiMessage::VoiceToggleEnabled);
         });
@@ -9605,6 +11211,48 @@ fn open_or_focus_settings_window(
         let tx = ui_msg_tx.clone();
         win.on_voice_delete_voiceprint(move || {
             let _ = tx.send(TrayUiMessage::VoiceDeleteVoiceprint);
+        });
+    }
+    {
+        let tx = ui_msg_tx.clone();
+        win.on_voice_stt_mode_changed(move |idx| {
+            let _ = tx.send(TrayUiMessage::VoiceSttModeChanged(idx));
+        });
+    }
+    {
+        let tx = ui_msg_tx.clone();
+        win.on_voice_stt_provider_changed(move |idx| {
+            let _ = tx.send(TrayUiMessage::VoiceSttProviderChanged(idx));
+        });
+    }
+    {
+        let tx = ui_msg_tx.clone();
+        win.on_voice_local_stt_download(move || {
+            let _ = tx.send(TrayUiMessage::VoiceLocalSttDownload);
+        });
+    }
+    {
+        let tx = ui_msg_tx.clone();
+        win.on_voice_local_stt_cancel(move || {
+            let _ = tx.send(TrayUiMessage::VoiceLocalSttDownloadCancel);
+        });
+    }
+    {
+        let tx = ui_msg_tx.clone();
+        win.on_voice_local_stt_model_changed(move |idx| {
+            let _ = tx.send(TrayUiMessage::VoiceLocalSttModelChanged(idx));
+        });
+    }
+    {
+        let tx = ui_msg_tx.clone();
+        win.on_voice_local_stt_idle_timeout_changed(move |secs| {
+            let _ = tx.send(TrayUiMessage::VoiceLocalSttIdleTimeoutChanged(secs));
+        });
+    }
+    {
+        let tx = ui_msg_tx.clone();
+        win.on_voice_local_stt_remove(move || {
+            let _ = tx.send(TrayUiMessage::VoiceLocalSttRemove);
         });
     }
     {

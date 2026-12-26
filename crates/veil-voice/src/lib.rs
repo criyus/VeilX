@@ -35,7 +35,9 @@ use crate::state::{
     VoiceFsm, VoiceFsmConfig, VoiceState, FSM_DEFAULT_FOLLOW_UP_TIMEOUT_MS,
     FSM_DEFAULT_MANUAL_TIMEOUT_MS,
 };
-use crate::stt::{CloudSttConfig, CloudSttProvider, SttProvider};
+use crate::stt::{
+    CloudSttConfig, CloudSttProvider, LocalWhisperManager, LocalWhisperStt, SttProvider,
+};
 use crate::vad::{SileroVad, VAD_WINDOW_SAMPLES};
 use crate::wakeword::{WakeWordConfig, WakeWordEngine};
 
@@ -111,6 +113,15 @@ pub enum VoiceError {
     #[error("STT API key is missing")]
     MissingApiKey,
 
+    #[error("local Whisper model or server binary is not installed")]
+    LocalWhisperNotInstalled,
+
+    #[error("download cancelled by user")]
+    DownloadCancelled,
+
+    #[error("local Whisper server error: {0}")]
+    LocalWhisperServer(String),
+
     #[error("invalid voice configuration: {0}")]
     InvalidConfig(String),
 
@@ -148,6 +159,9 @@ pub struct VoiceConfig {
     pub fsm: VoiceFsmConfig,
     /// Cloud STT backend configuration (API key is redacted in `Debug`).
     pub stt: CloudSttConfig,
+    /// Optional on-device CPU-only Whisper server manager. When `Some`, local Whisper STT is used
+    /// instead of [`Self::stt`] and no cloud API key is required.
+    pub local_whisper: Option<Arc<LocalWhisperManager>>,
 }
 
 impl Default for VoiceConfig {
@@ -162,6 +176,7 @@ impl Default for VoiceConfig {
             voice_profile: None,
             fsm: VoiceFsmConfig::default(),
             stt: CloudSttConfig::default(),
+            local_whisper: None,
         }
     }
 }
@@ -268,10 +283,12 @@ impl VoiceEngine {
         let vad = SileroVad::new(&self.config.vad_model_path)?;
 
         if let Some(ww_cfg) = self.config.wakeword.as_ref() {
-            let stt = if self.config.stt.api_key.trim().is_empty() {
-                OptionalCloudStt(None)
+            let stt = if let Some(local_mgr) = self.config.local_whisper.as_ref() {
+                EngineStt::Local(LocalWhisperStt::new(Arc::clone(local_mgr)))
+            } else if self.config.stt.api_key.trim().is_empty() {
+                EngineStt::Cloud(None)
             } else {
-                OptionalCloudStt(Some(CloudSttProvider::new(self.config.stt.clone())?))
+                EngineStt::Cloud(Some(CloudSttProvider::new(self.config.stt.clone())?))
             };
             let wakeword = WakeWordEngine::new(ww_cfg)?;
             let speaker = match (
@@ -459,13 +476,17 @@ impl Drop for VoiceEngine {
     }
 }
 
-struct OptionalCloudStt(Option<CloudSttProvider>);
+enum EngineStt {
+    Cloud(Option<CloudSttProvider>),
+    Local(LocalWhisperStt),
+}
 
-impl SttProvider for OptionalCloudStt {
+impl SttProvider for EngineStt {
     async fn transcribe(&self, pcm_16k: &[f32]) -> Result<String, VoiceError> {
-        match &self.0 {
-            Some(provider) => provider.transcribe(pcm_16k).await,
-            None => Err(VoiceError::MissingApiKey),
+        match self {
+            Self::Cloud(Some(provider)) => provider.transcribe(pcm_16k).await,
+            Self::Cloud(None) => Err(VoiceError::MissingApiKey),
+            Self::Local(provider) => provider.transcribe(pcm_16k).await,
         }
     }
 }
@@ -533,7 +554,7 @@ fn run_fsm_worker(
     vad: SileroVad,
     wakeword: WakeWordEngine,
     speaker: Option<(SpeakerVerifier, VoiceProfile)>,
-    stt: OptionalCloudStt,
+    stt: EngineStt,
     fsm_cfg: VoiceFsmConfig,
     event_tx: UnboundedSender<VoiceEvent>,
     stop_flag: Arc<AtomicBool>,

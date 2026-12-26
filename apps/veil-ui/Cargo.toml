@@ -15,6 +15,7 @@ workspace = true
 chrono = { workspace = true }
 directories = { workspace = true }
 i-slint-backend-winit = { workspace = true }
+i-slint-core = { workspace = true }
 image = { workspace = true, features = ["ico", "jpeg", "webp", "bmp", "gif"] }
 veil-audio = { path = "../../crates/veil-audio" }
 veil-clipboard = { path = "../../crates/veil-clipboard" }
@@ -34,6 +35,7 @@ slint = { workspace = true, default-features = false, features = [
     "compat-1-2",
     "raw-window-handle-06",
     "unstable-winit-030",
+    "unstable-wgpu-30",
 ] }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "signal", "sync", "time"] }
