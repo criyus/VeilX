@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use veil_core::{IslandEvent, IslandState, LogicalSize, MonitorInfo};
+use veil_core::{IslandEvent, IslandState, LogicalSize, MonitorInfo, PillKind};
 use tokio::sync::{mpsc, watch};
 use tracing::{debug, trace, warn};
 use windows::Win32::Foundation::POINT;
@@ -378,6 +378,20 @@ fn spawn_poller_internal(
                                     drag_approach,
                                 );
                                 tracker.sync(desired);
+                            }
+
+                            // While showing the active Voice Pill or medium split Assistant Answer
+                            // card, keep cursor hit-testing synchronized so Slint receives
+                            // `has-hover` (pausing auto-close) and left/right click-to-cancel,
+                            // without forcibly expanding into the full 440x195 tab view on hover.
+                            if matches!(
+                                current_state,
+                                IslandState::Pill(PillKind::Voice | PillKind::AssistantAnswer)
+                            ) {
+                                was_hovered = false;
+                                hover_entered_at = None;
+                                thread::sleep(HOVER_POLL_INTERVAL);
+                                continue;
                             }
 
                             let is_inside = trigger.contains(cursor.x, cursor.y);

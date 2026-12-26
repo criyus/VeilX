@@ -191,11 +191,12 @@ component PillGroup3 inherits HorizontalLayout {
     }
 }
 
-component PillGroup4 inherits HorizontalLayout {
+component PillGroup5 inherits HorizontalLayout {
     in property <string> label-0;
     in property <string> label-1;
     in property <string> label-2;
     in property <string> label-3;
+    in property <string> label-4;
     in property <int> selected: 0;
     in property <color> card-bg: #0e0e11;
     in property <color> border-col: #ffffff1a;
@@ -219,17 +220,18 @@ component PillGroup4 inherits HorizontalLayout {
                 { idx: 1, title: root.label-1 },
                 { idx: 2, title: root.label-2 },
                 { idx: 3, title: root.label-3 },
+                { idx: 4, title: root.label-4 },
             ]: Rectangle {
                 height: 24px;
                 border-radius: 12px;
                 background: root.selected == opt.idx
                     ? #eaeaea
-                    : (p4-ta.has-hover ? #ffffff14 : transparent);
+                    : (p5-ta.has-hover ? #ffffff14 : transparent);
                 animate background { duration: 110ms; easing: ease-out; }
 
                 HorizontalLayout {
-                    padding-left: 12px;
-                    padding-right: 12px;
+                    padding-left: 11px;
+                    padding-right: 11px;
                     alignment: center;
 
                     Text {
@@ -241,7 +243,7 @@ component PillGroup4 inherits HorizontalLayout {
                     }
                 }
 
-                p4-ta := TouchArea {
+                p5-ta := TouchArea {
                     mouse-cursor: pointer;
                     clicked => { root.picked(opt.idx); }
                 }
@@ -856,6 +858,9 @@ export component SettingsWindow inherits Window {
 
     // Optional Voice Assistant settings (Category 6; 0% idle CPU when disabled)
     in property <bool> voice-enabled: false;
+    in property <bool> voice-hotkey-enabled: true;
+    in property <bool> voice-copilot-key-enabled: false;
+    in property <bool> voice-copilot-suppress-hook: false;
     in property <string> voice-status-label: "Kapalı";
     in property <bool> voice-pack-ready: false;
     in property <string> voice-pack-missing-text: "";
@@ -918,6 +923,7 @@ export component SettingsWindow inherits Window {
 
     // Görünüm
     in-out property <int> idle-display: 0;
+    in-out property <int> eye-style: 0;
     in-out property <int> idle-font: 0;
     in property <string> weather-location-label: "Istanbul";
     in-out property <string> weather-search-query: "";
@@ -1005,6 +1011,7 @@ export component SettingsWindow inherits Window {
 
     // Görünüm callbacks
     callback set-idle-display(int);
+    callback set-eye-style(int);
     callback set-idle-font(int);
     callback search-weather-locations(string);
     callback select-weather-location(int);
@@ -1043,6 +1050,9 @@ export component SettingsWindow inherits Window {
     callback assistant-clear-api-key();
     callback assistant-test(string, string, string);
     callback voice-toggle-enabled();
+    callback voice-toggle-hotkey();
+    callback voice-toggle-copilot-key();
+    callback voice-toggle-copilot-suppress-hook();
     callback voice-download-pack();
     callback voice-set-wakeword-threshold(int);
     callback voice-toggle-speaker-lock();
@@ -1337,6 +1347,7 @@ export component SettingsWindow inherits Window {
             surface-border: root.surface-border;
             accent-color: root.preview-accent-color;
             idle-display: root.idle-display;
+            eye-style: root.eye-style;
             idle-font: root.idle-font;
             media-title: root.preview-media-title;
             media-artist: root.preview-media-artist;
@@ -1900,24 +1911,50 @@ export component SettingsWindow inherits Window {
                                 font-weight: 500;
                             }
                             Text {
-                                text: "Ada kapalıyken görüntülenecek saat ve canlı Open-Meteo hava durumu";
+                                text: "Ada kapalıyken görüntülenecek saat, hava durumu veya VeilX Gözleri";
                                 color: #8e8e98;
                                 font-size: 12px;
                                 font-weight: 400;
                             }
                         }
 
-                        PillGroup4 {
+                        PillGroup5 {
                             label-0: "Sade";
                             label-1: "Saat";
                             label-2: "Hava";
                             label-3: "İkisi";
+                            label-4: "Gözler";
                             selected: root.idle-display;
                             card-bg: root.surface-card-bg;
                             border-col: root.surface-border;
                             picked(idx) => {
                                 root.idle-display = idx;
                                 root.set-idle-display(idx);
+                            }
+                        }
+
+                        if root.idle-display == 4: VerticalLayout {
+                            spacing: 6px;
+                            padding-top: 2px;
+
+                            Text {
+                                text: "Göz Stili";
+                                color: #f4f4f5;
+                                font-size: 12px;
+                                font-weight: 600;
+                            }
+
+                            PillGroup3 {
+                                label-0: "Yuvarlak";
+                                label-1: "Odaklı";
+                                label-2: "Mutlu";
+                                selected: root.eye-style;
+                                card-bg: root.surface-card-bg;
+                                border-col: root.surface-border;
+                                picked(idx) => {
+                                    root.eye-style = idx;
+                                    root.set-eye-style(idx);
+                                }
                             }
                         }
 
@@ -4308,6 +4345,124 @@ export component SettingsWindow inherits Window {
                                     color: #d4d4d8;
                                     font-size: 11px;
                                     wrap: word-wrap;
+                                }
+
+                                VeilDivider { divider-color: root.surface-border; }
+
+                                // Manual Voice Triggers & Anti-Cheat Safe Copilot Key
+                                VerticalLayout {
+                                    spacing: 8px;
+
+                                    Text {
+                                        text: "Manuel Tetikleme & Kısayollar";
+                                        color: #f4f4f6;
+                                        font-size: 12px;
+                                        font-weight: 600;
+                                    }
+
+                                    // Standard RegisterHotKey Alt+Shift+V (default ON, 0 hooks)
+                                    HorizontalLayout {
+                                        spacing: 10px;
+                                        alignment: space-between;
+
+                                        VerticalLayout {
+                                            horizontal-stretch: 1;
+                                            min-width: 0px;
+                                            spacing: 2px;
+
+                                            Text {
+                                                text: "Kısayol ile Dinle (Alt+Shift+V)";
+                                                color: #f4f4f6;
+                                                font-size: 12px;
+                                                font-weight: 500;
+                                            }
+                                            Text {
+                                                text: "'Hey Veil' demeden dinlemeyi başlatır; aktifken tekrar basınca iptal eder";
+                                                color: #8e8e98;
+                                                font-size: 10.5px;
+                                                wrap: word-wrap;
+                                            }
+                                        }
+
+                                        VeilToggle {
+                                            checked: root.voice-hotkey-enabled;
+                                            y: (parent.height - self.height) / 2;
+                                            toggled => { root.voice-toggle-hotkey(); }
+                                        }
+                                    }
+
+                                    // Hardware Copilot Key (default OFF)
+                                    HorizontalLayout {
+                                        spacing: 10px;
+                                        alignment: space-between;
+
+                                        VerticalLayout {
+                                            horizontal-stretch: 1;
+                                            min-width: 0px;
+                                            spacing: 2px;
+
+                                            Text {
+                                                text: "Copilot Tuşu ile Dinle";
+                                                color: #f4f4f6;
+                                                font-size: 12px;
+                                                font-weight: 500;
+                                            }
+                                            Text {
+                                                text: "Oyunlarda/tam ekranda anti-cheat uyumu için otomatik devre dışı kalır.";
+                                                color: #8e8e98;
+                                                font-size: 10.5px;
+                                                wrap: word-wrap;
+                                            }
+                                        }
+
+                                        VeilToggle {
+                                            checked: root.voice-copilot-key-enabled;
+                                            y: (parent.height - self.height) / 2;
+                                            toggled => { root.voice-toggle-copilot-key(); }
+                                        }
+                                    }
+
+                                    // Sub-toggle strictly visible when Copilot key is enabled
+                                    if root.voice-copilot-key-enabled: Rectangle {
+                                        border-radius: 8px;
+                                        background: #ffffff07;
+                                        border-width: 1px;
+                                        border-color: #ffffff12;
+
+                                        HorizontalLayout {
+                                            padding-left: 10px;
+                                            padding-right: 10px;
+                                            padding-top: 8px;
+                                            padding-bottom: 8px;
+                                            spacing: 10px;
+                                            alignment: space-between;
+
+                                            VerticalLayout {
+                                                horizontal-stretch: 1;
+                                                min-width: 0px;
+                                                spacing: 2px;
+
+                                                Text {
+                                                    text: "Windows Copilot'ı Bastır (Düşük Seviye Kanca)";
+                                                    color: #e4e4e7;
+                                                    font-size: 11.5px;
+                                                    font-weight: 500;
+                                                }
+                                                Text {
+                                                    text: "Yalnızca Win+Shift+F23 sistemce tutuluyorsa kurulur; tam ekranda fiziksel olarak kaldırılır.";
+                                                    color: #8e8e98;
+                                                    font-size: 10px;
+                                                    wrap: word-wrap;
+                                                }
+                                            }
+
+                                            VeilToggle {
+                                                checked: root.voice-copilot-suppress-hook;
+                                                y: (parent.height - self.height) / 2;
+                                                toggled => { root.voice-toggle-copilot-suppress-hook(); }
+                                            }
+                                        }
+                                    }
                                 }
 
                                 VeilDivider { divider-color: root.surface-border; }

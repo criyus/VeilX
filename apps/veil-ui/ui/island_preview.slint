@@ -50,7 +50,8 @@ export component IslandPreviewBanner inherits Rectangle {
     in property <color> surface-card-bg: #0e0e11;
     in property <color> surface-border: #ffffff12;
     in property <color> accent-color: #ffffff;
-    in property <int> idle-display: 0; // 0=Sade, 1=Saat, 2=Hava, 3=İkisi
+    in property <int> idle-display: 0; // 0=Sade, 1=Saat, 2=Hava, 3=İkisi, 4=Gözler
+    in property <int> eye-style: 0; // 0=Yuvarlak, 1=Odaklı, 2=Mutlu
     in property <int> idle-font: 0; // 0=Modern, 1=Mono, 2=Keskin
 
     // Media preview state (live SMTC when active, rich procedural cover + ambient fallback when idle)
@@ -248,6 +249,10 @@ export component IslandPreviewBanner inherits Rectangle {
             // === 1:1 COLLAPSED VIEW (Kapalı Mod) ===
             if root.preview-mode == 0 && !root.expanded: IslandCollapsedView {
                 idle-display: root.idle-display;
+                eye-style: root.eye-style;
+                eye-mood: 0;
+                eye-blink-progress: 0.0;
+                eye-anim-phase: 0.0;
                 idle-font-family: root.idle-font-family;
                 idle-clock-text: root.local-time;
                 weather-available: root.weather-available;

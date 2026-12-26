@@ -1,5 +1,5 @@
 use veil_core::{
-    IslandState, LogicalSize, MonitorInfo, DEFAULT_TOP_MARGIN_PX, MAX_TOP_MARGIN_PX,
+    IslandState, LogicalSize, MonitorInfo, PillKind, DEFAULT_TOP_MARGIN_PX, MAX_TOP_MARGIN_PX,
 };
 
 /// Standard Windows 100% scale DPI.
@@ -216,6 +216,7 @@ pub fn corner_radius_px(state: &IslandState, width: i32, height: i32, dpi: u32) 
 
     let desired = match state {
         IslandState::Collapsed => max_radius,
+        IslandState::Pill(PillKind::AssistantAnswer) => scale_logical(22, dpi),
         IslandState::Pill(_) => scale_logical(PILL_CORNER_RADIUS_LOGICAL, dpi),
         IslandState::Expanded(_) => scale_logical(EXPANDED_CORNER_RADIUS_LOGICAL, dpi),
         IslandState::DropZone => scale_logical(DROP_ZONE_CORNER_RADIUS_LOGICAL, dpi),

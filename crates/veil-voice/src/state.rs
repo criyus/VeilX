@@ -71,6 +71,12 @@ pub const FSM_DEFAULT_MIN_COMMAND_SPEECH_MS: u32 = 350;
 /// Default maximum wait (ms) after wake word for the user to start speaking a command (2.5 s).
 pub const FSM_DEFAULT_INITIAL_SPEECH_TIMEOUT_MS: u32 = 2_500;
 
+/// Default maximum wait (ms) during follow-up listening after an assistant question (7.0 s).
+pub const FSM_DEFAULT_FOLLOW_UP_TIMEOUT_MS: u32 = 7_000;
+
+/// Default maximum wait (ms) during manual hotkey / Copilot-key triggered listening (6.0 s).
+pub const FSM_DEFAULT_MANUAL_TIMEOUT_MS: u32 = 6_000;
+
 /// Default trailing silence duration required after command speech starts (850 ms).
 pub const FSM_DEFAULT_COMMAND_END_SILENCE_MS: u32 = 850;
 
@@ -227,6 +233,9 @@ where
     waiting_speech_frames: usize,
     trailing_silence_frames: usize,
     cooldown_remaining_samples: usize,
+    active_initial_timeout_ms: Option<u32>,
+    /// One-shot bypass of CAM++ speaker verification when explicitly triggered by a physical key.
+    skip_speaker_for_turn: bool,
 }
 
 impl<V, W, S, T> VoiceFsm<V, W, S, T>
@@ -266,6 +275,8 @@ where
             waiting_speech_frames: 0,
             trailing_silence_frames: 0,
             cooldown_remaining_samples: 0,
+            active_initial_timeout_ms: None,
+            skip_speaker_for_turn: false,
         }
     }
 
@@ -293,6 +304,61 @@ where
             self.transition(VoiceState::Disabled, &mut |ev| events.push(ev));
         }
         events
+    }
+
+    /// Skips wake-word detection for a single follow-up turn and enters `RecordingCommand`
+    /// directly (VAD + optional CAM++ + STT) with `initial_timeout_ms` wait for speech onset.
+    ///
+    /// Returns `true` when follow-up capture was armed, or `false` if the FSM is `Disabled`.
+    pub fn trigger_follow_up_listen<F>(
+        &mut self,
+        initial_timeout_ms: u32,
+        mut emit: F,
+    ) -> bool
+    where
+        F: FnMut(VoiceEvent),
+    {
+        if self.state == VoiceState::Disabled {
+            return false;
+        }
+        self.reset_buffers();
+        self.active_initial_timeout_ms = Some(initial_timeout_ms.max(1_000));
+        self.wake_tail_guard_remaining_frames = 0;
+        self.skip_speaker_for_turn = false;
+        self.transition(VoiceState::RecordingCommand, &mut emit);
+        true
+    }
+
+    /// Skips wake-word detection AND bypasses CAM++ speaker verification for a single turn
+    /// triggered explicitly by a physical shortcut (`Alt+Shift+V` or Copilot key), going
+    /// directly into VAD + STT command recording.
+    ///
+    /// Returns `true` when manual capture was armed, or `false` if the FSM is `Disabled`.
+    pub fn trigger_manual_listen<F>(&mut self, initial_timeout_ms: u32, mut emit: F) -> bool
+    where
+        F: FnMut(VoiceEvent),
+    {
+        if self.state == VoiceState::Disabled {
+            return false;
+        }
+        self.reset_buffers();
+        self.active_initial_timeout_ms = Some(initial_timeout_ms.max(1_000));
+        self.wake_tail_guard_remaining_frames = 0;
+        self.skip_speaker_for_turn = true;
+        self.transition(VoiceState::RecordingCommand, &mut emit);
+        true
+    }
+
+    /// Immediately aborts any active command recording, follow-up listen, or cooldown and
+    /// returns cleanly to passive wake-word `Listening` without invoking CAM++ or STT.
+    pub fn cancel_to_listening<F>(&mut self, mut emit: F)
+    where
+        F: FnMut(VoiceEvent),
+    {
+        self.reset_buffers();
+        if self.state != VoiceState::Disabled && self.state != VoiceState::Listening {
+            self.transition(VoiceState::Listening, &mut emit);
+        }
     }
 
     /// Feeds 16 kHz mono `f32` audio into the state machine and returns emitted [`VoiceEvent`]s.
@@ -522,7 +588,15 @@ where
         self.command_pcm.extend_from_slice(frame);
         self.command_speech_flags.push(is_speech);
 
-        let max_command_samples = (u64::from(self.config.max_command_ms.max(1_000))
+        let effective_max_ms = match self.active_initial_timeout_ms {
+            Some(follow_ms) => self
+                .config
+                .max_command_ms
+                .max(1_000)
+                .saturating_add(follow_ms),
+            None => self.config.max_command_ms.max(1_000),
+        };
+        let max_command_samples = (u64::from(effective_max_ms)
             * u64::from(TARGET_SAMPLE_RATE)
             / 1_000) as usize;
 
@@ -551,9 +625,10 @@ where
                     self.onset_speech_frames = 0;
                 }
                 self.waiting_speech_frames += 1;
-                let initial_timeout_frames = self
-                    .config
-                    .initial_speech_timeout_ms
+                let effective_initial_timeout_ms = self
+                    .active_initial_timeout_ms
+                    .unwrap_or(self.config.initial_speech_timeout_ms);
+                let initial_timeout_frames = effective_initial_timeout_ms
                     .max(VAD_FRAME_MS)
                     .div_ceil(VAD_FRAME_MS) as usize;
                 if self.waiting_speech_frames >= initial_timeout_frames {
@@ -606,6 +681,8 @@ where
         self.command_speech_started = false;
         self.waiting_speech_frames = 0;
         self.trailing_silence_frames = 0;
+        self.active_initial_timeout_ms = None;
+        self.skip_speaker_for_turn = false;
         self.vad.reset();
 
         // No command speech started within initial_speech_timeout_ms: skip CAM++ and STT.
@@ -621,12 +698,15 @@ where
         let speech_flags = std::mem::take(&mut self.command_speech_flags);
         let preroll_pcm = std::mem::take(&mut self.captured_preroll_pcm);
         let preroll_flags = std::mem::take(&mut self.captured_preroll_flags);
+        let skip_speaker = self.skip_speaker_for_turn;
         self.wake_tail_guard_remaining_frames = 0;
         self.onset_speech_frames = 0;
         self.onset_silence_frames = 0;
         self.command_speech_started = false;
         self.waiting_speech_frames = 0;
         self.trailing_silence_frames = 0;
+        self.active_initial_timeout_ms = None;
+        self.skip_speaker_for_turn = false;
         self.vad.reset();
 
         // Minimum command speech check: if the command buffer contains less than
@@ -642,7 +722,7 @@ where
 
         emit(VoiceEvent::SpeechEnded);
 
-        if self.speaker.is_some() {
+        if self.speaker.is_some() && !skip_speaker {
             self.transition(VoiceState::VerifyingSpeaker, emit);
 
             // Merge [pre-roll + command] and their per-frame VAD flags into ONE continuous
@@ -774,6 +854,8 @@ where
         self.command_speech_started = false;
         self.waiting_speech_frames = 0;
         self.trailing_silence_frames = 0;
+        self.active_initial_timeout_ms = None;
+        self.skip_speaker_for_turn = false;
         self.cooldown_remaining_samples = 0;
         self.vad.reset();
         self.wakeword.reset();
@@ -1496,5 +1578,139 @@ mod tests {
             stt_buf.iter().all(|&v| (v - 0.65).abs() > 1e-4),
             "wake-word tail sentinel leaked into STT audio buffer"
         );
+    }
+
+    #[tokio::test]
+    async fn follow_up_listen_skips_wakeword_and_times_out_on_silence() {
+        let ww_calls = Arc::new(AtomicUsize::new(0));
+        let stt_calls = Arc::new(AtomicUsize::new(0));
+        let mut fsm = VoiceFsm::new(
+            VoiceFsmConfig::default(),
+            EnergyMockVad,
+            MockWakeWord {
+                calls: Arc::clone(&ww_calls),
+            },
+            None::<(FixedMockSpeaker, VoiceProfile)>,
+            CountingMockStt {
+                calls: Arc::clone(&stt_calls),
+                response: "Ankara".to_owned(),
+            },
+        );
+        let _ = fsm.enable();
+
+        let mut armed_events = Vec::new();
+        assert!(fsm.trigger_follow_up_listen(1_000, |ev| armed_events.push(ev)));
+        assert_eq!(fsm.state(), VoiceState::RecordingCommand);
+
+        // User speaks directly without saying "Hey Veil" (wakeword must NOT be called).
+        let mut reply_audio = vec![0.3f32; VAD_WINDOW_SAMPLES * 20];
+        reply_audio.extend(std::iter::repeat_n(0.0f32, VAD_WINDOW_SAMPLES * 30));
+        let events = fsm.feed_audio(&reply_audio).await;
+        assert_eq!(ww_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(stt_calls.load(Ordering::SeqCst), 1);
+        assert!(events
+            .iter()
+            .any(|e| matches!(e, VoiceEvent::TranscriptReady(t) if t == "Ankara")));
+
+        // Follow-up armed from Cooldown works and emits CommandTimeout when user stays silent.
+        assert_eq!(fsm.state(), VoiceState::Cooldown);
+        assert!(fsm.trigger_follow_up_listen(1_000, |_| {}));
+        assert_eq!(fsm.state(), VoiceState::RecordingCommand);
+
+        let silent = vec![0.0f32; VAD_WINDOW_SAMPLES * 40];
+        let timeout_events = fsm.feed_audio(&silent).await;
+        assert!(timeout_events
+            .iter()
+            .any(|e| matches!(e, VoiceEvent::CommandTimeout)));
+        assert_eq!(stt_calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn cancel_to_listening_aborts_recording_without_calling_stt() {
+        let ww_calls = Arc::new(AtomicUsize::new(0));
+        let stt_calls = Arc::new(AtomicUsize::new(0));
+        let mut fsm = VoiceFsm::new(
+            VoiceFsmConfig::default(),
+            EnergyMockVad,
+            MockWakeWord {
+                calls: Arc::clone(&ww_calls),
+            },
+            None::<(FixedMockSpeaker, VoiceProfile)>,
+            CountingMockStt {
+                calls: Arc::clone(&stt_calls),
+                response: "should-not-run".to_owned(),
+            },
+        );
+        let _ = fsm.enable();
+        assert!(fsm.trigger_follow_up_listen(7_000, |_| {}));
+        assert_eq!(fsm.state(), VoiceState::RecordingCommand);
+
+        let partial = vec![0.3f32; VAD_WINDOW_SAMPLES * 10];
+        let _ = fsm.feed_audio(&partial).await;
+
+        let mut cancel_events = Vec::new();
+        fsm.cancel_to_listening(|ev| cancel_events.push(ev));
+        assert_eq!(fsm.state(), VoiceState::Listening);
+        assert!(cancel_events
+            .iter()
+            .any(|e| matches!(e, VoiceEvent::StateChanged(VoiceState::Listening))));
+        assert_eq!(stt_calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn manual_listen_skips_wakeword_and_bypasses_speaker_lock_for_one_turn() {
+        let ww_calls = Arc::new(AtomicUsize::new(0));
+        let speaker_calls = Arc::new(AtomicUsize::new(0));
+        let stt_calls = Arc::new(AtomicUsize::new(0));
+
+        let mut fsm = VoiceFsm::new(
+            VoiceFsmConfig {
+                cooldown_ms: 0,
+                ..VoiceFsmConfig::default()
+            },
+            EnergyMockVad,
+            MockWakeWord {
+                calls: Arc::clone(&ww_calls),
+            },
+            Some((
+                FixedMockSpeaker {
+                    score: 0.10, // Would normally reject!
+                    calls: Arc::clone(&speaker_calls),
+                },
+                dummy_profile(),
+            )),
+            CountingMockStt {
+                calls: Arc::clone(&stt_calls),
+                response: "saat kaç".to_owned(),
+            },
+        );
+        let _ = fsm.enable();
+
+        assert!(fsm.trigger_manual_listen(2_000, |_| {}));
+        assert_eq!(fsm.state(), VoiceState::RecordingCommand);
+
+        let mut cmd_audio = vec![0.3f32; VAD_WINDOW_SAMPLES * 20];
+        cmd_audio.extend(std::iter::repeat_n(0.0f32, VAD_WINDOW_SAMPLES * 30));
+        let events = fsm.feed_audio(&cmd_audio).await;
+        assert_eq!(ww_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(speaker_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(stt_calls.load(Ordering::SeqCst), 1);
+        assert!(events
+            .iter()
+            .any(|e| matches!(e, VoiceEvent::TranscriptReady(t) if t == "saat kaç")));
+
+        // Subsequent normal wake-word turn MUST enforce CAM++ speaker verification again.
+        assert_eq!(fsm.state(), VoiceState::Listening);
+        let wake_audio = vec![0.9f32; VAD_WINDOW_SAMPLES * 3];
+        let _ = fsm.feed_audio(&wake_audio).await;
+        let guard_frames = FSM_DEFAULT_WAKE_TAIL_GUARD_MS.div_ceil(VAD_FRAME_MS) as usize;
+        let mut next_cmd = vec![0.3f32; VAD_WINDOW_SAMPLES * (guard_frames + 20)];
+        next_cmd.extend(std::iter::repeat_n(0.0f32, VAD_WINDOW_SAMPLES * 30));
+        let next_events = fsm.feed_audio(&next_cmd).await;
+        assert_eq!(speaker_calls.load(Ordering::SeqCst), 1);
+        assert!(next_events
+            .iter()
+            .any(|e| matches!(e, VoiceEvent::SpeakerRejected { .. })));
+        assert_eq!(stt_calls.load(Ordering::SeqCst), 1);
     }
 }

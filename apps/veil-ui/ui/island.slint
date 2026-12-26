@@ -33,6 +33,7 @@ import {
 } from "icons.slint";
 import { VeilIconButton, VeilPillButton, VeilScrollArrow, VeilDivider } from "components.slint";
 import { TodoItemData, WidgetGrid, WidgetSlotState } from "widgets.slint";
+import { VeilEyes } from "veil_eyes.slint";
 import {
     NotchEarLeft,
     NotchEarRight,
@@ -104,7 +105,7 @@ export component IslandWindow inherits Window {
 
     // 0 = Collapsed, 1 = Pill, 2 = DropZone, 3 = Expanded, 4 = GameStrip
     in property <int> view-mode: 0;
-    // 0 = Media Pill, 1 = Mic Toast Pill, 2 = Timer Pill, 3 = Voice Pill
+    // 0 = Media Pill, 1 = Mic Toast Pill, 2 = Timer Pill, 3 = Voice Pill, 4 = Split Assistant Answer
     in property <int> pill-kind: 0;
     // 0 = Media, 1 = Shelf, 2 = Clipboard, 3 = Deck, 4 = Timer
     in property <int> active-tab: 0;
@@ -113,6 +114,7 @@ export component IslandWindow inherits Window {
                                   : (root.view-mode == 1 && root.pill-kind == 1) ? "pill-mic"
                                   : (root.view-mode == 1 && root.pill-kind == 2) ? "pill-timer"
                                   : (root.view-mode == 1 && root.pill-kind == 3) ? "pill-voice"
+                                  : (root.view-mode == 1 && root.pill-kind == 4) ? "pill-answer"
                                   : root.view-mode == 2 ? "drop-zone"
                                   : root.view-mode == 3 ? "expanded"
                                   : "game-strip";
@@ -138,6 +140,8 @@ export component IslandWindow inherits Window {
     property <color> active-surface: root.is-liquid ? #00000000 : root.surface-bg;
     property <length> resolved-radius: root.view-mode == 0
         ? (root.is-notch ? 18px : 16px)
+        : (root.view-mode == 1 && root.pill-kind == 4)
+        ? 22px
         : root.view-mode == 1
         ? 18px
         : root.view-mode == 2
@@ -156,9 +160,15 @@ export component IslandWindow inherits Window {
     in property <bool> show-network: true;
     in property <bool> show-clock: true;
 
-    // Collapsed (idle) display mode, font style, local clock, and weather readout
-    // 0 = Minimal, 1 = Clock, 2 = Weather, 3 = ClockAndWeather
+    // Collapsed (idle) display mode, VeilX Eye System, font style, local clock, and weather readout
+    // 0 = Minimal, 1 = Clock, 2 = Weather, 3 = ClockAndWeather, 4 = Eyes
     in property <int> idle-display: 0;
+    // 0 = Round, 1 = Focused, 2 = Happy
+    in property <int> eye-style: 0;
+    // 0 = Idle, 1 = Listening, 2 = Thinking, 3 = Success, 4 = Error
+    in property <int> eye-mood: 0;
+    in property <float> eye-blink-progress: 0.0;
+    in property <float> eye-anim-phase: 0.0;
     in property <string> idle-font-family: "Segoe UI Variable Display";
     in property <string> idle-clock-text: "";
     in property <string> weather-temp-text: "--°";
@@ -323,6 +333,10 @@ export component IslandWindow inherits Window {
     in property <int> voice-ui-state: 0;
     in property <string> voice-status-text: "";
 
+    // Split Assistant Answer view state (Left 96px VeilEyes + Right max 3-line answer)
+    in property <string> assistant-answer-text: "";
+    in property <bool> assistant-answer-error: false;
+
     function open-timer-editor() {
         root.timer-edit-min-text = "" + clamp(floor(root.timer-selected-secs / 60), 0, 180);
         root.timer-edit-sec-text = mod(root.timer-selected-secs, 60) < 10
@@ -384,6 +398,9 @@ export component IslandWindow inherits Window {
     callback widget-todo-adding-changed(bool);
     callback assistant-editing-changed(bool);
     callback assistant-submit(string);
+    callback assistant-answer-hover-changed(bool);
+    callback assistant-answer-dismiss();
+    callback assistant-cancel-requested();
     callback controls-set-brightness(int);
     callback controls-set-volume(int);
     callback controls-toggle-wifi();
@@ -413,17 +430,36 @@ export component IslandWindow inherits Window {
     // Fixed 500x230 transparent canvas eliminates Win32 SetWindowPos resize flicker.
     width: 500px;
     height: 230px;
+    forward-focus: esc-scope;
+
+    // Local focused Escape shortcut ONLY when this window has focus (never a global Esc hook).
+    esc-scope := FocusScope {
+        width: 100%;
+        height: 100%;
+        key-pressed(ev) => {
+            if (ev.text == Key.Escape
+                && (root.active-layer == "pill-voice"
+                    || root.active-layer == "pill-answer"
+                    || root.eye-mood != 0
+                    || root.assistant-loading)) {
+                root.assistant-cancel-requested();
+                return accept;
+            }
+            return reject;
+        }
 
     // Borderless shell with live top-margin, corner-style, surface theme, and soft outer shadow
     shell := Rectangle {
         x: (parent.width - self.width) / 2;
         y: root.is-notch ? 0px : root.top-margin;
         width: root.view-mode == 0 ? (root.idle-display == 3 ? 164px : 126px)
+             : (root.view-mode == 1 && root.pill-kind == 4) ? 376px
              : root.view-mode == 1 ? 196px
              : root.view-mode == 2 ? 340px
              : root.view-mode == 3 ? 440px
              : 480px;
         height: root.view-mode == 0 ? 32px
+              : (root.view-mode == 1 && root.pill-kind == 4) ? 88px
               : root.view-mode == 1 ? 36px
               : root.view-mode == 2 ? 110px
               : root.view-mode == 3 ? 195px
@@ -465,6 +501,10 @@ export component IslandWindow inherits Window {
         if root.active-layer == "collapsed": IslandCollapsedView {
             visible: root.active-layer == "collapsed";
             idle-display: root.idle-display;
+            eye-style: root.eye-style;
+            eye-mood: root.eye-mood;
+            eye-blink-progress: root.eye-blink-progress;
+            eye-anim-phase: root.eye-anim-phase;
             idle-font-family: root.idle-font-family;
             idle-clock-text: root.idle-clock-text;
             weather-available: root.weather-available;
@@ -675,47 +715,126 @@ export component IslandWindow inherits Window {
             }
         }
 
-        // === MODE 1 (VOICE PILL): 196x36 ===
+        // === MODE 1 (VOICE PILL): 196x36 — VeilX Eyes Active State (Listening / Thinking / Error) ===
         if root.active-layer == "pill-voice": Rectangle {
             visible: root.active-layer == "pill-voice";
             width: 196px;
             height: 36px;
             x: (parent.width - self.width) / 2;
             y: 0px;
+            background: transparent;
+
+            // Left or right click immediately cancels active listening/thinking without expanding
+            TouchArea {
+                width: 100%;
+                height: 100%;
+                mouse-cursor: pointer;
+                pointer-event(ev) => {
+                    if (ev.kind == PointerEventKind.down
+                        && (ev.button == PointerEventButton.left
+                            || ev.button == PointerEventButton.right)) {
+                        root.assistant-cancel-requested();
+                    }
+                }
+            }
+
+            VeilEyes {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                eye-style: root.eye-style;
+                mood: root.eye-mood != 0
+                    ? root.eye-mood
+                    : (root.voice-ui-state == 1 ? 1
+                        : root.voice-ui-state == 2 ? 2
+                        : root.voice-ui-state == 3 ? 4
+                        : 1);
+                blink-progress: root.eye-blink-progress;
+                anim-phase: root.eye-anim-phase;
+                eye-width: 14px;
+                eye-height: 16px;
+                eye-gap: 12px;
+            }
+        }
+
+        // === MODE 1 (SPLIT ASSISTANT ANSWER): 376x88 — Left 96px VeilEyes + Right max 3-line reply ===
+        if root.active-layer == "pill-answer": Rectangle {
+            visible: root.active-layer == "pill-answer";
+            width: 376px;
+            height: 88px;
+            x: (parent.width - self.width) / 2;
+            y: 0px;
+            background: transparent;
+
+            // Hover pauses 5.5s auto-close; left or right click immediately cancels/dismisses
+            answer-ta := TouchArea {
+                width: 100%;
+                height: 100%;
+                mouse-cursor: pointer;
+                changed has-hover => { root.assistant-answer-hover-changed(self.has-hover); }
+                pointer-event(ev) => {
+                    if (ev.kind == PointerEventKind.down
+                        && (ev.button == PointerEventButton.left
+                            || ev.button == PointerEventButton.right)) {
+                        root.assistant-cancel-requested();
+                    }
+                }
+            }
 
             HorizontalLayout {
                 width: 100%;
                 height: 100%;
-                padding-left: 14px;
-                padding-right: 14px;
-                spacing: 8px;
-                alignment: space-between;
+                padding-left: 4px;
+                padding-right: 16px;
+                spacing: 0px;
 
+                // Left (~96px): Active-mood VeilEyes
                 Rectangle {
-                    width: 20px;
-                    height: 20px;
-                    y: (parent.height - self.height) / 2;
+                    width: 96px;
+                    height: 100%;
                     background: transparent;
 
-                    MicIcon {
-                        width: 16px;
-                        height: 16px;
+                    VeilEyes {
                         x: (parent.width - self.width) / 2;
                         y: (parent.height - self.height) / 2;
-                        icon-color: root.voice-ui-state == 3 ? #ef4444 : root.accent-color;
+                        eye-style: root.eye-style;
+                        mood: root.eye-mood;
+                        blink-progress: root.eye-blink-progress;
+                        anim-phase: root.eye-anim-phase;
+                        eye-width: 19px;
+                        eye-height: 22px;
+                        eye-gap: 12px;
                     }
                 }
 
-                Text {
+                // Subtle vertical hairline divider
+                Rectangle {
+                    width: 1px;
+                    height: 44px;
+                    y: (parent.height - self.height) / 2;
+                    background: #ffffff16;
+                }
+
+                // Right (remaining width): Clean answer text, max 3 lines with ellipsis
+                Rectangle {
                     horizontal-stretch: 1;
                     min-width: 0px;
-                    text: root.voice-status-text;
-                    color: root.voice-ui-state == 3 ? #fca5a5 : Theme.text-primary;
-                    font-size: 12px;
-                    font-weight: 600;
-                    vertical-alignment: center;
-                    horizontal-alignment: right;
-                    overflow: elide;
+                    height: 100%;
+                    background: transparent;
+
+                    Text {
+                        x: 14px;
+                        width: max(0px, parent.width - 14px);
+                        height: 54px;
+                        y: (parent.height - self.height) / 2;
+                        text: root.assistant-answer-text;
+                        color: root.assistant-answer-error ? #fca5a5 : #f4f4f6;
+                        font-size: 12.5px;
+                        font-weight: 500;
+                        wrap: word-wrap;
+                        overflow: elide;
+                        vertical-alignment: center;
+                        horizontal-alignment: left;
+                    }
                 }
             }
         }
@@ -2785,5 +2904,6 @@ export component IslandWindow inherits Window {
         x: shell.x + shell.width - 1px;
         y: 0px;
         ear-fill: root.resolved-right-ear;
+    }
     }
 }

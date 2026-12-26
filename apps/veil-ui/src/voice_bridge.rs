@@ -85,6 +85,32 @@ impl VoiceController {
         self.engine.is_some()
     }
 
+    /// Triggers a one-shot follow-up listen (skips wake-word detection; waits up to 7 s).
+    #[must_use]
+    pub fn trigger_follow_up_listen(&self) -> bool {
+        self.engine
+            .as_ref()
+            .is_some_and(VoiceEngine::trigger_follow_up_listen)
+    }
+
+    /// Triggers a one-shot manual listen from a physical key (`Alt+Shift+V` / Copilot key),
+    /// skipping wake-word detection and bypassing CAM++ speaker lock for that single turn.
+    #[must_use]
+    pub fn trigger_manual_listen(&self) -> bool {
+        self.engine
+            .as_ref()
+            .is_some_and(VoiceEngine::trigger_manual_listen)
+    }
+
+    /// Immediately cancels any active voice recording / follow-up / STT request and returns
+    /// cleanly to passive wake-word listening.
+    #[must_use]
+    pub fn cancel_active_session(&self) -> bool {
+        self.engine
+            .as_ref()
+            .is_some_and(VoiceEngine::cancel_active_session)
+    }
+
     #[must_use]
     pub fn is_enroll_active(&self) -> bool {
         self.enroll_active

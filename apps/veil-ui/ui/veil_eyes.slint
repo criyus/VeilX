@@ -1,0 +1,224 @@
+// VeilX — Zero-Idle-CPU Geometric Eye System (`VeilEyes`)
+// Renders two symmetric vector/geometric eyes with:
+//   * 3 resting expressions: 0 = Round, 1 = Focused (inward-slanted top lid), 2 = Happy (smiling crescent)
+//   * 5 live moods: 0 = Idle (#FFFFFF), 1 = Listening (#A855F7), 2 = Thinking (#38BDF8),
+//                   3 = Success (#22C55E), 4 = Error (#EF4444)
+//   * Borderless soft radial ambient glow strictly in active moods (off in Idle; zero drop-shadow).
+//   * Smooth one-shot orbital eye-socket arc in Error mood with perspective width narrowing.
+//   * Zero continuous idle timers: `anim-phase` stays 0.0 in Idle (0 FPS); `blink-progress` drives
+//     clean vertical scale blinking via one-shot transitions.
+
+component SingleVeilEye inherits Rectangle {
+    // 0 = Round, 1 = Focused, 2 = Happy
+    in property <int> style: 0;
+    in property <bool> is-left: true;
+    in property <color> eye-color: #ffffff;
+    in property <bool> show-halo: false;
+    in property <length> eye-w: 14px;
+    in property <length> eye-h: 16px;
+    in property <float> scale-x: 1.0;
+    in property <float> scale-y: 1.0;
+    in property <float> blink-progress: 0.0;
+
+    property <float> blink-factor: max(0.11, 1.0 - clamp(root.blink-progress, 0.0, 1.0) * 0.89);
+    property <length> draw-w: max(3px, root.eye-w * root.scale-x);
+    property <length> draw-h: max(2px, root.eye-h * root.scale-y * root.blink-factor);
+    property <length> halo-extent: max(root.eye-w, root.eye-h) + 34px;
+
+    width: root.halo-extent;
+    height: root.halo-extent;
+    background: transparent;
+
+    // Seamless borderless radial ambient glow (fades completely to 0% well inside bounds; off in Idle)
+    if root.show-halo: Rectangle {
+        width: max(root.draw-w, root.draw-h) + 30px;
+        height: max(root.draw-w, root.draw-h) + 30px;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        background: @radial-gradient(
+            circle,
+            root.eye-color.with-alpha(0.24) 0%,
+            root.eye-color.with-alpha(0.06) 45%,
+            transparent 100%
+        );
+
+        animate width, height { duration: 70ms; easing: ease-out; }
+    }
+
+    // Style 0: Round (full smooth vertical oval / rounded pill)
+    if root.style == 0: Rectangle {
+        width: root.draw-w;
+        height: root.draw-h;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        border-radius: min(self.width, self.height) / 2;
+        background: root.eye-color;
+
+        animate width { duration: 45ms; easing: ease-out; }
+        animate height { duration: 75ms; easing: ease-in-out; }
+    }
+
+    // Style 1: Focused (top eyelid angled inward toward center, rounded bottom)
+    if root.style == 1 && root.is-left: Path {
+        width: root.draw-w;
+        height: root.draw-h;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 24;
+        viewbox-height: 28;
+        fit: fill;
+        fill: root.eye-color;
+        commands: "M 2 7 C 2 3.5, 4.5 2.5, 8 3.6 L 20.2 7.8 C 22.6 8.6, 23 10.4, 23 13 L 23 17.5 C 23 23.6, 18.2 27.5, 12.5 27.5 C 6.4 27.5, 2 23.6, 2 17.5 Z";
+
+        animate width { duration: 45ms; easing: ease-out; }
+        animate height { duration: 75ms; easing: ease-in-out; }
+    }
+
+    if root.style == 1 && !root.is-left: Path {
+        width: root.draw-w;
+        height: root.draw-h;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 24;
+        viewbox-height: 28;
+        fit: fill;
+        fill: root.eye-color;
+        commands: "M 22 7 C 22 3.5, 19.5 2.5, 16 3.6 L 3.8 7.8 C 1.4 8.6, 1 10.4, 1 13 L 1 17.5 C 1 23.6, 5.8 27.5, 11.5 27.5 C 17.6 27.5, 22 23.6, 22 17.5 Z";
+
+        animate width { duration: 45ms; easing: ease-out; }
+        animate height { duration: 75ms; easing: ease-in-out; }
+    }
+
+    // Style 2: Happy (upward-arched smiling crescent / half-bowl)
+    if root.style == 2: Path {
+        width: root.draw-w;
+        height: root.draw-h;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 24;
+        viewbox-height: 28;
+        fit: fill;
+        fill: root.eye-color;
+        commands: "M 1.5 19 C 1.5 9, 6.2 3.5, 12 3.5 C 17.8 3.5, 22.5 9, 22.5 19 C 22.5 21.8, 20.2 22.6, 18.2 20.5 C 16.0 18.0, 14.2 15.0, 12 15.0 C 9.8 15.0, 8.0 18.0, 5.8 20.5 C 3.8 22.6, 1.5 21.8, 1.5 19 Z";
+
+        animate width { duration: 45ms; easing: ease-out; }
+        animate height { duration: 75ms; easing: ease-in-out; }
+    }
+}
+
+export component VeilEyes inherits Rectangle {
+    // User's preferred resting expression: 0 = Round, 1 = Focused, 2 = Happy
+    in property <int> eye-style: 0;
+    // Live mood: 0 = Idle, 1 = Listening, 2 = Thinking, 3 = Success, 4 = Error
+    in property <int> mood: 0;
+    // Blink closure ratio (0.0 = open, 1.0 = closed)
+    in property <float> blink-progress: 0.0;
+    // Phase driven ONLY while `mood != 0` (0.0 in Idle -> 0 FPS):
+    //   * Listening/Thinking/Success: continuous radians
+    //   * Error: one-shot normalized progress `0.0 -> 1.0` over ~620 ms, then stops (0% CPU)
+    in property <float> anim-phase: 0.0;
+    // Base logical geometry per eye
+    in property <length> eye-width: 12px;
+    in property <length> eye-height: 14px;
+    in property <length> eye-gap: 10px;
+
+    property <bool> is-active-mood: root.mood != 0;
+
+    // Mood-resolved expression
+    property <int> effective-style: root.mood == 1 ? 0
+        : root.mood == 2 ? 1
+        : root.mood == 3 ? 2
+        : root.mood == 4 ? 1
+        : root.eye-style;
+
+    // Mood-resolved luminous color (smoothly transitions back to white when returning to Idle)
+    property <color> eye-color: root.mood == 1 ? #a855f7
+        : root.mood == 2 ? #38bdf8
+        : root.mood == 3 ? #22c55e
+        : root.mood == 4 ? #ef4444
+        : #ffffff;
+    animate eye-color { duration: 300ms; easing: ease-out; }
+
+    // Continuous sine wave for Listening / Thinking (strictly 0 when Idle)
+    property <float> wave-slow: root.is-active-mood ? Math.sin(root.anim-phase * 1rad) : 0.0;
+
+    // One-shot orbital eye-socket rotation (Error mood, u in 0.0..=1.0):
+    // Smooth elliptical upper-arc sweep with damped ease-out return to center and
+    // perspective width narrowing as the eyes rotate toward the sides.
+    property <float> err-u: root.mood == 4 ? clamp(root.anim-phase, 0.0, 1.0) : 0.0;
+    property <float> err-orbit-sin: root.mood == 4 ? Math.sin(root.err-u * 6.2831853rad) : 0.0;
+    property <float> err-arc-sin: root.mood == 4 ? Math.sin(root.err-u * 3.14159265rad) : 0.0;
+    property <float> err-arc-cos: root.mood == 4 ? Math.cos(root.err-u * 3.14159265rad) : 1.0;
+    property <float> err-damp: 1.0 - 0.35 * root.err-u;
+    property <float> err-side-turn: abs(root.err-orbit-sin) * root.err-damp;
+
+    property <float> mood-scale-x: root.mood == 1
+        ? (1.08 + 0.06 * root.wave-slow)
+        : root.mood == 4
+        ? (1.0 - 0.12 * root.err-side-turn)
+        : (root.mood == 3 ? 1.05 : 1.0);
+    property <float> mood-scale-y: root.mood == 1
+        ? (1.10 + 0.08 * root.wave-slow)
+        : root.mood == 4
+        ? (1.0 - 0.14 * root.err-arc-sin)
+        : (root.mood == 3 ? 1.04 : 1.0);
+
+    property <length> gaze-offset-x: root.mood == 2
+        ? (root.wave-slow * 3.5px)
+        : root.mood == 4
+        ? (root.err-orbit-sin * root.err-damp * 5.2px)
+        : 0px;
+    property <length> gaze-offset-y: root.mood == 3
+        ? -1.5px
+        : root.mood == 4
+        ? (-(1.0 - abs(root.err-arc-cos)) * 3.2px)
+        : 0px;
+
+    property <length> cell-extent: max(root.eye-width, root.eye-height) + 34px;
+    property <length> pair-span: root.eye-width * 2 + root.eye-gap;
+    property <length> left-eye-center-x: (self.width - root.pair-span) / 2 + root.eye-width / 2 + root.gaze-offset-x;
+    property <length> right-eye-center-x: (self.width - root.pair-span) / 2 + root.eye-width + root.eye-gap + root.eye-width / 2 + root.gaze-offset-x;
+    property <length> eye-y: (self.height - root.cell-extent) / 2 + root.gaze-offset-y;
+
+    width: root.pair-span + 44px;
+    height: root.cell-extent;
+    background: transparent;
+
+    SingleVeilEye {
+        x: root.left-eye-center-x - self.width / 2;
+        y: root.eye-y;
+        style: root.effective-style;
+        is-left: true;
+        eye-color: root.eye-color;
+        show-halo: root.is-active-mood;
+        eye-w: root.eye-width;
+        eye-h: root.eye-height;
+        scale-x: root.mood-scale-x;
+        scale-y: root.mood-scale-y;
+        blink-progress: root.blink-progress;
+
+        animate x, y { duration: 40ms; easing: ease-out; }
+    }
+
+    SingleVeilEye {
+        x: root.right-eye-center-x - self.width / 2;
+        y: root.eye-y;
+        style: root.effective-style;
+        is-left: false;
+        eye-color: root.eye-color;
+        show-halo: root.is-active-mood;
+        eye-w: root.eye-width;
+        eye-h: root.eye-height;
+        scale-x: root.mood-scale-x;
+        scale-y: root.mood-scale-y;
+        blink-progress: root.blink-progress;
+
+        animate x, y { duration: 40ms; easing: ease-out; }
+    }
+}

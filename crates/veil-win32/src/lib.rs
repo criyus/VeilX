@@ -9,6 +9,7 @@ pub mod assistant_actions;
 pub mod autostart;
 pub mod clipboard;
 pub mod controls;
+pub mod copilot_key;
 pub mod credentials;
 pub mod dpi;
 pub mod error;
@@ -46,6 +47,10 @@ pub use controls::{
     set_brightness_detailed, set_night_light_enabled, set_power_mode, set_wifi_enabled,
     toggle_night_light_blob, wnf_quiet_hours_profile_to_focus, ControlsSnapshot,
     FastControlsSnapshot,
+};
+pub use copilot_key::{
+    classify_copilot_hook_event, VoiceTriggerConfig, VoiceTriggerWatcher,
+    HOTKEY_ID_VOICE_ALT_SHIFT_V, HOTKEY_ID_VOICE_COPILOT, VK_F23_CODE, VK_V_CODE,
 };
 pub use credentials::{
     delete_assistant_api_key, delete_provider_api_key, delete_voice_stt_api_key,

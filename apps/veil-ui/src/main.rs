@@ -56,8 +56,9 @@ use veil_core::{
     AssistantAction, AssistantCaptureMode, AssistantLiveContext, AssistantMediaCommand,
     AssistantProfile, AssistantProviderKind, AssistantProviderPreset, AssistantStatusMetric,
     AssistantTabTarget, AssistantTimerCommand, AssistantWidgetTarget, AudioDeviceKind,
-    ClipboardCardKind, ClipboardItem, ClipboardKind, CornerStyle, HardwareStats, HotkeySpec,
-    IdleDisplayMode, IdleFontStyle, InputInjector, IslandCommand, IslandEvent, IslandState,
+    ClipboardCardKind, ClipboardItem, ClipboardKind, CornerStyle, EyeMood, EyeStyle,
+    FullscreenKind, HardwareStats, HotkeySpec, IdleDisplayMode, IdleFontStyle, InputInjector,
+    IslandCommand, IslandEvent, IslandState,
     LauncherApp, LogicalSize, MediaPlaybackStatus, MediaTimeline, MonitorInfo, MonitorPreference,
     NotificationCategory, NotificationStore, PillKind, PowerMode, QuickLink, ReleaseInfo,
     ShelfFileKind, ShelfItem, StateMachine, SurfaceTheme, TimerPhase, TimerState, TodoList,
@@ -98,8 +99,8 @@ use veil_win32::{
     ExternalOverlayController, FastControlsSnapshot,
     ExternalOverlayOptions, FpsWatcher, FullscreenWatcher, GpuResetWatcher, HotkeyWatcher,
     HoverPollerConfig, HoverWatcher, LiquidBackdropWindow, SingleInstanceGuard, SystemPowerInfo,
-    SystemStatsReader, SystemStatsSnapshot, Win32Error, Win32InputInjector,
-    DEFAULT_TOP_MARGIN_LOGICAL, EXTERNAL_CANVAS_LOGICAL_SIZE,
+    SystemStatsReader, SystemStatsSnapshot, VoiceTriggerConfig, VoiceTriggerWatcher, Win32Error,
+    Win32InputInjector, DEFAULT_TOP_MARGIN_LOGICAL, EXTERNAL_CANVAS_LOGICAL_SIZE,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use slint::{ComponentHandle, ModelRc, SharedString, Timer, TimerMode, VecModel, Weak};
@@ -129,7 +130,53 @@ use veil_voice::{state::VoiceState, VoiceEvent};
 
 const EQ_TICK_INTERVAL: Duration = Duration::from_millis(125);
 const TIMELINE_TICK_INTERVAL: Duration = Duration::from_millis(250);
+const EYE_ANIM_TICK_INTERVAL: Duration = Duration::from_millis(20);
+const EYE_ERROR_ORBIT_DURATION_MS: f32 = 620.0;
+const EYE_BLINK_CLOSE_HOLD: Duration = Duration::from_millis(80);
+const EYE_BLINK_INTERVALS_MS: [u64; 4] = [6_600, 7_700, 6_900, 7_900];
+const EYE_SUCCESS_HOLD_DURATION: Duration = Duration::from_millis(2_000);
+const EYE_ERROR_HOLD_DURATION: Duration = Duration::from_millis(980);
+const ASSISTANT_ANSWER_AUTO_CLOSE_DURATION: Duration = Duration::from_millis(5_500);
+const ASSISTANT_ANSWER_HOVER_GRACE_DURATION: Duration = Duration::from_millis(1_400);
+const FOLLOW_UP_SAFETY_TIMEOUT: Duration = Duration::from_millis(9_000);
+const MAX_CONSECUTIVE_FOLLOW_UPS: u8 = 2;
 const MIC_TOAST_DURATION: Duration = Duration::from_secs(2);
+
+/// Ephemeral 1-turn conversation memory kept strictly while awaiting a follow-up voice reply.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FollowUpContext {
+    prev_user_prompt: String,
+    prev_assistant_reply: String,
+}
+
+/// Returns `true` when an assistant reply asks a clarifying question with zero executable actions
+/// and has not exceeded the consecutive follow-up cap (`< 2`).
+fn should_trigger_follow_up(
+    actions: &[AssistantAction],
+    reply: &str,
+    follow_up_depth: u8,
+) -> bool {
+    if follow_up_depth >= MAX_CONSECUTIVE_FOLLOW_UPS {
+        return false;
+    }
+    let has_executable_action = actions
+        .iter()
+        .any(|action| !matches!(action, AssistantAction::Chat));
+    if has_executable_action {
+        return false;
+    }
+    reply.trim_end().ends_with('?')
+}
+
+/// Enriches a spoken follow-up answer with the 1-turn prior question/answer context.
+fn format_follow_up_prompt(ctx: &FollowUpContext, follow_up_reply: &str) -> String {
+    format!(
+        "[Önceki Konuşma]\nKullanıcı: {}\nAsistan: {}\n[Kullanıcının Takip Yanıtı]\n{}",
+        ctx.prev_user_prompt.trim(),
+        ctx.prev_assistant_reply.trim(),
+        follow_up_reply.trim(),
+    )
+}
 const RECOVERED_TDR_ARG: &str = "--recovered-tdr";
 const TDR_RESTART_COOLDOWN_SECS: u64 = 30;
 const TDR_MUTEX_RETRY_ATTEMPTS: u32 = 10;
@@ -202,6 +249,7 @@ const fn idle_display_to_index(mode: IdleDisplayMode) -> i32 {
         IdleDisplayMode::Clock => 1,
         IdleDisplayMode::Weather => 2,
         IdleDisplayMode::ClockAndWeather => 3,
+        IdleDisplayMode::Eyes => 4,
     }
 }
 
@@ -210,8 +258,17 @@ const fn idle_display_from_index(idx: i32) -> IdleDisplayMode {
         1 => IdleDisplayMode::Clock,
         2 => IdleDisplayMode::Weather,
         3 => IdleDisplayMode::ClockAndWeather,
+        4 => IdleDisplayMode::Eyes,
         _ => IdleDisplayMode::Minimal,
     }
+}
+
+const fn eye_style_to_index(style: EyeStyle) -> i32 {
+    style.to_index()
+}
+
+const fn eye_style_from_index(idx: i32) -> EyeStyle {
+    EyeStyle::from_index(idx)
 }
 
 const fn idle_font_to_index(style: IdleFontStyle) -> i32 {
@@ -458,19 +515,24 @@ enum UiError {
     Tray(#[from] TrayError),
 }
 
-/// Shared snapshot governing zero-idle-CPU Slint animations (Pill equalizer & Media timeline).
+/// Shared snapshot governing zero-idle-CPU Slint animations (Pill equalizer, Media timeline,
+/// active VeilX Eye moods, and optional single-shot idle eye blink).
 #[derive(Debug, Clone, Default)]
 struct UiAnimState {
     timeline: MediaTimeline,
     media_playing: bool,
     is_pill: bool,
+    is_collapsed: bool,
     is_expanded_media: bool,
     is_hidden: bool,
+    idle_eyes_enabled: bool,
+    eye_mood: EyeMood,
 }
 
 impl UiAnimState {
     fn set_island_state(&mut self, state: &IslandState) {
         self.is_hidden = state.is_hidden();
+        self.is_collapsed = matches!(state, IslandState::Collapsed);
         self.is_pill = matches!(state, IslandState::Pill(PillKind::Media));
         self.is_expanded_media = matches!(state, IslandState::Expanded(ActiveTab::Media));
     }
@@ -484,6 +546,19 @@ impl UiAnimState {
             && self.media_playing
             && !self.is_hidden
             && self.timeline.duration_ms > 0
+    }
+
+    /// Continuous eye motion runs STRICTLY while an assistant/voice mood is active (0 FPS when Idle).
+    const fn should_animate_eyes(&self) -> bool {
+        self.eye_mood.is_active() && !self.is_hidden
+    }
+
+    /// Optional one-shot idle blink runs ONLY when Collapsed + `IdleDisplayMode::Eyes` + `Idle`.
+    const fn should_idle_blink(&self) -> bool {
+        self.is_collapsed
+            && self.idle_eyes_enabled
+            && !self.eye_mood.is_active()
+            && !self.is_hidden
     }
 
     fn effective_position_ms(&self, now_unix_ms: u64) -> u64 {
@@ -516,7 +591,15 @@ fn current_unix_ms() -> u64 {
 struct UiTimers {
     eq_timer: Timer,
     timeline_timer: Timer,
+    eye_anim_timer: Timer,
+    eye_blink_timer: Timer,
     eq_step: Rc<RefCell<u32>>,
+    eye_phase: Rc<RefCell<f32>>,
+    eye_error_started_at: Rc<RefCell<Option<Instant>>>,
+    /// `0` = stopped, `1` = continuous active mood, `2` = one-shot 620 ms Error orbital arc.
+    eye_anim_mode: std::cell::Cell<u8>,
+    eye_blink_phase: std::cell::Cell<u8>,
+    eye_blink_step: std::cell::Cell<u32>,
 }
 
 impl UiTimers {
@@ -524,16 +607,33 @@ impl UiTimers {
         Self {
             eq_timer: Timer::default(),
             timeline_timer: Timer::default(),
+            eye_anim_timer: Timer::default(),
+            eye_blink_timer: Timer::default(),
             eq_step: Rc::new(RefCell::new(0)),
+            eye_phase: Rc::new(RefCell::new(0.0)),
+            eye_error_started_at: Rc::new(RefCell::new(None)),
+            eye_anim_mode: std::cell::Cell::new(0),
+            eye_blink_phase: std::cell::Cell::new(0),
+            eye_blink_step: std::cell::Cell::new(0),
         }
     }
 
     fn stop_all(&self) {
         self.eq_timer.stop();
         self.timeline_timer.stop();
+        self.eye_anim_timer.stop();
+        self.eye_blink_timer.stop();
+        self.eye_anim_mode.set(0);
+        *self.eye_error_started_at.borrow_mut() = None;
+        self.eye_blink_phase.set(0);
     }
 
-    fn sync(&self, app_weak: &Weak<IslandWindow>, anim_state: &Arc<Mutex<UiAnimState>>) {
+    fn sync(
+        &self,
+        app_weak: &Weak<IslandWindow>,
+        anim_state: &Arc<Mutex<UiAnimState>>,
+        msg_tx: &mpsc::UnboundedSender<TrayUiMessage>,
+    ) {
         let snap = lock_anim(anim_state).clone();
 
         if snap.should_animate_eq() {
@@ -590,6 +690,147 @@ impl UiTimers {
         } else if self.timeline_timer.running() {
             self.timeline_timer.stop();
         }
+
+        // Active assistant/voice eye animation (strictly while mood != Idle; 0 FPS when Idle).
+        // Error mood runs a one-shot 620 ms orbital arc (`0.0 -> 1.0`), then stops the timer (0% CPU).
+        if snap.should_animate_eyes() {
+            if snap.eye_mood == EyeMood::Error {
+                if self.eye_anim_mode.get() != 2 {
+                    self.eye_anim_timer.stop();
+                    self.eye_anim_mode.set(2);
+                    *self.eye_error_started_at.borrow_mut() = Some(Instant::now());
+                    if let Some(ui) = app_weak.upgrade() {
+                        ui.set_eye_anim_phase(0.0);
+                    }
+                    let weak = app_weak.clone();
+                    let started_cell = Rc::clone(&self.eye_error_started_at);
+                    let tx = msg_tx.clone();
+                    self.eye_anim_timer.start(
+                        TimerMode::Repeated,
+                        EYE_ANIM_TICK_INTERVAL,
+                        move || {
+                            let Some(ui) = weak.upgrade() else {
+                                return;
+                            };
+                            let Some(started) = *started_cell.borrow() else {
+                                return;
+                            };
+                            let elapsed_ms = started.elapsed().as_secs_f32() * 1000.0;
+                            let progress =
+                                (elapsed_ms / EYE_ERROR_ORBIT_DURATION_MS).clamp(0.0, 1.0);
+                            ui.set_eye_anim_phase(progress);
+                            if progress >= 1.0 {
+                                *started_cell.borrow_mut() = None;
+                                let _ = tx.send(TrayUiMessage::EyeErrorAnimFinished);
+                            }
+                        },
+                    );
+                }
+            } else if self.eye_anim_mode.get() != 1 {
+                self.eye_anim_timer.stop();
+                self.eye_anim_mode.set(1);
+                *self.eye_error_started_at.borrow_mut() = None;
+                let weak = app_weak.clone();
+                let phase_cell = Rc::clone(&self.eye_phase);
+                self.eye_anim_timer
+                    .start(TimerMode::Repeated, EYE_ANIM_TICK_INTERVAL, move || {
+                        let Some(ui) = weak.upgrade() else {
+                            return;
+                        };
+                        let mut phase = phase_cell.borrow_mut();
+                        *phase += 0.085;
+                        if *phase > std::f32::consts::TAU * 4.0 {
+                            *phase -= std::f32::consts::TAU * 4.0;
+                        }
+                        ui.set_eye_anim_phase(*phase);
+                    });
+            }
+        } else if self.eye_anim_timer.running() || self.eye_anim_mode.get() != 0 {
+            self.eye_anim_timer.stop();
+            self.eye_anim_mode.set(0);
+            *self.eye_error_started_at.borrow_mut() = None;
+            *self.eye_phase.borrow_mut() = 0.0;
+            if let Some(ui) = app_weak.upgrade() {
+                ui.set_eye_anim_phase(0.0);
+            }
+        }
+
+        // Single-shot idle blink every 6.6–7.9 s strictly when Collapsed + Eyes + Idle.
+        if snap.should_idle_blink() {
+            if self.eye_blink_phase.get() == 0 {
+                self.eye_blink_phase.set(1);
+                let step = self.eye_blink_step.get();
+                let wait_ms =
+                    EYE_BLINK_INTERVALS_MS[(step as usize) % EYE_BLINK_INTERVALS_MS.len()];
+                let tx = msg_tx.clone();
+                self.eye_blink_timer.start(
+                    TimerMode::SingleShot,
+                    Duration::from_millis(wait_ms),
+                    move || {
+                        let _ = tx.send(TrayUiMessage::EyeIdleBlinkTick);
+                    },
+                );
+            }
+        } else if self.eye_blink_phase.get() != 0 {
+            self.eye_blink_timer.stop();
+            self.eye_blink_phase.set(0);
+            if let Some(ui) = app_weak.upgrade() {
+                ui.set_eye_blink_progress(0.0);
+            }
+        }
+    }
+
+    fn handle_idle_blink_tick(
+        &self,
+        app_weak: &Weak<IslandWindow>,
+        anim_state: &Arc<Mutex<UiAnimState>>,
+        msg_tx: &mpsc::UnboundedSender<TrayUiMessage>,
+    ) {
+        let snap = lock_anim(anim_state).clone();
+        if !snap.should_idle_blink() {
+            self.eye_blink_timer.stop();
+            self.eye_blink_phase.set(0);
+            if let Some(ui) = app_weak.upgrade() {
+                ui.set_eye_blink_progress(0.0);
+            }
+            return;
+        }
+
+        match self.eye_blink_phase.get() {
+            1 => {
+                if let Some(ui) = app_weak.upgrade() {
+                    ui.set_eye_blink_progress(1.0);
+                }
+                self.eye_blink_phase.set(2);
+                let tx = msg_tx.clone();
+                self.eye_blink_timer.start(
+                    TimerMode::SingleShot,
+                    EYE_BLINK_CLOSE_HOLD,
+                    move || {
+                        let _ = tx.send(TrayUiMessage::EyeIdleBlinkTick);
+                    },
+                );
+            }
+            2 => {
+                if let Some(ui) = app_weak.upgrade() {
+                    ui.set_eye_blink_progress(0.0);
+                }
+                self.eye_blink_phase.set(1);
+                let next_step = self.eye_blink_step.get().wrapping_add(1);
+                self.eye_blink_step.set(next_step);
+                let wait_ms =
+                    EYE_BLINK_INTERVALS_MS[(next_step as usize) % EYE_BLINK_INTERVALS_MS.len()];
+                let tx = msg_tx.clone();
+                self.eye_blink_timer.start(
+                    TimerMode::SingleShot,
+                    Duration::from_millis(wait_ms),
+                    move || {
+                        let _ = tx.send(TrayUiMessage::EyeIdleBlinkTick);
+                    },
+                );
+            }
+            _ => {}
+        }
     }
 }
 
@@ -616,6 +857,7 @@ struct NativeWindowGuards {
     timers: UiTimers,
     system_tray: Option<SystemTray>,
     hotkey_watcher: Option<HotkeyWatcher>,
+    voice_trigger_watcher: Option<VoiceTriggerWatcher>,
     hover_watcher: Option<HoverWatcher>,
     fullscreen_watcher: Option<FullscreenWatcher>,
     drop_target: Option<DropTargetRegistration>,
@@ -628,6 +870,9 @@ impl NativeWindowGuards {
         self.timers.stop_all();
         self.system_tray.take();
         if let Some(watcher) = self.hotkey_watcher.take() {
+            watcher.stop();
+        }
+        if let Some(watcher) = self.voice_trigger_watcher.take() {
             watcher.stop();
         }
         if let Some(watcher) = self.hover_watcher.take() {
@@ -655,7 +900,16 @@ struct AttachContext {
     is_dragging_out: Arc<AtomicBool>,
     anim_state: Arc<Mutex<UiAnimState>>,
     hotkey_watcher: HotkeyWatcher,
+    voice_trigger_watcher: VoiceTriggerWatcher,
     island_hwnd: Arc<AtomicIsize>,
+}
+
+fn build_voice_trigger_config(voice: &veil_core::VoiceSettingsConfig) -> VoiceTriggerConfig {
+    VoiceTriggerConfig {
+        voice_hotkey_enabled: voice.enabled && voice.voice_hotkey_enabled,
+        copilot_key_enabled: voice.enabled && voice.copilot_key_enabled,
+        copilot_key_suppress_hook: voice.enabled && voice.copilot_key_suppress_hook,
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -865,6 +1119,9 @@ fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiErro
     };
     let hotkey_watcher = HotkeyWatcher::start(cmd_tx.clone(), &config.mic_mute_hotkey)?;
     let initial_mic_hotkey = hotkey_watcher.active_hotkey_label().map(str::to_owned);
+    let (voice_trigger_tx, mut voice_trigger_rx) = mpsc::channel::<()>(16);
+    let voice_trigger_watcher =
+        VoiceTriggerWatcher::start(voice_trigger_tx, build_voice_trigger_config(&config.voice))?;
 
     let input_injector: Arc<dyn InputInjector> = Arc::new(Win32InputInjector::new());
     let deck_task = runtime.spawn(DeckController::run(
@@ -910,7 +1167,10 @@ fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiErro
             .map(|m| m.dpi_scale);
     let is_dragging_out = Arc::new(AtomicBool::new(false));
     let island_hwnd = Arc::new(AtomicIsize::new(0));
-    let anim_state = Arc::new(Mutex::new(UiAnimState::default()));
+    let anim_state = Arc::new(Mutex::new(UiAnimState {
+        idle_eyes_enabled: config.appearance.idle_display.shows_eyes(),
+        ..UiAnimState::default()
+    }));
     let native_guards: Rc<RefCell<Option<NativeWindowGuards>>> = Rc::new(RefCell::new(None));
     let settings_window: Rc<RefCell<Option<SettingsWindow>>> = Rc::new(RefCell::new(None));
     let phone_share_state: Rc<RefCell<Option<PhoneShareState>>> = Rc::new(RefCell::new(None));
@@ -971,6 +1231,21 @@ fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiErro
         let liquid_backdrop_cell = Rc::clone(&liquid_backdrop);
         let voice_cell = Rc::clone(&voice_controller);
         let voice_reject_timer = Timer::default();
+        let eye_mood_reset_timer = Timer::default();
+        let answer_auto_close_timer = Timer::default();
+        let follow_up_safety_timer = Timer::default();
+        let assistant_turn_id = Arc::new(AtomicU64::new(1));
+        let mut answer_hovered = false;
+        let mut answer_shown_at: Option<Instant> = None;
+        let mut answer_close_pending = false;
+        let mut active_assistant_from_voice = false;
+        let mut follow_up_context: Option<FollowUpContext> = None;
+        let mut follow_up_depth: u8 = 0;
+        let mut last_user_prompt = String::new();
+        let mut active_voice_session_open = false;
+        let mut awaiting_follow_up_voice = false;
+        let mut fullscreen_hook_active = false;
+        let mut gamestrip_hook_active = false;
         let restart_after_tdr_loop = Rc::clone(&restart_after_tdr);
         let gpu_reset_cb_loop = Arc::clone(&gpu_reset_callback);
         let hwnd_for_loop = Arc::clone(&island_hwnd);
@@ -986,6 +1261,7 @@ fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiErro
             is_dragging_out: Arc::clone(&is_dragging_out),
             anim_state: Arc::clone(&anim_state),
             hotkey_watcher,
+            voice_trigger_watcher,
             island_hwnd: Arc::clone(&island_hwnd),
         };
         let fallback_monitors = initial_monitors;
@@ -1229,7 +1505,7 @@ fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiErro
             };
             match attach_native_window(&ui, attach_ctx).await {
                 Ok(guards) => {
-                    guards.timers.sync(&app_weak, &anim_for_loop);
+                    guards.timers.sync(&app_weak, &anim_for_loop, &loop_msg_tx);
                     *guards_cell.borrow_mut() = Some(guards);
                     sync_liquid_backdrop(
                         &liquid_backdrop_cell,
@@ -1364,7 +1640,144 @@ fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiErro
                     }
                     TrayUiMessage::SyncAnimations => {
                         if let Some(guards) = guards_cell.borrow().as_ref() {
-                            guards.timers.sync(&app_weak, &anim_for_loop);
+                            guards.timers.sync(&app_weak, &anim_for_loop, &loop_msg_tx);
+                        }
+                    }
+                    TrayUiMessage::EyeIdleBlinkTick => {
+                        if let Some(guards) = guards_cell.borrow().as_ref() {
+                            guards.timers.handle_idle_blink_tick(
+                                &app_weak,
+                                &anim_for_loop,
+                                &loop_msg_tx,
+                            );
+                        }
+                    }
+                    TrayUiMessage::EyeMoodResetToIdle => {
+                        let should_reset = {
+                            let anim = lock_anim(&anim_for_loop);
+                            matches!(anim.eye_mood, EyeMood::Success | EyeMood::Error)
+                        };
+                        if should_reset {
+                            lock_anim(&anim_for_loop).eye_mood = EyeMood::Idle;
+                            if let Some(ui) = app_weak.upgrade() {
+                                ui.set_eye_mood(EyeMood::Idle.to_index());
+                                ui.set_eye_anim_phase(0.0);
+                            }
+                            if let Some(guards) = guards_cell.borrow().as_ref() {
+                                guards.timers.sync(&app_weak, &anim_for_loop, &loop_msg_tx);
+                            }
+                        }
+                    }
+                    TrayUiMessage::EyeErrorAnimFinished => {
+                        let is_error = lock_anim(&anim_for_loop).eye_mood == EyeMood::Error;
+                        if is_error {
+                            eye_mood_reset_timer.stop();
+                            lock_anim(&anim_for_loop).eye_mood = EyeMood::Idle;
+                            if let Some(ui) = app_weak.upgrade() {
+                                ui.set_eye_mood(EyeMood::Idle.to_index());
+                                ui.set_eye_anim_phase(0.0);
+                            }
+                            if let Some(guards) = guards_cell.borrow().as_ref() {
+                                guards.timers.sync(&app_weak, &anim_for_loop, &loop_msg_tx);
+                            }
+                        }
+                    }
+                    TrayUiMessage::AssistantAnswerHoverChanged(hovered) => {
+                        answer_hovered = hovered;
+                        if awaiting_follow_up_voice {
+                            continue;
+                        }
+                        if hovered {
+                            answer_auto_close_timer.stop();
+                        } else if let Some(shown_at) = answer_shown_at {
+                            let elapsed = shown_at.elapsed();
+                            let delay = if answer_close_pending
+                                || elapsed >= ASSISTANT_ANSWER_AUTO_CLOSE_DURATION
+                            {
+                                ASSISTANT_ANSWER_HOVER_GRACE_DURATION
+                            } else {
+                                ASSISTANT_ANSWER_AUTO_CLOSE_DURATION
+                                    .saturating_sub(elapsed)
+                                    .max(ASSISTANT_ANSWER_HOVER_GRACE_DURATION)
+                            };
+                            let close_tx = loop_msg_tx.clone();
+                            answer_auto_close_timer.start(
+                                TimerMode::SingleShot,
+                                delay,
+                                move || {
+                                    let _ = close_tx.send(TrayUiMessage::AssistantAnswerAutoClose);
+                                },
+                            );
+                        }
+                    }
+                    TrayUiMessage::AssistantAnswerAutoClose => {
+                        if awaiting_follow_up_voice {
+                            continue;
+                        }
+                        if answer_hovered {
+                            answer_close_pending = true;
+                        } else {
+                            answer_shown_at = None;
+                            answer_close_pending = false;
+                            let _ =
+                                tray_cmd_tx.try_send(IslandCommand::SetAssistantAnswerPill(false));
+                        }
+                    }
+                    TrayUiMessage::AssistantAnswerDismiss
+                    | TrayUiMessage::AssistantCancelRequested => {
+                        // Bump turn & request IDs FIRST so any in-flight STT/LLM reply is
+                        // strictly ignored and zero stale actions can ever execute.
+                        assistant_turn_id.fetch_add(1, Ordering::AcqRel);
+                        active_assistant_request_id = active_assistant_request_id.wrapping_add(1);
+                        let _ = voice_cell.borrow().cancel_active_session();
+                        voice_reject_timer.stop();
+                        eye_mood_reset_timer.stop();
+                        answer_auto_close_timer.stop();
+                        follow_up_safety_timer.stop();
+                        answer_shown_at = None;
+                        answer_hovered = false;
+                        answer_close_pending = false;
+                        active_assistant_from_voice = false;
+                        follow_up_context = None;
+                        follow_up_depth = 0;
+                        active_voice_session_open = false;
+                        awaiting_follow_up_voice = false;
+                        let _ = tray_cmd_tx.try_send(IslandCommand::SetVoicePill(false));
+                        let _ = tray_cmd_tx.try_send(IslandCommand::SetAssistantAnswerPill(false));
+                        lock_anim(&anim_for_loop).eye_mood = EyeMood::Idle;
+                        if let Some(ui) = app_weak.upgrade() {
+                            ui.set_assistant_loading(false);
+                            ui.set_voice_ui_state(0);
+                            ui.set_voice_status_text(SharedString::from(""));
+                            ui.set_eye_mood(EyeMood::Idle.to_index());
+                            ui.set_eye_anim_phase(0.0);
+                        }
+                        if let Some(guards) = guards_cell.borrow().as_ref() {
+                            guards.timers.sync(&app_weak, &anim_for_loop, &loop_msg_tx);
+                        }
+                    }
+                    TrayUiMessage::FollowUpListenTimedOut => {
+                        if !awaiting_follow_up_voice {
+                            continue;
+                        }
+                        let _ = voice_cell.borrow().cancel_active_session();
+                        follow_up_context = None;
+                        follow_up_depth = 0;
+                        active_voice_session_open = false;
+                        awaiting_follow_up_voice = false;
+                        answer_shown_at = None;
+                        answer_close_pending = false;
+                        let _ = tray_cmd_tx.try_send(IslandCommand::SetVoicePill(false));
+                        let _ = tray_cmd_tx.try_send(IslandCommand::SetAssistantAnswerPill(false));
+                        lock_anim(&anim_for_loop).eye_mood = EyeMood::Idle;
+                        if let Some(ui) = app_weak.upgrade() {
+                            ui.set_voice_ui_state(0);
+                            ui.set_voice_status_text(SharedString::from(""));
+                            ui.set_eye_mood(EyeMood::Idle.to_index());
+                            ui.set_eye_anim_phase(0.0);
+                        }
+                        if let Some(guards) = guards_cell.borrow().as_ref() {
+                            guards.timers.sync(&app_weak, &anim_for_loop, &loop_msg_tx);
                         }
                     }
                     TrayUiMessage::SyncLiquidBackdrop => {
@@ -2107,6 +2520,8 @@ fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiErro
                         }
                         config.appearance.idle_display = next_idle;
                         config.sanitize();
+                        lock_anim(&anim_for_loop).idle_eyes_enabled =
+                            config.appearance.idle_display.shows_eyes();
                         controller_for_settings
                             .set_collapsed_wide(config.appearance.idle_display.uses_wide_collapsed());
                         save_and_broadcast_config(&config, &tray_paths, &tray_cmd_tx);
@@ -2114,6 +2529,9 @@ fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiErro
                             if let Some(ui) = app_weak.upgrade() {
                                 ui.set_idle_clock_text(SharedString::from(format_local_hhmm()));
                             }
+                        }
+                        if let Some(guards) = guards_cell.borrow().as_ref() {
+                            guards.timers.sync(&app_weak, &anim_for_loop, &loop_msg_tx);
                         }
                         let monitors = snapshot_monitors();
                         sync_all_views(
@@ -2130,6 +2548,24 @@ fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiErro
                             hwnd_for_loop.load(Ordering::Relaxed),
                             &controller_for_settings,
                             &gpu_reset_cb_loop,
+                        );
+                    }
+                    TrayUiMessage::SettingsSetEyeStyle(idx) => {
+                        let next_style = eye_style_from_index(idx);
+                        if next_style == config.appearance.eye_style {
+                            continue;
+                        }
+                        config.appearance.eye_style = next_style;
+                        config.sanitize();
+                        save_and_broadcast_config(&config, &tray_paths, &tray_cmd_tx);
+                        let monitors = snapshot_monitors();
+                        sync_all_views(
+                            &config,
+                            active_mic_hotkey.as_deref(),
+                            &monitors,
+                            last_album_accent_rgb,
+                            &last_custom_accent_hex,
+                            false,
                         );
                     }
                     TrayUiMessage::SettingsSetIdleFont(idx) => {
@@ -3061,35 +3497,128 @@ fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiErro
                             }
                         }
                     }
-                    TrayUiMessage::AssistantSubmit(raw_prompt) => {
+                    TrayUiMessage::AssistantSubmit(raw_prompt)
+                    | TrayUiMessage::AssistantSubmitFromVoice(raw_prompt) => {
+                        let from_voice = matches!(msg_kind, "AssistantSubmitFromVoice");
                         if !config.assistant.enabled {
+                            if from_voice {
+                                let _ = tray_cmd_tx.try_send(IslandCommand::SetVoicePill(false));
+                                lock_anim(&anim_for_loop).eye_mood = EyeMood::Idle;
+                                if let Some(ui) = app_weak.upgrade() {
+                                    ui.set_eye_mood(EyeMood::Idle.to_index());
+                                    ui.set_eye_anim_phase(0.0);
+                                }
+                                if let Some(guards) = guards_cell.borrow().as_ref() {
+                                    guards.timers.sync(&app_weak, &anim_for_loop, &loop_msg_tx);
+                                }
+                            }
                             continue;
                         }
                         let prompt = raw_prompt.trim().to_owned();
                         if prompt.is_empty() {
+                            if from_voice {
+                                let _ = tray_cmd_tx.try_send(IslandCommand::SetVoicePill(false));
+                                lock_anim(&anim_for_loop).eye_mood = EyeMood::Idle;
+                                if let Some(ui) = app_weak.upgrade() {
+                                    ui.set_eye_mood(EyeMood::Idle.to_index());
+                                    ui.set_eye_anim_phase(0.0);
+                                }
+                                if let Some(guards) = guards_cell.borrow().as_ref() {
+                                    guards.timers.sync(&app_weak, &anim_for_loop, &loop_msg_tx);
+                                }
+                            }
                             continue;
                         }
                         let Some(primary_profile) = config.assistant.active_profile().cloned() else {
+                            if from_voice {
+                                let _ = tray_cmd_tx.try_send(IslandCommand::SetVoicePill(false));
+                                lock_anim(&anim_for_loop).eye_mood = EyeMood::Idle;
+                                if let Some(ui) = app_weak.upgrade() {
+                                    ui.set_eye_mood(EyeMood::Idle.to_index());
+                                    ui.set_eye_anim_phase(0.0);
+                                }
+                                if let Some(guards) = guards_cell.borrow().as_ref() {
+                                    guards.timers.sync(&app_weak, &anim_for_loop, &loop_msg_tx);
+                                }
+                            }
                             continue;
                         };
                         if primary_profile.base_url.trim().is_empty()
                             || primary_profile.model.trim().is_empty()
                         {
+                            let missing_msg = "Önce Ayarlar'dan bir sağlayıcı ve model seçin.";
                             if let Some(ui) = app_weak.upgrade() {
                                 ui.set_assistant_loading(false);
                                 ui.set_assistant_error(true);
                                 ui.set_assistant_action_badge(SharedString::from("Eksik Ayar"));
-                                ui.set_assistant_reply(SharedString::from(
-                                    "Önce Ayarlar'dan bir sağlayıcı ve model seçin.",
-                                ));
+                                ui.set_assistant_reply(SharedString::from(missing_msg));
+                                if from_voice {
+                                    ui.set_assistant_answer_text(SharedString::from(missing_msg));
+                                    ui.set_assistant_answer_error(true);
+                                    ui.set_eye_mood(EyeMood::Error.to_index());
+                                }
+                            }
+                            if from_voice {
+                                let _ = tray_cmd_tx.try_send(IslandCommand::SetVoicePill(false));
+                                let _ =
+                                    tray_cmd_tx.try_send(IslandCommand::SetAssistantAnswerPill(true));
+                                lock_anim(&anim_for_loop).eye_mood = EyeMood::Error;
+                                if let Some(guards) = guards_cell.borrow().as_ref() {
+                                    guards.timers.sync(&app_weak, &anim_for_loop, &loop_msg_tx);
+                                }
+                                let reset_tx = loop_msg_tx.clone();
+                                eye_mood_reset_timer.start(
+                                    TimerMode::SingleShot,
+                                    EYE_ERROR_HOLD_DURATION,
+                                    move || {
+                                        let _ = reset_tx.send(TrayUiMessage::EyeMoodResetToIdle);
+                                    },
+                                );
+                                answer_shown_at = Some(Instant::now());
+                                answer_close_pending = false;
+                                if !answer_hovered {
+                                    let close_tx = loop_msg_tx.clone();
+                                    answer_auto_close_timer.start(
+                                        TimerMode::SingleShot,
+                                        ASSISTANT_ANSWER_AUTO_CLOSE_DURATION,
+                                        move || {
+                                            let _ = close_tx
+                                                .send(TrayUiMessage::AssistantAnswerAutoClose);
+                                        },
+                                    );
+                                }
                             }
                             continue;
                         }
                         let fallback_profile = config.assistant.fallback_profile().cloned();
-                        // Monotonic request ID invalidates any stale in-flight request so
-                        // out-of-order responses can never overwrite UI or trigger late actions.
+                        // Monotonic request & turn IDs invalidate any stale in-flight request so
+                        // cancelled or out-of-order responses can never mutate UI or run actions.
                         active_assistant_request_id = active_assistant_request_id.wrapping_add(1);
+                        active_assistant_from_voice = from_voice;
                         let req_id = active_assistant_request_id;
+                        let turn_id = assistant_turn_id.load(Ordering::Acquire);
+                        follow_up_safety_timer.stop();
+                        eye_mood_reset_timer.stop();
+                        answer_auto_close_timer.stop();
+                        answer_shown_at = None;
+                        answer_close_pending = false;
+                        let was_follow_up = awaiting_follow_up_voice;
+                        awaiting_follow_up_voice = false;
+                        if !from_voice {
+                            follow_up_depth = 0;
+                            follow_up_context = None;
+                        }
+                        last_user_prompt = prompt.clone();
+                        let llm_user_prompt = if let Some(ctx) = follow_up_context.take() {
+                            format_follow_up_prompt(&ctx, &prompt)
+                        } else {
+                            prompt.clone()
+                        };
+                        if from_voice && !was_follow_up {
+                            let _ =
+                                tray_cmd_tx.try_send(IslandCommand::SetAssistantAnswerPill(false));
+                        }
+                        lock_anim(&anim_for_loop).eye_mood = EyeMood::Thinking;
                         let ui_opt = app_weak.upgrade();
                         let weather_snap = weather_rx_loop.borrow().clone();
                         let mut live_ctx = build_live_assistant_context(
@@ -3110,6 +3639,10 @@ fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiErro
                             ui.set_assistant_profile_name(SharedString::from(
                                 primary_profile.name.as_str(),
                             ));
+                            ui.set_eye_mood(EyeMood::Thinking.to_index());
+                        }
+                        if let Some(guards) = guards_cell.borrow().as_ref() {
+                            guards.timers.sync(&app_weak, &anim_for_loop, &loop_msg_tx);
                         }
                         let tx = loop_msg_tx.clone();
                         rt_handle_for_loop.spawn_blocking(move || {
@@ -3139,7 +3672,8 @@ fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiErro
                             live_ctx.focus_enabled = ctrl_snap.focus_enabled;
                             live_ctx.power_mode = Some(ctrl_snap.power_mode);
 
-                            let api_prompt = format_user_message_with_context(&prompt, &live_ctx);
+                            let api_prompt =
+                                format_user_message_with_context(&llm_user_prompt, &live_ctx);
                             let primary_target = resolve_assistant_target(&primary_profile);
                             let fallback_target = fallback_profile
                                 .as_ref()
@@ -3151,6 +3685,7 @@ fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiErro
                             );
                             let _ = tx.send(TrayUiMessage::AssistantCompleted {
                                 request_id: req_id,
+                                turn_id,
                                 result,
                                 system_snapshot: Some((stats, power)),
                                 controls_snapshot: Some(ctrl_snap),
@@ -3159,11 +3694,14 @@ fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiErro
                     }
                     TrayUiMessage::AssistantCompleted {
                         request_id,
+                        turn_id,
                         result,
                         system_snapshot,
                         controls_snapshot,
                     } => {
-                        if request_id != active_assistant_request_id {
+                        if request_id != active_assistant_request_id
+                            || turn_id != assistant_turn_id.load(Ordering::Acquire)
+                        {
                             continue;
                         }
                         if let Some(snap) = controls_snapshot {
@@ -4514,6 +5052,35 @@ fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiErro
                                     (false, badge, reply_text)
                                 };
 
+                                let from_voice = active_assistant_from_voice;
+                                active_assistant_from_voice = false;
+                                let _ = tray_cmd_tx.try_send(IslandCommand::SetVoicePill(false));
+
+                                let mut should_show_split_answer = from_voice;
+                                if let Some(ui) = app_weak.upgrade() {
+                                    if ui.get_view_mode() != 3 {
+                                        should_show_split_answer = true;
+                                    }
+                                }
+
+                                let enter_follow_up = !action_err
+                                    && should_show_split_answer
+                                    && should_trigger_follow_up(
+                                        &success.command.actions,
+                                        &final_reply,
+                                        follow_up_depth,
+                                    )
+                                    && voice_cell.borrow().is_running();
+
+                                let next_mood = if action_err {
+                                    EyeMood::Error
+                                } else if enter_follow_up {
+                                    EyeMood::Listening
+                                } else {
+                                    EyeMood::Success
+                                };
+                                lock_anim(&anim_for_loop).eye_mood = next_mood;
+
                                 if let Some(ui) = app_weak.upgrade() {
                                     ui.set_assistant_loading(false);
                                     ui.set_assistant_error(action_err);
@@ -4526,6 +5093,86 @@ fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiErro
                                     ui.set_assistant_reply(SharedString::from(
                                         final_reply.as_str(),
                                     ));
+                                    ui.set_voice_ui_state(if enter_follow_up { 1 } else { 0 });
+                                    ui.set_voice_status_text(SharedString::from(""));
+                                    ui.set_eye_mood(next_mood.to_index());
+                                    if should_show_split_answer && !final_reply.trim().is_empty() {
+                                        ui.set_assistant_answer_text(SharedString::from(
+                                            final_reply.as_str(),
+                                        ));
+                                        ui.set_assistant_answer_error(action_err);
+                                    }
+                                }
+                                if let Some(guards) = guards_cell.borrow().as_ref() {
+                                    guards.timers.sync(&app_weak, &anim_for_loop, &loop_msg_tx);
+                                }
+
+                                if enter_follow_up {
+                                    follow_up_depth = follow_up_depth.saturating_add(1);
+                                    follow_up_context = Some(FollowUpContext {
+                                        prev_user_prompt: last_user_prompt.clone(),
+                                        prev_assistant_reply: final_reply.clone(),
+                                    });
+                                    awaiting_follow_up_voice = true;
+                                    active_voice_session_open = true;
+                                    eye_mood_reset_timer.stop();
+                                    answer_auto_close_timer.stop();
+                                    answer_shown_at = None;
+                                    answer_close_pending = false;
+                                    let _ = tray_cmd_tx
+                                        .try_send(IslandCommand::SetAssistantAnswerPill(true));
+                                    let armed = voice_cell.borrow().trigger_follow_up_listen();
+                                    if armed {
+                                        let timeout_tx = loop_msg_tx.clone();
+                                        follow_up_safety_timer.start(
+                                            TimerMode::SingleShot,
+                                            FOLLOW_UP_SAFETY_TIMEOUT,
+                                            move || {
+                                                let _ = timeout_tx
+                                                    .send(TrayUiMessage::FollowUpListenTimedOut);
+                                            },
+                                        );
+                                    } else {
+                                        awaiting_follow_up_voice = false;
+                                        active_voice_session_open = false;
+                                        follow_up_context = None;
+                                        follow_up_depth = 0;
+                                    }
+                                } else {
+                                    follow_up_context = None;
+                                    follow_up_depth = 0;
+                                    awaiting_follow_up_voice = false;
+                                    active_voice_session_open = false;
+                                    follow_up_safety_timer.stop();
+                                    if !action_err {
+                                        let reset_tx = loop_msg_tx.clone();
+                                        eye_mood_reset_timer.start(
+                                            TimerMode::SingleShot,
+                                            EYE_SUCCESS_HOLD_DURATION,
+                                            move || {
+                                                let _ = reset_tx
+                                                    .send(TrayUiMessage::EyeMoodResetToIdle);
+                                            },
+                                        );
+                                    }
+                                    if should_show_split_answer && !final_reply.trim().is_empty() {
+                                        let _ = tray_cmd_tx
+                                            .try_send(IslandCommand::SetAssistantAnswerPill(true));
+                                        answer_shown_at = Some(Instant::now());
+                                        answer_close_pending = false;
+                                        if !answer_hovered {
+                                            let close_tx = loop_msg_tx.clone();
+                                            answer_auto_close_timer.start(
+                                                TimerMode::SingleShot,
+                                                ASSISTANT_ANSWER_AUTO_CLOSE_DURATION,
+                                                move || {
+                                                    let _ = close_tx.send(
+                                                        TrayUiMessage::AssistantAnswerAutoClose,
+                                                    );
+                                                },
+                                            );
+                                        }
+                                    }
                                 }
                                 let should_notify_agent = action_err
                                     || (!badges.is_empty()
@@ -4549,6 +5196,17 @@ fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiErro
                                 }
                             }
                             Err(err_msg) => {
+                                let from_voice = active_assistant_from_voice;
+                                active_assistant_from_voice = false;
+                                follow_up_context = None;
+                                follow_up_depth = 0;
+                                awaiting_follow_up_voice = false;
+                                active_voice_session_open = false;
+                                follow_up_safety_timer.stop();
+                                let _ = tray_cmd_tx.try_send(IslandCommand::SetVoicePill(false));
+                                lock_anim(&anim_for_loop).eye_mood = EyeMood::Error;
+
+                                let mut should_show_split_answer = from_voice;
                                 if let Some(ui) = app_weak.upgrade() {
                                     ui.set_assistant_loading(false);
                                     ui.set_assistant_error(true);
@@ -4556,6 +5214,38 @@ fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiErro
                                         "Bağlantı Hatası",
                                     ));
                                     ui.set_assistant_reply(SharedString::from(err_msg.as_str()));
+                                    ui.set_voice_ui_state(0);
+                                    ui.set_voice_status_text(SharedString::from(""));
+                                    ui.set_eye_mood(EyeMood::Error.to_index());
+                                    if ui.get_view_mode() != 3 {
+                                        should_show_split_answer = true;
+                                    }
+                                    if should_show_split_answer && !err_msg.trim().is_empty() {
+                                        ui.set_assistant_answer_text(SharedString::from(
+                                            err_msg.as_str(),
+                                        ));
+                                        ui.set_assistant_answer_error(true);
+                                    }
+                                }
+                                if let Some(guards) = guards_cell.borrow().as_ref() {
+                                    guards.timers.sync(&app_weak, &anim_for_loop, &loop_msg_tx);
+                                }
+                                if should_show_split_answer && !err_msg.trim().is_empty() {
+                                    let _ = tray_cmd_tx
+                                        .try_send(IslandCommand::SetAssistantAnswerPill(true));
+                                    answer_shown_at = Some(Instant::now());
+                                    answer_close_pending = false;
+                                    if !answer_hovered {
+                                        let close_tx = loop_msg_tx.clone();
+                                        answer_auto_close_timer.start(
+                                            TimerMode::SingleShot,
+                                            ASSISTANT_ANSWER_AUTO_CLOSE_DURATION,
+                                            move || {
+                                                let _ = close_tx
+                                                    .send(TrayUiMessage::AssistantAnswerAutoClose);
+                                            },
+                                        );
+                                    }
                                 }
                             }
                         }
@@ -5003,28 +5693,74 @@ fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiErro
                         match ev {
                             VoiceEvent::WakeWordDetected { .. } | VoiceEvent::SpeechStarted => {
                                 voice_reject_timer.stop();
+                                eye_mood_reset_timer.stop();
+                                answer_auto_close_timer.stop();
+                                follow_up_safety_timer.stop();
+                                answer_shown_at = None;
+                                answer_close_pending = false;
+                                active_voice_session_open = true;
+                                awaiting_follow_up_voice = false;
+                                follow_up_context = None;
+                                follow_up_depth = 0;
+                                let _ = tray_cmd_tx
+                                    .try_send(IslandCommand::SetAssistantAnswerPill(false));
+                                lock_anim(&anim_for_loop).eye_mood = EyeMood::Listening;
                                 if let Some(ui) = app_weak.upgrade() {
                                     ui.set_voice_ui_state(1);
                                     ui.set_voice_status_text(SharedString::from("Dinleniyor..."));
+                                    ui.set_eye_mood(EyeMood::Listening.to_index());
+                                }
+                                if let Some(guards) = guards_cell.borrow().as_ref() {
+                                    guards.timers.sync(&app_weak, &anim_for_loop, &loop_msg_tx);
                                 }
                                 let _ = tray_cmd_tx.try_send(IslandCommand::SetVoicePill(true));
                             }
                             VoiceEvent::StateChanged(VoiceState::Transcribing) => {
+                                if !active_voice_session_open {
+                                    continue;
+                                }
+                                follow_up_safety_timer.stop();
+                                eye_mood_reset_timer.stop();
+                                lock_anim(&anim_for_loop).eye_mood = EyeMood::Thinking;
                                 if let Some(ui) = app_weak.upgrade() {
                                     ui.set_voice_ui_state(2);
                                     ui.set_voice_status_text(SharedString::from("İşleniyor..."));
+                                    ui.set_eye_mood(EyeMood::Thinking.to_index());
                                 }
-                                let _ = tray_cmd_tx.try_send(IslandCommand::SetVoicePill(true));
+                                if let Some(guards) = guards_cell.borrow().as_ref() {
+                                    guards.timers.sync(&app_weak, &anim_for_loop, &loop_msg_tx);
+                                }
+                                if !awaiting_follow_up_voice {
+                                    let _ = tray_cmd_tx.try_send(IslandCommand::SetVoicePill(true));
+                                }
                             }
                             VoiceEvent::TranscriptReady(text) => {
                                 voice_reject_timer.stop();
-                                let _ = tray_cmd_tx.try_send(IslandCommand::SetVoicePill(false));
-                                if let Some(ui) = app_weak.upgrade() {
-                                    ui.set_voice_ui_state(0);
-                                    ui.set_voice_status_text(SharedString::from(""));
+                                follow_up_safety_timer.stop();
+                                if !active_voice_session_open {
+                                    continue;
                                 }
+                                active_voice_session_open = false;
                                 let trimmed = text.trim();
-                                if !trimmed.is_empty() {
+                                if trimmed.is_empty() {
+                                    awaiting_follow_up_voice = false;
+                                    follow_up_context = None;
+                                    follow_up_depth = 0;
+                                    let _ =
+                                        tray_cmd_tx.try_send(IslandCommand::SetVoicePill(false));
+                                    let _ = tray_cmd_tx
+                                        .try_send(IslandCommand::SetAssistantAnswerPill(false));
+                                    lock_anim(&anim_for_loop).eye_mood = EyeMood::Idle;
+                                    if let Some(ui) = app_weak.upgrade() {
+                                        ui.set_voice_ui_state(0);
+                                        ui.set_voice_status_text(SharedString::from(""));
+                                        ui.set_eye_mood(EyeMood::Idle.to_index());
+                                        ui.set_eye_anim_phase(0.0);
+                                    }
+                                    if let Some(guards) = guards_cell.borrow().as_ref() {
+                                        guards.timers.sync(&app_weak, &anim_for_loop, &loop_msg_tx);
+                                    }
+                                } else {
                                     if !config.assistant.enabled {
                                         config.assistant.enabled = true;
                                         config.sanitize();
@@ -5037,19 +5773,49 @@ fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiErro
                                             sync_assistant_to_island(&ui, &config);
                                         }
                                     }
-                                    let _ = tray_cmd_tx.try_send(IslandCommand::Expand(Some(
-                                        ActiveTab::Assistant,
-                                    )));
-                                    let _ = loop_msg_tx
-                                        .send(TrayUiMessage::AssistantSubmit(trimmed.to_owned()));
+                                    // Keep the active Eyes surface in `Thinking` mood while the LLM
+                                    // processes the command; when the reply arrives, it opens or
+                                    // updates the sleek medium Split Answer View.
+                                    lock_anim(&anim_for_loop).eye_mood = EyeMood::Thinking;
+                                    if let Some(ui) = app_weak.upgrade() {
+                                        ui.set_voice_ui_state(2);
+                                        ui.set_eye_mood(EyeMood::Thinking.to_index());
+                                    }
+                                    if let Some(guards) = guards_cell.borrow().as_ref() {
+                                        guards.timers.sync(&app_weak, &anim_for_loop, &loop_msg_tx);
+                                    }
+                                    if !awaiting_follow_up_voice {
+                                        let _ =
+                                            tray_cmd_tx.try_send(IslandCommand::SetVoicePill(true));
+                                    }
+                                    let _ = loop_msg_tx.send(
+                                        TrayUiMessage::AssistantSubmitFromVoice(trimmed.to_owned()),
+                                    );
                                 }
                             }
                             VoiceEvent::SpeakerRejected { .. } => {
+                                follow_up_safety_timer.stop();
+                                if !active_voice_session_open {
+                                    continue;
+                                }
+                                active_voice_session_open = false;
+                                awaiting_follow_up_voice = false;
+                                follow_up_context = None;
+                                follow_up_depth = 0;
+                                eye_mood_reset_timer.stop();
+                                answer_auto_close_timer.stop();
+                                let _ = tray_cmd_tx
+                                    .try_send(IslandCommand::SetAssistantAnswerPill(false));
+                                lock_anim(&anim_for_loop).eye_mood = EyeMood::Error;
                                 if let Some(ui) = app_weak.upgrade() {
                                     ui.set_voice_ui_state(3);
                                     ui.set_voice_status_text(SharedString::from(
                                         "Ses doğrulanamadı",
                                     ));
+                                    ui.set_eye_mood(EyeMood::Error.to_index());
+                                }
+                                if let Some(guards) = guards_cell.borrow().as_ref() {
+                                    guards.timers.sync(&app_weak, &anim_for_loop, &loop_msg_tx);
                                 }
                                 let _ = tray_cmd_tx.try_send(IslandCommand::SetVoicePill(true));
                                 push_and_sync_notification(
@@ -5062,7 +5828,7 @@ fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiErro
                                 let clear_tx = loop_msg_tx.clone();
                                 voice_reject_timer.start(
                                     TimerMode::SingleShot,
-                                    Duration::from_millis(1800),
+                                    EYE_ERROR_HOLD_DURATION,
                                     move || {
                                         let _ = clear_tx.send(TrayUiMessage::VoiceClearRejectedPill);
                                     },
@@ -5070,19 +5836,57 @@ fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiErro
                             }
                             VoiceEvent::CommandTimeout => {
                                 voice_reject_timer.stop();
+                                eye_mood_reset_timer.stop();
+                                follow_up_safety_timer.stop();
+                                active_voice_session_open = false;
+                                awaiting_follow_up_voice = false;
+                                follow_up_context = None;
+                                follow_up_depth = 0;
+                                answer_shown_at = None;
+                                answer_close_pending = false;
+                                lock_anim(&anim_for_loop).eye_mood = EyeMood::Idle;
                                 let _ = tray_cmd_tx.try_send(IslandCommand::SetVoicePill(false));
+                                let _ = tray_cmd_tx
+                                    .try_send(IslandCommand::SetAssistantAnswerPill(false));
                                 if let Some(ui) = app_weak.upgrade() {
                                     ui.set_voice_ui_state(0);
                                     ui.set_voice_status_text(SharedString::from(""));
+                                    ui.set_eye_mood(EyeMood::Idle.to_index());
+                                    ui.set_eye_anim_phase(0.0);
+                                }
+                                if let Some(guards) = guards_cell.borrow().as_ref() {
+                                    guards.timers.sync(&app_weak, &anim_for_loop, &loop_msg_tx);
                                 }
                             }
                             VoiceEvent::Error(msg) => {
                                 warn!(error = %msg, "voice pipeline error");
-                                let _ = tray_cmd_tx.try_send(IslandCommand::SetVoicePill(false));
+                                voice_reject_timer.stop();
+                                eye_mood_reset_timer.stop();
+                                follow_up_safety_timer.stop();
+                                active_voice_session_open = false;
+                                awaiting_follow_up_voice = false;
+                                follow_up_context = None;
+                                follow_up_depth = 0;
+                                let _ = tray_cmd_tx
+                                    .try_send(IslandCommand::SetAssistantAnswerPill(false));
+                                lock_anim(&anim_for_loop).eye_mood = EyeMood::Error;
+                                let _ = tray_cmd_tx.try_send(IslandCommand::SetVoicePill(true));
                                 if let Some(ui) = app_weak.upgrade() {
-                                    ui.set_voice_ui_state(0);
-                                    ui.set_voice_status_text(SharedString::from(""));
+                                    ui.set_voice_ui_state(3);
+                                    ui.set_voice_status_text(SharedString::from("Ses hatası"));
+                                    ui.set_eye_mood(EyeMood::Error.to_index());
                                 }
+                                if let Some(guards) = guards_cell.borrow().as_ref() {
+                                    guards.timers.sync(&app_weak, &anim_for_loop, &loop_msg_tx);
+                                }
+                                let clear_tx = loop_msg_tx.clone();
+                                voice_reject_timer.start(
+                                    TimerMode::SingleShot,
+                                    EYE_ERROR_HOLD_DURATION,
+                                    move || {
+                                        let _ = clear_tx.send(TrayUiMessage::VoiceClearRejectedPill);
+                                    },
+                                );
                                 let mut vc = voice_cell.borrow_mut();
                                 vc.pack_message = msg;
                                 if let Some(settings_win) = settings_cell.borrow().as_ref() {
@@ -5099,14 +5903,63 @@ fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiErro
                             if ui.get_voice_ui_state() == 3 {
                                 ui.set_voice_ui_state(0);
                                 ui.set_voice_status_text(SharedString::from(""));
+                                ui.set_eye_mood(EyeMood::Idle.to_index());
+                                ui.set_eye_anim_phase(0.0);
+                                lock_anim(&anim_for_loop).eye_mood = EyeMood::Idle;
+                                if let Some(guards) = guards_cell.borrow().as_ref() {
+                                    guards.timers.sync(&app_weak, &anim_for_loop, &loop_msg_tx);
+                                }
                                 let _ = tray_cmd_tx.try_send(IslandCommand::SetVoicePill(false));
                             }
+                        }
+                    }
+                    TrayUiMessage::VoiceManualTriggerPressed => {
+                        let is_active = lock_anim(&anim_for_loop).eye_mood.is_active()
+                            || active_voice_session_open
+                            || awaiting_follow_up_voice
+                            || answer_shown_at.is_some()
+                            || app_weak.upgrade().is_some_and(|ui| {
+                                ui.get_assistant_loading()
+                                    || (ui.get_view_mode() == 1
+                                        && (ui.get_pill_kind() == 3 || ui.get_pill_kind() == 4))
+                            });
+                        if is_active {
+                            // Pressing Copilot key or Alt+Shift+V while active cancels immediately.
+                            let _ = loop_msg_tx.send(TrayUiMessage::AssistantCancelRequested);
+                        } else if voice_cell.borrow().trigger_manual_listen() {
+                            voice_reject_timer.stop();
+                            eye_mood_reset_timer.stop();
+                            answer_auto_close_timer.stop();
+                            follow_up_safety_timer.stop();
+                            answer_shown_at = None;
+                            answer_close_pending = false;
+                            active_voice_session_open = true;
+                            awaiting_follow_up_voice = false;
+                            follow_up_context = None;
+                            follow_up_depth = 0;
+                            let _ = tray_cmd_tx
+                                .try_send(IslandCommand::SetAssistantAnswerPill(false));
+                            lock_anim(&anim_for_loop).eye_mood = EyeMood::Listening;
+                            if let Some(ui) = app_weak.upgrade() {
+                                ui.set_voice_ui_state(1);
+                                ui.set_voice_status_text(SharedString::from("Dinleniyor..."));
+                                ui.set_eye_mood(EyeMood::Listening.to_index());
+                            }
+                            if let Some(guards) = guards_cell.borrow().as_ref() {
+                                guards.timers.sync(&app_weak, &anim_for_loop, &loop_msg_tx);
+                            }
+                            let _ = tray_cmd_tx.try_send(IslandCommand::SetVoicePill(true));
                         }
                     }
                     TrayUiMessage::VoiceToggleEnabled => {
                         config.voice.enabled = !config.voice.enabled;
                         config.sanitize();
                         save_and_broadcast_config(&config, &tray_paths, &tray_cmd_tx);
+                        if let Some(guards) = guards_cell.borrow().as_ref() {
+                            if let Some(watcher) = guards.voice_trigger_watcher.as_ref() {
+                                watcher.update_config(build_voice_trigger_config(&config.voice));
+                            }
+                        }
                         let mut vc = voice_cell.borrow_mut();
                         match vc.sync(
                             &config.voice,
@@ -5130,6 +5983,66 @@ fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiErro
                         }
                         if let Some(settings_win) = settings_cell.borrow().as_ref() {
                             sync_voice_to_settings(settings_win, &config, &vc);
+                        }
+                    }
+                    TrayUiMessage::VoiceToggleHotkey => {
+                        config.voice.voice_hotkey_enabled = !config.voice.voice_hotkey_enabled;
+                        config.sanitize();
+                        save_and_broadcast_config(&config, &tray_paths, &tray_cmd_tx);
+                        if let Some(guards) = guards_cell.borrow().as_ref() {
+                            if let Some(watcher) = guards.voice_trigger_watcher.as_ref() {
+                                watcher.update_config(build_voice_trigger_config(&config.voice));
+                            }
+                        }
+                        if let Some(settings_win) = settings_cell.borrow().as_ref() {
+                            sync_voice_to_settings(settings_win, &config, &voice_cell.borrow());
+                        }
+                    }
+                    TrayUiMessage::VoiceToggleCopilotKey => {
+                        config.voice.copilot_key_enabled = !config.voice.copilot_key_enabled;
+                        config.sanitize();
+                        save_and_broadcast_config(&config, &tray_paths, &tray_cmd_tx);
+                        if let Some(guards) = guards_cell.borrow().as_ref() {
+                            if let Some(watcher) = guards.voice_trigger_watcher.as_ref() {
+                                watcher.update_config(build_voice_trigger_config(&config.voice));
+                            }
+                        }
+                        if let Some(settings_win) = settings_cell.borrow().as_ref() {
+                            sync_voice_to_settings(settings_win, &config, &voice_cell.borrow());
+                        }
+                    }
+                    TrayUiMessage::VoiceToggleCopilotSuppressHook => {
+                        config.voice.copilot_key_suppress_hook =
+                            !config.voice.copilot_key_suppress_hook;
+                        config.sanitize();
+                        save_and_broadcast_config(&config, &tray_paths, &tray_cmd_tx);
+                        if let Some(guards) = guards_cell.borrow().as_ref() {
+                            if let Some(watcher) = guards.voice_trigger_watcher.as_ref() {
+                                watcher.update_config(build_voice_trigger_config(&config.voice));
+                            }
+                        }
+                        if let Some(settings_win) = settings_cell.borrow().as_ref() {
+                            sync_voice_to_settings(settings_win, &config, &voice_cell.borrow());
+                        }
+                    }
+                    TrayUiMessage::FullscreenActiveChanged(active) => {
+                        fullscreen_hook_active = active;
+                        if let Some(guards) = guards_cell.borrow().as_ref() {
+                            if let Some(watcher) = guards.voice_trigger_watcher.as_ref() {
+                                watcher.set_hook_suspended(
+                                    fullscreen_hook_active || gamestrip_hook_active,
+                                );
+                            }
+                        }
+                    }
+                    TrayUiMessage::GameStripActiveChanged(active) => {
+                        gamestrip_hook_active = active;
+                        if let Some(guards) = guards_cell.borrow().as_ref() {
+                            if let Some(watcher) = guards.voice_trigger_watcher.as_ref() {
+                                watcher.set_hook_suspended(
+                                    fullscreen_hook_active || gamestrip_hook_active,
+                                );
+                            }
                         }
                     }
                     TrayUiMessage::VoiceDownloadPack => {
@@ -6086,6 +6999,19 @@ fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiErro
         })?;
     }
 
+    // Forward manual voice trigger signals (`Alt+Shift+V` / Copilot key) into the STA loop.
+    let tray_tx_for_voice_trigger = tray_msg_tx.clone();
+    let voice_trigger_bridge = runtime.spawn(async move {
+        while voice_trigger_rx.recv().await.is_some() {
+            if tray_tx_for_voice_trigger
+                .send(TrayUiMessage::VoiceManualTriggerPressed)
+                .is_err()
+            {
+                break;
+            }
+        }
+    });
+
     // Bridge FSM state transitions to Slint view-mode animations and zero-flicker hit-test bounds.
     let app_weak_state = app.as_weak();
     let controller_for_state = overlay_controller.clone();
@@ -6097,6 +7023,7 @@ fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiErro
         let mut was_controls = false;
         let mut was_audio = false;
         let mut was_notifications = false;
+        let mut was_gamestrip = false;
         while state_rx_ui.changed().await.is_ok() {
             let next_state = state_rx_ui.borrow_and_update().clone();
             lock_anim(&anim_for_state).set_island_state(&next_state);
@@ -6119,6 +7046,9 @@ fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiErro
                 matches!(next_state, IslandState::Expanded(ActiveTab::Notifications));
             let notifications_changed = is_notifications != was_notifications;
             was_notifications = is_notifications;
+            let is_gamestrip = matches!(next_state, IslandState::GameStrip);
+            let gamestrip_changed = is_gamestrip != was_gamestrip;
+            was_gamestrip = is_gamestrip;
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(ui) = weak.upgrade() {
                     apply_state_to_ui(&ui, &controller, hwnd_ref.as_ref(), &next_state);
@@ -6137,6 +7067,9 @@ fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiErro
                     let _ = sync_tx.send(TrayUiMessage::NotificationsTabVisibilityChanged(
                         is_notifications,
                     ));
+                }
+                if gamestrip_changed {
+                    let _ = sync_tx.send(TrayUiMessage::GameStripActiveChanged(is_gamestrip));
                 }
             });
         }
@@ -6592,6 +7525,11 @@ fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiErro
                         }
                     });
                 }
+                IslandEvent::FullscreenChanged(kind) => {
+                    let is_fullscreen = !matches!(kind, FullscreenKind::None);
+                    let _ = tray_tx_for_events
+                        .send(TrayUiMessage::FullscreenActiveChanged(is_fullscreen));
+                }
                 _ => {}
             }
         }
@@ -6620,6 +7558,7 @@ fn run_app(paths: AppPaths, recovered_tdr: bool) -> Result<AppExitAction, UiErro
     drop(liquid_backdrop.borrow_mut().take());
     drop(gpu_reset_watcher.take());
     signal_task.abort();
+    voice_trigger_bridge.abort();
     state_bridge.abort();
     monitor_bridge.abort();
     shelf_bridge.abort();
@@ -6755,6 +7694,7 @@ async fn attach_native_window(
         timers: UiTimers::new(),
         system_tray: Some(system_tray),
         hotkey_watcher: Some(ctx.hotkey_watcher),
+        voice_trigger_watcher: Some(ctx.voice_trigger_watcher),
         hover_watcher: Some(hover_watcher),
         fullscreen_watcher: Some(fullscreen_watcher),
         drop_target: Some(drop_target),
@@ -7815,6 +8755,9 @@ fn sync_assistant_to_settings(
 
 fn sync_voice_to_settings(win: &SettingsWindow, config: &AppConfig, vc: &VoiceController) {
     win.set_voice_enabled(config.voice.enabled);
+    win.set_voice_hotkey_enabled(config.voice.voice_hotkey_enabled);
+    win.set_voice_copilot_key_enabled(config.voice.copilot_key_enabled);
+    win.set_voice_copilot_suppress_hook(config.voice.copilot_key_suppress_hook);
     let pack_status = vc.pack_status();
     let (pack_ready, missing_text) = match &pack_status {
         VoicePackStatus::Ready => (true, String::new()),
@@ -8049,6 +8992,7 @@ fn apply_config_to_island(app: &IslandWindow, config: &AppConfig, album_rgb: [u8
     ));
     app.set_accent_color(accent_rgba_to_slint_color(accent_rgb, accent_alpha));
     app.set_idle_display(idle_display_to_index(config.appearance.idle_display));
+    app.set_eye_style(eye_style_to_index(config.appearance.eye_style));
     app.set_idle_font_family(SharedString::from(config.appearance.idle_font.font_family()));
     app.set_show_fps(config.game_strip_metrics.show_fps);
     app.set_show_cpu(config.game_strip_metrics.show_cpu);
@@ -8181,6 +9125,7 @@ fn sync_config_to_settings_window(
     }
 
     win.set_idle_display(idle_display_to_index(config.appearance.idle_display));
+    win.set_eye_style(eye_style_to_index(config.appearance.eye_style));
     win.set_idle_font(idle_font_to_index(config.appearance.idle_font));
     win.set_weather_location_label(SharedString::from(format_weather_location_label(config)));
 
@@ -8314,6 +9259,12 @@ fn open_or_focus_settings_window(
         let tx = ui_msg_tx.clone();
         win.on_set_idle_display(move |idx| {
             let _ = tx.send(TrayUiMessage::SettingsSetIdleDisplay(idx));
+        });
+    }
+    {
+        let tx = ui_msg_tx.clone();
+        win.on_set_eye_style(move |idx| {
+            let _ = tx.send(TrayUiMessage::SettingsSetEyeStyle(idx));
         });
     }
     {
@@ -8588,6 +9539,24 @@ fn open_or_focus_settings_window(
         let tx = ui_msg_tx.clone();
         win.on_voice_toggle_enabled(move || {
             let _ = tx.send(TrayUiMessage::VoiceToggleEnabled);
+        });
+    }
+    {
+        let tx = ui_msg_tx.clone();
+        win.on_voice_toggle_hotkey(move || {
+            let _ = tx.send(TrayUiMessage::VoiceToggleHotkey);
+        });
+    }
+    {
+        let tx = ui_msg_tx.clone();
+        win.on_voice_toggle_copilot_key(move || {
+            let _ = tx.send(TrayUiMessage::VoiceToggleCopilotKey);
+        });
+    }
+    {
+        let tx = ui_msg_tx.clone();
+        win.on_voice_toggle_copilot_suppress_hook(move || {
+            let _ = tx.send(TrayUiMessage::VoiceToggleCopilotSuppressHook);
         });
     }
     {
@@ -8927,6 +9896,7 @@ fn apply_state_to_ui(
                 PillKind::Mic => 1,
                 PillKind::Timer => 2,
                 PillKind::Voice => 3,
+                PillKind::AssistantAnswer => 4,
                 _ => 0,
             };
             app.set_pill_kind(kind_idx);
@@ -10060,9 +11030,27 @@ fn wire_ui_callbacks(
         });
     }
     {
-        let tray_tx = tray_msg_tx;
+        let tray_tx = tray_msg_tx.clone();
         app.on_assistant_submit(move |prompt| {
             let _ = tray_tx.send(TrayUiMessage::AssistantSubmit(prompt.to_string()));
+        });
+    }
+    {
+        let tray_tx = tray_msg_tx.clone();
+        app.on_assistant_answer_hover_changed(move |hovered| {
+            let _ = tray_tx.send(TrayUiMessage::AssistantAnswerHoverChanged(hovered));
+        });
+    }
+    {
+        let tray_tx = tray_msg_tx.clone();
+        app.on_assistant_answer_dismiss(move || {
+            let _ = tray_tx.send(TrayUiMessage::AssistantAnswerDismiss);
+        });
+    }
+    {
+        let tray_tx = tray_msg_tx;
+        app.on_assistant_cancel_requested(move || {
+            let _ = tray_tx.send(TrayUiMessage::AssistantCancelRequested);
         });
     }
     {
@@ -10215,7 +11203,45 @@ mod tests {
         assert_eq!(idle_display_from_index(1), IdleDisplayMode::Clock);
         assert_eq!(idle_display_from_index(2), IdleDisplayMode::Weather);
         assert_eq!(idle_display_from_index(3), IdleDisplayMode::ClockAndWeather);
+        assert_eq!(idle_display_from_index(4), IdleDisplayMode::Eyes);
         assert_eq!(idle_display_to_index(IdleDisplayMode::ClockAndWeather), 3);
+        assert_eq!(idle_display_to_index(IdleDisplayMode::Eyes), 4);
+
+        assert_eq!(eye_style_from_index(0), EyeStyle::Round);
+        assert_eq!(eye_style_from_index(1), EyeStyle::Focused);
+        assert_eq!(eye_style_from_index(2), EyeStyle::Happy);
+        assert_eq!(eye_style_to_index(EyeStyle::Happy), 2);
+
+        // Follow-up trigger rules: chat/empty actions + trailing '?' + depth < 2.
+        assert!(should_trigger_follow_up(&[], "Hangi şehir?", 0));
+        assert!(should_trigger_follow_up(
+            &[AssistantAction::Chat],
+            "Kaç dakikalık sayaç kurayım?  ",
+            1
+        ));
+        assert!(!should_trigger_follow_up(
+            &[AssistantAction::Chat],
+            "Tekrar sorayım mı?",
+            2
+        ));
+        assert!(!should_trigger_follow_up(
+            &[AssistantAction::Chat],
+            "İstanbul şu an 21 derece.",
+            0
+        ));
+        assert!(!should_trigger_follow_up(
+            &[AssistantAction::VolumeSet { level: 50 }],
+            "Sesi %50 yaptım, başka bir şey ister misin?",
+            0
+        ));
+        let follow_ctx = FollowUpContext {
+            prev_user_prompt: "Hava nasıl?".to_owned(),
+            prev_assistant_reply: "Hangi şehir için?".to_owned(),
+        };
+        let combined = format_follow_up_prompt(&follow_ctx, "Ankara");
+        assert!(combined.contains("Hava nasıl?"));
+        assert!(combined.contains("Hangi şehir için?"));
+        assert!(combined.contains("Ankara"));
 
         assert_eq!(idle_font_from_index(0), IdleFontStyle::Modern);
         assert_eq!(idle_font_from_index(1), IdleFontStyle::Mono);

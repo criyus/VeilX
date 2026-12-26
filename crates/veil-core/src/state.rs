@@ -29,6 +29,8 @@ pub enum PillKind {
     Timer,
     /// Active voice assistant listening, processing, or rejection feedback pill.
     Voice,
+    /// Medium-sized split assistant answer card (Left VeilX Eyes + Right 3-line reply).
+    AssistantAnswer,
 }
 
 /// Active tab displayed while the island is in [`IslandState::Expanded`].

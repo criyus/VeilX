@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicPtr, AtomicU32, Ordering}
 use std::sync::{Arc, Mutex, RwLock};
 use std::thread::JoinHandle;
 
-use veil_core::{IslandEvent, IslandState, LogicalSize, MonitorInfo, DEFAULT_TOP_MARGIN_PX};
+use veil_core::{IslandEvent, IslandState, LogicalSize, MonitorInfo, PillKind, DEFAULT_TOP_MARGIN_PX};
 use tokio::sync::{mpsc, watch};
 use tracing::{debug, trace, warn};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -72,6 +72,7 @@ pub const fn external_overlay_logical_size_with_collapsed(
     match state {
         IslandState::Hidden => LogicalSize::new(0, 0),
         IslandState::Collapsed => LogicalSize::new(collapsed_logical_width(collapsed_wide), 32),
+        IslandState::Pill(PillKind::AssistantAnswer) => LogicalSize::new(376, 88),
         IslandState::Pill(_) => LogicalSize::new(196, 36),
         IslandState::DropZone => LogicalSize::new(340, 110),
         IslandState::Expanded(_) => LogicalSize::new(440, 195),
@@ -370,6 +371,7 @@ impl ExternalOverlayController {
                     16
                 }
             }
+            IslandState::Pill(PillKind::AssistantAnswer) => 22,
             IslandState::Pill(_) => 18,
             IslandState::DropZone | IslandState::Expanded(_) => {
                 if is_notch {

@@ -57,6 +57,7 @@ import {
 } from "icons.slint";
 import { VeilIconButton, VeilDivider } from "components.slint";
 import { WeatherGlyph } from "widgets.slint";
+import { VeilEyes } from "veil_eyes.slint";
 
 /// Concave Mac-notch left ear curve matching the exact 13x12 top-left blend geometry.
 export component NotchEarLeft inherits Path {
@@ -160,10 +161,14 @@ component NavIconButton inherits Rectangle {
     }
 }
 
-/// Shared 1:1 Mode 0 Collapsed idle pill/notch content (`Sade`, `Saat`, `Hava`, `İkisi`).
+/// Shared 1:1 Mode 0 Collapsed idle pill/notch content (`Sade`, `Saat`, `Hava`, `İkisi`, `Gözler`).
 export component IslandCollapsedView inherits Rectangle {
-    // 0 = Minimal, 1 = Clock, 2 = Weather, 3 = ClockAndWeather
+    // 0 = Minimal, 1 = Clock, 2 = Weather, 3 = ClockAndWeather, 4 = Eyes
     in property <int> idle-display: 0;
+    in property <int> eye-style: 0;
+    in property <int> eye-mood: 0;
+    in property <float> eye-blink-progress: 0.0;
+    in property <float> eye-anim-phase: 0.0;
     in property <string> idle-font-family: "Segoe UI Variable Display";
     in property <string> idle-clock-text: "00:00";
     in property <bool> weather-available: false;
@@ -270,6 +275,19 @@ export component IslandCollapsedView inherits Rectangle {
                 vertical-alignment: center;
             }
         }
+    }
+
+    // 4 = Eyes: clean centered geometric VeilX Eyes inside the collapsed pill (0 FPS when idle)
+    if root.idle-display == 4: VeilEyes {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        eye-style: root.eye-style;
+        mood: root.eye-mood;
+        blink-progress: root.eye-blink-progress;
+        anim-phase: root.eye-anim-phase;
+        eye-width: 11px;
+        eye-height: 13px;
+        eye-gap: 11px;
     }
 
     // Discreet persistent mute warning dot when mic is muted

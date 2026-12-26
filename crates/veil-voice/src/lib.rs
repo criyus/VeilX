@@ -21,16 +21,20 @@ pub mod wav;
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{mpsc as std_mpsc, Arc};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use thiserror::Error;
 use tokio::sync::mpsc::UnboundedSender;
+use tokio::sync::watch;
 
 use crate::capture::{AudioCapture, CaptureInfo, TARGET_SAMPLE_RATE};
 use crate::speaker::{SpeakerVerifier, VoiceProfile};
-use crate::state::{VoiceFsm, VoiceFsmConfig, VoiceState};
+use crate::state::{
+    VoiceFsm, VoiceFsmConfig, VoiceState, FSM_DEFAULT_FOLLOW_UP_TIMEOUT_MS,
+    FSM_DEFAULT_MANUAL_TIMEOUT_MS,
+};
 use crate::stt::{CloudSttConfig, CloudSttProvider, SttProvider};
 use crate::vad::{SileroVad, VAD_WINDOW_SAMPLES};
 use crate::wakeword::{WakeWordConfig, WakeWordEngine};
@@ -197,9 +201,18 @@ pub enum VoiceEvent {
     Error(String),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum VoiceEngineCommand {
+    TriggerFollowUpListen { initial_timeout_ms: u32 },
+    TriggerManualListen { initial_timeout_ms: u32 },
+    CancelActiveSession,
+}
+
 struct ActiveWorker {
     capture_info: CaptureInfo,
     stop_flag: Arc<AtomicBool>,
+    cmd_tx: Option<std_mpsc::Sender<VoiceEngineCommand>>,
+    cancel_tx: Option<watch::Sender<u64>>,
     handle: JoinHandle<()>,
 }
 
@@ -284,11 +297,24 @@ impl VoiceEngine {
             let fsm_cfg = self.config.fsm;
             let stop_flag = Arc::new(AtomicBool::new(false));
             let stop_clone = Arc::clone(&stop_flag);
+            let (cmd_tx, cmd_rx) = std_mpsc::channel::<VoiceEngineCommand>();
+            let (cancel_tx, cancel_rx) = watch::channel(0u64);
 
             let handle = thread::Builder::new()
                 .name("veil-voice-fsm".to_owned())
                 .spawn(move || {
-                    run_fsm_worker(capture, vad, wakeword, speaker, stt, fsm_cfg, event_tx, stop_clone);
+                    run_fsm_worker(
+                        capture,
+                        vad,
+                        wakeword,
+                        speaker,
+                        stt,
+                        fsm_cfg,
+                        event_tx,
+                        stop_clone,
+                        cmd_rx,
+                        cancel_rx,
+                    );
                 })
                 .map_err(|e| {
                     VoiceError::AudioStream(format!("failed to spawn voice FSM worker: {e}"))
@@ -297,6 +323,8 @@ impl VoiceEngine {
             self.worker = Some(ActiveWorker {
                 capture_info,
                 stop_flag,
+                cmd_tx: Some(cmd_tx),
+                cancel_tx: Some(cancel_tx),
                 handle,
             });
             return Ok(());
@@ -344,9 +372,71 @@ impl VoiceEngine {
         self.worker = Some(ActiveWorker {
             capture_info,
             stop_flag,
+            cmd_tx: None,
+            cancel_tx: None,
             handle,
         });
         Ok(())
+    }
+
+    /// One-shot command that skips wake-word detection and starts direct follow-up command
+    /// capture (VAD + optional CAM++ + STT) with a 7-second speech-onset timeout.
+    #[must_use]
+    pub fn trigger_follow_up_listen(&self) -> bool {
+        self.trigger_follow_up_listen_with_timeout(FSM_DEFAULT_FOLLOW_UP_TIMEOUT_MS)
+    }
+
+    /// One-shot command that skips wake-word detection and starts direct follow-up command
+    /// capture with a custom `initial_timeout_ms` speech-onset timeout.
+    #[must_use]
+    pub fn trigger_follow_up_listen_with_timeout(&self, initial_timeout_ms: u32) -> bool {
+        let Some(worker) = self.worker.as_ref() else {
+            return false;
+        };
+        let Some(cmd_tx) = worker.cmd_tx.as_ref() else {
+            return false;
+        };
+        cmd_tx
+            .send(VoiceEngineCommand::TriggerFollowUpListen { initial_timeout_ms })
+            .is_ok()
+    }
+
+    /// One-shot command that skips wake-word detection AND bypasses CAM++ speaker verification
+    /// for a single turn triggered explicitly by a physical shortcut (`Alt+Shift+V` / Copilot key).
+    #[must_use]
+    pub fn trigger_manual_listen(&self) -> bool {
+        let Some(worker) = self.worker.as_ref() else {
+            return false;
+        };
+        let Some(cmd_tx) = worker.cmd_tx.as_ref() else {
+            return false;
+        };
+        cmd_tx
+            .send(VoiceEngineCommand::TriggerManualListen {
+                initial_timeout_ms: FSM_DEFAULT_MANUAL_TIMEOUT_MS,
+            })
+            .is_ok()
+    }
+
+    /// Immediately aborts any in-flight command recording, follow-up listen, or STT call
+    /// and returns the voice FSM cleanly to passive wake-word listening.
+    #[must_use]
+    pub fn cancel_active_session(&self) -> bool {
+        let Some(worker) = self.worker.as_ref() else {
+            return false;
+        };
+        let mut sent = false;
+        if let Some(cmd_tx) = worker.cmd_tx.as_ref() {
+            sent = cmd_tx
+                .send(VoiceEngineCommand::CancelActiveSession)
+                .is_ok();
+        }
+        if let Some(cancel_tx) = worker.cancel_tx.as_ref() {
+            let next = cancel_tx.borrow().wrapping_add(1);
+            let _ = cancel_tx.send(next);
+            sent = true;
+        }
+        sent
     }
 
     /// Stops microphone capture and joins the worker thread, ensuring `cpal::Stream` is
@@ -354,6 +444,10 @@ impl VoiceEngine {
     pub fn stop(&mut self) {
         if let Some(worker) = self.worker.take() {
             worker.stop_flag.store(true, Ordering::SeqCst);
+            if let Some(cancel_tx) = worker.cancel_tx.as_ref() {
+                let next = cancel_tx.borrow().wrapping_add(1);
+                let _ = cancel_tx.send(next);
+            }
             let _ = worker.handle.join();
         }
     }
@@ -443,6 +537,8 @@ fn run_fsm_worker(
     fsm_cfg: VoiceFsmConfig,
     event_tx: UnboundedSender<VoiceEvent>,
     stop_flag: Arc<AtomicBool>,
+    cmd_rx: std_mpsc::Receiver<VoiceEngineCommand>,
+    mut cancel_rx: watch::Receiver<u64>,
 ) {
     let rt = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -466,6 +562,28 @@ fn run_fsm_worker(
     let mut pcm_scratch: Vec<f32> = Vec::with_capacity(VAD_WINDOW_SAMPLES * 8);
 
     while !stop_flag.load(Ordering::Relaxed) {
+        // Mark any prior cancel generation as observed before processing control commands.
+        let _ = cancel_rx.borrow_and_update();
+        while let Ok(cmd) = cmd_rx.try_recv() {
+            match cmd {
+                VoiceEngineCommand::TriggerFollowUpListen { initial_timeout_ms } => {
+                    let _ = fsm.trigger_follow_up_listen(initial_timeout_ms, |ev| {
+                        let _ = event_tx.send(ev);
+                    });
+                }
+                VoiceEngineCommand::TriggerManualListen { initial_timeout_ms } => {
+                    let _ = fsm.trigger_manual_listen(initial_timeout_ms, |ev| {
+                        let _ = event_tx.send(ev);
+                    });
+                }
+                VoiceEngineCommand::CancelActiveSession => {
+                    fsm.cancel_to_listening(|ev| {
+                        let _ = event_tx.send(ev);
+                    });
+                }
+            }
+        }
+
         let mut fatal_stream_err = false;
         let mut recoverable_reason: Option<String> = None;
         while let Some(err) = capture.pop_stream_error() {
@@ -507,9 +625,21 @@ fn run_fsm_worker(
         }
 
         if !pcm_scratch.is_empty() {
-            rt.block_on(fsm.feed_audio_into(&pcm_scratch, |ev| {
-                let _ = event_tx.send(ev);
-            }));
+            let cancelled = rt.block_on(async {
+                tokio::select! {
+                    biased;
+                    changed = cancel_rx.changed() => changed.is_ok(),
+                    () = fsm.feed_audio_into(&pcm_scratch, |ev| {
+                        let _ = event_tx.send(ev);
+                    }) => false,
+                }
+            });
+            if cancelled {
+                fsm.cancel_to_listening(|ev| {
+                    let _ = event_tx.send(ev);
+                });
+                pcm_scratch.clear();
+            }
         }
 
         thread::sleep(Duration::from_millis(10));

@@ -63,6 +63,7 @@ pub struct StateMachine {
     is_drop_zone: bool,
     is_mic_toast: bool,
     is_voice_pill: bool,
+    is_assistant_answer: bool,
     is_game_strip: bool,
     dpi: u32,
     shutdown_requested: bool,
@@ -149,6 +150,7 @@ impl StateMachine {
             is_drop_zone: false,
             is_mic_toast: false,
             is_voice_pill: false,
+            is_assistant_answer: false,
             is_game_strip: false,
             dpi: DEFAULT_DPI,
             shutdown_requested: false,
@@ -484,6 +486,7 @@ impl StateMachine {
                             self.is_hovered = false;
                             self.is_drop_zone = false;
                             self.is_mic_toast = false;
+                            self.is_assistant_answer = false;
                         }
                         if prev_pid != Some(*pid) {
                             self.set_fps(None);
@@ -495,6 +498,7 @@ impl StateMachine {
                             self.is_hovered = false;
                             self.is_drop_zone = false;
                             self.is_mic_toast = false;
+                            self.is_assistant_answer = false;
                         }
                         self.update_game_pid(None);
                         self.set_fps(None);
@@ -760,6 +764,7 @@ impl StateMachine {
                 self.is_hovered = false;
                 self.is_drop_zone = false;
                 self.is_mic_toast = false;
+                self.is_assistant_answer = false;
             }
             IslandCommand::Show => {
                 self.user_hidden = false;
@@ -772,6 +777,7 @@ impl StateMachine {
                     self.is_hovered = false;
                     self.is_drop_zone = false;
                     self.is_mic_toast = false;
+                    self.is_assistant_answer = false;
                 }
             }
             IslandCommand::SetPill(pill) => {
@@ -789,6 +795,9 @@ impl StateMachine {
             }
             IslandCommand::SetVoicePill(active) => {
                 self.is_voice_pill = *active;
+            }
+            IslandCommand::SetAssistantAnswerPill(active) => {
+                self.is_assistant_answer = *active;
             }
             IslandCommand::ToggleGameStripPreview => {
                 if self.is_game_strip {
@@ -953,6 +962,8 @@ impl StateMachine {
             IslandState::Pill(PillKind::Mic)
         } else if self.is_voice_pill {
             IslandState::Pill(PillKind::Voice)
+        } else if self.is_assistant_answer {
+            IslandState::Pill(PillKind::AssistantAnswer)
         } else if matches!(
             self.timer_state.phase,
             TimerPhase::Running | TimerPhase::Finished
@@ -2168,5 +2179,23 @@ mod tests {
 
         let restored = fsm.handle_command(IslandCommand::SetVoicePill(false));
         assert_eq!(restored, IslandState::Collapsed);
+    }
+
+    #[test]
+    fn assistant_answer_pill_shows_split_card_and_yields_to_new_voice_wake() {
+        let mut fsm = StateMachine::new();
+        assert_eq!(fsm.current_state(), IslandState::Collapsed);
+
+        let answer = fsm.handle_command(IslandCommand::SetAssistantAnswerPill(true));
+        assert_eq!(answer, IslandState::Pill(PillKind::AssistantAnswer));
+
+        let voice = fsm.handle_command(IslandCommand::SetVoicePill(true));
+        assert_eq!(voice, IslandState::Pill(PillKind::Voice));
+
+        let back = fsm.handle_command(IslandCommand::SetVoicePill(false));
+        assert_eq!(back, IslandState::Pill(PillKind::AssistantAnswer));
+
+        let closed = fsm.handle_command(IslandCommand::SetAssistantAnswerPill(false));
+        assert_eq!(closed, IslandState::Collapsed);
     }
 }

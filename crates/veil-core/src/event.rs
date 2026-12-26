@@ -162,6 +162,8 @@ pub enum IslandCommand {
     SetPill(Option<PillKind>),
     /// Show or clear the transient voice assistant status pill (`Pill(PillKind::Voice)`).
     SetVoicePill(bool),
+    /// Show or clear the medium split assistant answer card (`Pill(PillKind::AssistantAnswer)`).
+    SetAssistantAnswerPill(bool),
     /// Activate or deactivate the drag-and-drop shelf state.
     SetDropZone(bool),
     /// Enable or disable the borderless game strip state.

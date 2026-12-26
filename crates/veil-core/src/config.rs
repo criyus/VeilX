@@ -62,6 +62,16 @@ pub struct VoiceSettingsConfig {
     /// Optional override URL for downloading `hey_veil.onnx` (empty = default release URL).
     #[serde(default)]
     pub hey_veil_model_url: String,
+    /// Standard `RegisterHotKey` (`Alt+Shift+V`) shortcut to listen/cancel without wake word (default `true`).
+    #[serde(default = "default_true")]
+    pub voice_hotkey_enabled: bool,
+    /// Enable Copilot key (`Win+Shift+F23`) as voice trigger (default `false`).
+    #[serde(default)]
+    pub copilot_key_enabled: bool,
+    /// Allow `WH_KEYBOARD_LL` hook ONLY when Windows already holds `Win+Shift+F23` to suppress
+    /// Windows Copilot (default `false`; physically unhooked in fullscreen/games).
+    #[serde(default)]
+    pub copilot_key_suppress_hook: bool,
 }
 
 impl Default for VoiceSettingsConfig {
@@ -74,6 +84,9 @@ impl Default for VoiceSettingsConfig {
             stt_base_url: default_voice_stt_base_url(),
             stt_model: default_voice_stt_model(),
             hey_veil_model_url: String::new(),
+            voice_hotkey_enabled: true,
+            copilot_key_enabled: false,
+            copilot_key_suppress_hook: false,
         }
     }
 }
@@ -538,6 +551,7 @@ pub enum IdleDisplayMode {
     Clock,
     Weather,
     ClockAndWeather,
+    Eyes,
 }
 
 impl IdleDisplayMode {
@@ -551,9 +565,104 @@ impl IdleDisplayMode {
         matches!(self, Self::Clock | Self::ClockAndWeather)
     }
 
+    /// Returns `true` when the idle pill displays the VeilX Eyes expression.
+    pub const fn shows_eyes(self) -> bool {
+        matches!(self, Self::Eyes)
+    }
+
     /// Returns `true` when the idle pill requires the wider `164px` layout.
     pub const fn uses_wide_collapsed(self) -> bool {
         matches!(self, Self::ClockAndWeather)
+    }
+}
+
+/// Resting expression style rendered by the VeilX Eye System when idle (`IdleDisplayMode::Eyes`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EyeStyle {
+    /// Full rounded vertical oval eyes.
+    #[default]
+    Round,
+    /// Gently inward-slanted focused upper lids.
+    Focused,
+    /// Upward-curved smiling crescent eyes.
+    Happy,
+}
+
+impl EyeStyle {
+    /// Maps this eye style to its stable UI index (`0=Round, 1=Focused, 2=Happy`).
+    pub const fn to_index(self) -> i32 {
+        match self {
+            Self::Round => 0,
+            Self::Focused => 1,
+            Self::Happy => 2,
+        }
+    }
+
+    /// Maps a UI index (`0..=2`) back into an [`EyeStyle`], defaulting to [`EyeStyle::Round`].
+    pub const fn from_index(idx: i32) -> Self {
+        match idx {
+            1 => Self::Focused,
+            2 => Self::Happy,
+            _ => Self::Round,
+        }
+    }
+}
+
+/// Live UI mood state for the VeilX Eye System across idle and active assistant states.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EyeMood {
+    /// Static white (`#FFFFFF`) eyes in the user's configured [`EyeStyle`] (0 FPS idle).
+    #[default]
+    Idle,
+    /// Wake word detected / listening (`#A855F7` soft neon purple, alert breathing pulse).
+    Listening,
+    /// STT transcription or LLM processing (`#38BDF8` cool blue, focused horizontal gaze).
+    Thinking,
+    /// Command succeeded / answer ready (`#22C55E` green, happy smile -> blends to `Idle` after 2s).
+    Success,
+    /// Rejected or error (`#EF4444` red, brief squint/shake -> returns to `Idle`).
+    Error,
+}
+
+impl EyeMood {
+    /// Returns `true` when an active assistant/voice animation mood is running.
+    pub const fn is_active(self) -> bool {
+        !matches!(self, Self::Idle)
+    }
+
+    /// Maps this mood to its stable UI index (`0=Idle, 1=Listening, 2=Thinking, 3=Success, 4=Error`).
+    pub const fn to_index(self) -> i32 {
+        match self {
+            Self::Idle => 0,
+            Self::Listening => 1,
+            Self::Thinking => 2,
+            Self::Success => 3,
+            Self::Error => 4,
+        }
+    }
+
+    /// Maps a UI index (`0..=4`) back into an [`EyeMood`], defaulting to [`EyeMood::Idle`].
+    pub const fn from_index(idx: i32) -> Self {
+        match idx {
+            1 => Self::Listening,
+            2 => Self::Thinking,
+            3 => Self::Success,
+            4 => Self::Error,
+            _ => Self::Idle,
+        }
+    }
+
+    /// Returns the canonical RGB accent color for this mood.
+    pub const fn rgb(self) -> [u8; 3] {
+        match self {
+            Self::Idle => [0xFF, 0xFF, 0xFF],
+            Self::Listening => [0xA8, 0x55, 0xF7],
+            Self::Thinking => [0x38, 0xBD, 0xF8],
+            Self::Success => [0x22, 0xC5, 0x5E],
+            Self::Error => [0xEF, 0x44, 0x44],
+        }
     }
 }
 
@@ -790,6 +899,9 @@ pub struct AppearanceConfig {
     /// Content displayed while the island is in the idle `Collapsed` state.
     #[serde(default)]
     pub idle_display: IdleDisplayMode,
+    /// Resting eye expression shown when `idle_display` is `IdleDisplayMode::Eyes`.
+    #[serde(default)]
+    pub eye_style: EyeStyle,
     /// Font style used for the idle `Collapsed` clock and temperature.
     #[serde(default)]
     pub idle_font: IdleFontStyle,
@@ -818,6 +930,7 @@ impl Default for AppearanceConfig {
             border_style: BorderStyle::Subtle,
             accent_mode: AccentMode::AlbumArt,
             idle_display: IdleDisplayMode::Minimal,
+            eye_style: EyeStyle::Round,
             idle_font: IdleFontStyle::Modern,
             weather_city: DEFAULT_WEATHER_CITY.to_owned(),
             weather_country: String::new(),
@@ -1628,6 +1741,7 @@ mod tests {
                     alpha: 0.75,
                 },
                 idle_display: IdleDisplayMode::ClockAndWeather,
+                eye_style: EyeStyle::Focused,
                 idle_font: IdleFontStyle::Mono,
                 weather_city: "Mersin".to_owned(),
                 weather_country: "TR".to_owned(),
@@ -1894,6 +2008,56 @@ mod tests {
         assert!(IdleDisplayMode::ClockAndWeather.shows_weather());
         assert!(IdleDisplayMode::ClockAndWeather.uses_wide_collapsed());
         assert!(!IdleDisplayMode::Weather.uses_wide_collapsed());
+        assert!(IdleDisplayMode::Eyes.shows_eyes());
+        assert!(!IdleDisplayMode::Eyes.shows_clock());
+        assert!(!IdleDisplayMode::Eyes.shows_weather());
+        assert!(!IdleDisplayMode::Eyes.uses_wide_collapsed());
+        assert!(!IdleDisplayMode::Minimal.shows_eyes());
+
+        assert_eq!(EyeStyle::default(), EyeStyle::Round);
+        assert_eq!(EyeStyle::from_index(EyeStyle::Round.to_index()), EyeStyle::Round);
+        assert_eq!(EyeStyle::from_index(EyeStyle::Focused.to_index()), EyeStyle::Focused);
+        assert_eq!(EyeStyle::from_index(EyeStyle::Happy.to_index()), EyeStyle::Happy);
+        assert_eq!(EyeStyle::from_index(99), EyeStyle::Round);
+
+        assert_eq!(EyeMood::default(), EyeMood::Idle);
+        assert!(!EyeMood::Idle.is_active());
+        assert!(EyeMood::Listening.is_active());
+        assert!(EyeMood::Thinking.is_active());
+        assert!(EyeMood::Success.is_active());
+        assert!(EyeMood::Error.is_active());
+        assert_eq!(EyeMood::from_index(EyeMood::Listening.to_index()), EyeMood::Listening);
+        assert_eq!(EyeMood::from_index(EyeMood::Thinking.to_index()), EyeMood::Thinking);
+        assert_eq!(EyeMood::from_index(EyeMood::Success.to_index()), EyeMood::Success);
+        assert_eq!(EyeMood::from_index(EyeMood::Error.to_index()), EyeMood::Error);
+        assert_eq!(EyeMood::Idle.rgb(), [0xFF, 0xFF, 0xFF]);
+        assert_eq!(EyeMood::Listening.rgb(), [0xA8, 0x55, 0xF7]);
+        assert_eq!(EyeMood::Thinking.rgb(), [0x38, 0xBD, 0xF8]);
+        assert_eq!(EyeMood::Success.rgb(), [0x22, 0xC5, 0x5E]);
+        assert_eq!(EyeMood::Error.rgb(), [0xEF, 0x44, 0x44]);
+
+        // Verify `idle_display = "eyes"` and `eye_style` roundtrip in TOML cleanly.
+        let mut eye_cfg = AppConfig::default();
+        eye_cfg.appearance.idle_display = IdleDisplayMode::Eyes;
+        eye_cfg.appearance.eye_style = EyeStyle::Happy;
+        let serialized = toml::to_string(&eye_cfg).unwrap_or_default();
+        assert!(serialized.contains("idle_display = \"eyes\""));
+        assert!(serialized.contains("eye_style = \"happy\""));
+        let decoded: AppConfig = toml::from_str(&serialized).unwrap_or_default();
+        assert_eq!(decoded.appearance.idle_display, IdleDisplayMode::Eyes);
+        assert_eq!(decoded.appearance.eye_style, EyeStyle::Happy);
+
+        // Verify voice trigger defaults and backwards-compatible TOML deserialization.
+        let default_voice = VoiceSettingsConfig::default();
+        assert!(default_voice.voice_hotkey_enabled);
+        assert!(!default_voice.copilot_key_enabled);
+        assert!(!default_voice.copilot_key_suppress_hook);
+        let legacy_toml = "[voice]\nenabled = true\n";
+        let legacy_cfg: AppConfig = toml::from_str(legacy_toml).unwrap_or_default();
+        assert!(legacy_cfg.voice.enabled);
+        assert!(legacy_cfg.voice.voice_hotkey_enabled);
+        assert!(!legacy_cfg.voice.copilot_key_enabled);
+        assert!(!legacy_cfg.voice.copilot_key_suppress_hook);
 
         assert_eq!(IdleFontStyle::Modern.font_family(), "Segoe UI Variable Display");
         assert_eq!(IdleFontStyle::Mono.font_family(), "Cascadia Mono");
