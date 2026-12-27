@@ -1,6 +1,6 @@
 #define MyAppName "VeilX"
 #ifndef MyAppVersion
-  #define MyAppVersion "0.5.0"
+  #define MyAppVersion "0.5.2"
 #endif
 #define MyAppPublisher "Criyus"
 #define MyAppExeName "VeilX.exe"

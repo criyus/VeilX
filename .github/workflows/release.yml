@@ -44,6 +44,22 @@ jobs:
           "tag=v$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           Write-Host "Resolved VeilX version: $ver (tag: v$ver)"
 
+      - name: Verify Cargo.toml version matches release tag
+        shell: pwsh
+        run: |
+          $toml = Get-Content -Raw Cargo.toml
+          if ($toml -notmatch '(?ms)\[workspace\.package\][^\[]*?^\s*version\s*=\s*"([^"]+)"') {
+            Write-Error "Unable to parse [workspace.package] version from Cargo.toml"
+            exit 1
+          }
+          $cargoVer = $Matches[1].Trim()
+          $releaseVer = "${{ steps.version.outputs.value }}".Trim()
+          if ($cargoVer -ne $releaseVer) {
+            Write-Error "Version mismatch! Release target is v$releaseVer, but Cargo.toml [workspace.package].version is $cargoVer. Update Cargo.toml before tagging."
+            exit 1
+          }
+          Write-Host "Verified Cargo.toml version ($cargoVer) matches release version ($releaseVer)"
+
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:

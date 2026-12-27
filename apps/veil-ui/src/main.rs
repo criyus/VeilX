@@ -932,10 +932,11 @@ fn build_voice_trigger_config(voice: &veil_core::VoiceSettingsConfig) -> VoiceTr
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum AppExitAction {
     Normal,
     RestartAfterTdr,
+    LaunchInstaller(PathBuf),
 }
 
 fn current_unix_secs() -> u64 {
@@ -1011,15 +1012,15 @@ fn main() {
         }
     };
 
-    let instance_guard = Rc::new(RefCell::new(Some(instance_guard)));
+    let mut instance_guard = Some(instance_guard);
     let paths = AppPaths::resolve();
     let log_guard = init_tracing(&paths.logs_dir);
 
-    match run_app(paths, recovered_tdr, Rc::clone(&instance_guard)) {
+    match run_app(paths, recovered_tdr) {
         Ok(AppExitAction::Normal) => {}
         Ok(AppExitAction::RestartAfterTdr) => {
             // Release singleton mutex and flush logs before spawning the fresh replacement process.
-            drop(instance_guard.borrow_mut().take());
+            drop(instance_guard.take());
             drop(log_guard);
             if let Ok(exe_path) = std::env::current_exe() {
                 let _ = std::process::Command::new(exe_path)
@@ -1027,6 +1028,38 @@ fn main() {
                     .spawn();
             }
             std::process::exit(0);
+        }
+        Ok(AppExitAction::LaunchInstaller(installer_path)) => {
+            // All VeilX windows, tray icons, child servers, hooks, and tokio tasks are already
+            // torn down. Release the single-instance mutex BEFORE spawning Inno Setup so its
+            // `AppMutex` check never flags VeilX as running, then exit immediately.
+            let handoff_res = execute_installer_handoff(
+                || {},
+                || {
+                    if let Some(guard) = instance_guard.take() {
+                        guard.release();
+                    }
+                },
+                || {},
+                || launch_silent_installer(&installer_path),
+            );
+            match handoff_res {
+                Ok(()) => {
+                    info!(
+                        path = %installer_path.display(),
+                        "launched verified detached installer after full VeilX teardown and mutex release"
+                    );
+                    drop(log_guard);
+                    std::process::exit(0);
+                }
+                Err(err) => {
+                    error!(
+                        path = %installer_path.display(),
+                        error = %err,
+                        "failed to launch verified detached installer"
+                    );
+                }
+            }
         }
         Err(err) => {
             error!(error = %err, "VeilX UI exited with error");
@@ -1413,7 +1446,6 @@ fn execute_blocking_os_actions(
 fn run_app(
     paths: AppPaths,
     recovered_tdr: bool,
-    instance_guard: Rc<RefCell<Option<SingleInstanceGuard>>>,
 ) -> Result<AppExitAction, UiError> {
     let process_started_at = Instant::now();
     info!(
@@ -1584,6 +1616,7 @@ fn run_app(
     let liquid_backdrop: Rc<RefCell<Option<LiquidBackdropWindow>>> = Rc::new(RefCell::new(None));
     let voice_controller: Rc<RefCell<VoiceController>> = Rc::new(RefCell::new(VoiceController::new()));
     let restart_after_tdr: Rc<RefCell<bool>> = Rc::new(RefCell::new(false));
+    let pending_update_installer: Rc<RefCell<Option<PathBuf>>> = Rc::new(RefCell::new(None));
 
     // Forward tray menu clicks, Settings actions, & animation sync signals safely into the STA event loop.
     let (tray_msg_tx, mut tray_msg_rx) = mpsc::unbounded_channel::<TrayUiMessage>();
@@ -1654,7 +1687,7 @@ fn run_app(
         let mut fullscreen_hook_active = false;
         let mut gamestrip_hook_active = false;
         let restart_after_tdr_loop = Rc::clone(&restart_after_tdr);
-        let instance_guard_loop = Rc::clone(&instance_guard);
+        let pending_update_installer_loop = Rc::clone(&pending_update_installer);
         let gpu_reset_cb_loop = Arc::clone(&gpu_reset_callback);
         let hwnd_for_loop = Arc::clone(&island_hwnd);
         let anim_for_loop = Arc::clone(&anim_state);
@@ -3838,45 +3871,23 @@ fn run_app(
                         }
                     }
                     TrayUiMessage::UpdateInstallerReady(installer_path) => {
-                        let handoff_res = execute_installer_handoff(
-                            || {
-                                // 1. Cleanly terminate local child servers (`whisper-server.exe` &
-                                //    `llama-server.exe`) so no helper holds files or ports.
-                                voice_cell.borrow_mut().shutdown();
-                                local_llm_manager.shutdown();
-                            },
-                            || {
-                                // 2. Release the single-instance Win32 mutex BEFORE spawning Inno
-                                //    Setup so its `AppMutex` check never flags VeilX as running.
-                                if let Some(guard) = instance_guard_loop.borrow_mut().take() {
-                                    guard.release();
-                                }
-                            },
-                            || {
-                                // 4. If spawning failed, re-acquire single-instance protection so
-                                //    VeilX keeps running safely without exiting.
-                                if let Ok(guard) = SingleInstanceGuard::acquire() {
-                                    *instance_guard_loop.borrow_mut() = Some(guard);
-                                }
-                            },
-                            || {
-                                // 3. Launch verified installer detached (outside any JobGuard).
-                                launch_silent_installer(&installer_path)
-                            },
-                        );
-
-                        match handoff_res {
-                            Ok(()) => {
-                                info!(path = %installer_path.display(), "launched verified detached installer after releasing single-instance mutex; exiting VeilX for update");
-                                let _ = slint::quit_event_loop();
+                        if !installer_path.is_file() {
+                            update_ui_state.status = 5;
+                            update_ui_state.status_text =
+                                "Doğrulanmış kurulum dosyası bulunamadı.".to_owned();
+                            if let Some(settings_win) = settings_cell.borrow().as_ref() {
+                                apply_update_state_to_settings(settings_win, &update_ui_state);
                             }
-                            Err(err) => {
-                                update_ui_state.status = 5;
-                                update_ui_state.status_text = err;
-                                if let Some(settings_win) = settings_cell.borrow().as_ref() {
-                                    apply_update_state_to_settings(settings_win, &update_ui_state);
-                                }
-                            }
+                        } else {
+                            // Shut down local child servers (`whisper-server.exe` &
+                            // `llama-server.exe`) immediately, then quit the Slint event loop so
+                            // `run_app()` completes full teardown before releasing `AppMutex` and
+                            // spawning the detached installer in `main()`.
+                            voice_cell.borrow_mut().shutdown();
+                            local_llm_manager.shutdown();
+                            *pending_update_installer_loop.borrow_mut() = Some(installer_path);
+                            info!("verified installer ready; tearing down VeilX cleanly before launch");
+                            let _ = slint::quit_event_loop();
                         }
                     }
                     TrayUiMessage::UpdateInstallFailed(err) => {
@@ -9185,6 +9196,10 @@ fn run_app(
     });
 
     loop_result?;
+    if let Some(installer_path) = pending_update_installer.borrow_mut().take() {
+        info!(path = %installer_path.display(), "VeilX teardown complete; handing off to verified installer");
+        return Ok(AppExitAction::LaunchInstaller(installer_path));
+    }
     if *restart_after_tdr.borrow() {
         info!("VeilX tearing down cleanly for TDR self-restart");
         return Ok(AppExitAction::RestartAfterTdr);

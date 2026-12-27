@@ -466,7 +466,7 @@ mod tests {
             vec!["shutdown", "release_mutex", "spawn_fail", "reacquire_mutex"]
         );
 
-        let missing = launch_silent_installer(Path::new("nonexistent_veilx_setup_0.5.0.exe"));
+        let missing = launch_silent_installer(Path::new("nonexistent_veilx_setup_0.5.2.exe"));
         assert!(missing.is_err());
     }
 }
