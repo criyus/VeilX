@@ -212,6 +212,23 @@ impl ActiveHitRect {
     }
 }
 
+/// Pure client-space hit-test predicate used by `WM_NCHITTEST` on the fixed `500x230` overlay:
+/// returns `true` ONLY when `(client_x, client_y)` lies inside the currently visible active
+/// pill/panel rounded rectangle (and never in `Hidden` or `GameStrip` modes). Any point returning
+/// `false` receives `HTTRANSPARENT` so clicks pass straight through to underlying windows.
+#[must_use]
+pub fn is_client_point_interactive(
+    state: &IslandState,
+    hit_rect: ActiveHitRect,
+    client_x: i32,
+    client_y: i32,
+) -> bool {
+    if state.is_hidden() || matches!(state, IslandState::GameStrip) || !hit_rect.visible {
+        return false;
+    }
+    hit_rect.contains_client_point(client_x, client_y)
+}
+
 fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     match mutex.lock() {
         Ok(guard) => guard,
@@ -1048,12 +1065,12 @@ unsafe extern "system" fn external_subclass_proc(
             let ctx_ptr = ref_data as *const SubclassContext;
             // SAFETY: `ref_data` points to our live `SubclassContext` installed via
             // `SetWindowSubclass` and freed only after `RemoveWindowSubclass`.
-            let (is_game_strip, hit_rect) = unsafe {
+            let (state, hit_rect) = unsafe {
                 let controller = &(*ctx_ptr).controller;
-                let strip = matches!(*lock_unpoisoned(&controller.current_state), IslandState::GameStrip);
-                (strip, controller.current_hit_rect())
+                let state = lock_unpoisoned(&controller.current_state).clone();
+                (state, controller.current_hit_rect())
             };
-            if is_game_strip || !hit_rect.visible {
+            if state.is_hidden() || matches!(state, IslandState::GameStrip) || !hit_rect.visible {
                 return LRESULT(HTTRANSPARENT as isize);
             }
 
@@ -1070,7 +1087,7 @@ unsafe extern "system" fn external_subclass_proc(
                 return LRESULT(HTTRANSPARENT as isize);
             }
 
-            if hit_rect.contains_client_point(pt.x, pt.y) {
+            if is_client_point_interactive(&state, hit_rect, pt.x, pt.y) {
                 // SAFETY: Cursor is inside the active island region; delegate to Slint/winit.
                 unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
             } else {
@@ -1686,5 +1703,41 @@ mod tests {
         assert!(!controller.is_collapsed_wide());
         let restored = controller.current_hit_rect();
         assert_eq!((restored.left, restored.right), (187, 313));
+    }
+
+    #[test]
+    fn client_point_hit_test_passes_through_transparent_canvas_in_collapsed_and_expanded() {
+        let collapsed = IslandState::Collapsed;
+        let collapsed_rect = ActiveHitRect::for_state_with_options(&collapsed, DEFAULT_DPI, 3, true);
+        // Wide collapsed pill: client x in 168..332, y in 3..35 inside 500x230 fixed canvas.
+        assert!(is_client_point_interactive(&collapsed, collapsed_rect, 250, 18));
+        // Transparent areas left, right, and below the collapsed pill MUST return false (HTTRANSPARENT).
+        assert!(!is_client_point_interactive(&collapsed, collapsed_rect, 40, 18));
+        assert!(!is_client_point_interactive(&collapsed, collapsed_rect, 460, 18));
+        assert!(!is_client_point_interactive(&collapsed, collapsed_rect, 250, 120));
+        assert!(!is_client_point_interactive(&collapsed, collapsed_rect, 250, 210));
+
+        let expanded = IslandState::Expanded(ActiveTab::Media);
+        let expanded_rect = ActiveHitRect::for_state_with_options(&expanded, DEFAULT_DPI, 3, true);
+        // Expanded panel (440x195): client x in 30..470, y in 3..198.
+        assert!(is_client_point_interactive(&expanded, expanded_rect, 250, 100));
+        // Transparent outer bands around the expanded panel MUST return false (HTTRANSPARENT).
+        assert!(!is_client_point_interactive(&expanded, expanded_rect, 10, 100));
+        assert!(!is_client_point_interactive(&expanded, expanded_rect, 490, 100));
+        assert!(!is_client_point_interactive(&expanded, expanded_rect, 250, 215));
+
+        // GameStrip and Hidden MUST always pass clicks through regardless of coordinates.
+        assert!(!is_client_point_interactive(
+            &IslandState::GameStrip,
+            ActiveHitRect::for_state(&IslandState::GameStrip, DEFAULT_DPI),
+            250,
+            14,
+        ));
+        assert!(!is_client_point_interactive(
+            &IslandState::Hidden,
+            ActiveHitRect::for_state(&IslandState::Hidden, DEFAULT_DPI),
+            250,
+            14,
+        ));
     }
 }

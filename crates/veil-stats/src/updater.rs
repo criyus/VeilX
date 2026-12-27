@@ -303,8 +303,13 @@ pub fn download_and_verify_installer(
 
 /// Canonical Inno Setup CLI flags ensuring silent update, graceful app close, and automatic relaunch.
 #[must_use]
-pub const fn build_installer_args() -> [&'static str; 3] {
-    ["/SILENT", "/CLOSEAPPLICATIONS", "/RESTARTAPPLICATIONS"]
+pub const fn build_installer_args() -> [&'static str; 4] {
+    [
+        "/SILENT",
+        "/CLOSEAPPLICATIONS",
+        "/RESTARTAPPLICATIONS",
+        "/RELAUNCH=1",
+    ]
 }
 
 /// Coordinates the deterministic update handoff sequence:
@@ -422,6 +427,7 @@ mod tests {
         assert!(args.contains(&"/SILENT"));
         assert!(args.contains(&"/CLOSEAPPLICATIONS"));
         assert!(args.contains(&"/RESTARTAPPLICATIONS"));
+        assert!(args.contains(&"/RELAUNCH=1"));
     }
 
     #[test]

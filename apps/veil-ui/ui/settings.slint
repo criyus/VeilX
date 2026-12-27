@@ -843,8 +843,8 @@ export component SettingsWindow inherits Window {
     // Cloud: 0=OpenAI, 1=Gemini, 2=Groq, 3=Claude, 4=Grok, 5=OpenRouter, 6=Özel
     in property <int> assistant-edit-preset: 4;
     in-out property <string> assistant-edit-base-url: "";
-    in-out property <string> assistant-edit-model: "VeilX-Assistant-9B-v3";
-    in property <string> assistant-model-placeholder: "VeilX-Assistant-9B-v3";
+    in-out property <string> assistant-edit-model: "VeilX-Assistant-9B-v4.1";
+    in property <string> assistant-model-placeholder: "VeilX-Assistant-9B-v4.1";
     in-out property <string> assistant-edit-api-key: "";
     in property <bool> assistant-edit-has-key: false;
     in property <bool> assistant-scanning: false;
@@ -3572,7 +3572,7 @@ export component SettingsWindow inherits Window {
                                         pad-h: 14px;
                                         clicked => {
                                             if (root.assistant-test-status != 1) {
-                                                root.assistant-save-and-test("", "VeilX-Assistant-9B-v3", "");
+                                                root.assistant-save-and-test("", "VeilX-Assistant-9B-v4.1", "");
                                             }
                                         }
                                     }

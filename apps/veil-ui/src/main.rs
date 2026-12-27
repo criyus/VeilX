@@ -11720,6 +11720,12 @@ fn apply_state_to_ui(
         app.set_todo_draft(SharedString::from(""));
         set_window_keyboard_focusable(island_hwnd.load(Ordering::Acquire), false);
     }
+    if !matches!(state, IslandState::Expanded(ActiveTab::QuickLinks))
+        && app.get_quick_link_adding()
+    {
+        app.set_quick_link_adding(false);
+        set_window_keyboard_focusable(island_hwnd.load(Ordering::Acquire), false);
+    }
     if !matches!(state, IslandState::Expanded(ActiveTab::Assistant)) && app.get_assistant_editing() {
         app.set_assistant_editing(false);
         set_window_keyboard_focusable(island_hwnd.load(Ordering::Acquire), false);
@@ -11728,6 +11734,14 @@ fn apply_state_to_ui(
     {
         app.set_assistant_editing(true);
         set_window_keyboard_focusable(island_hwnd.load(Ordering::Acquire), true);
+    }
+    if matches!(state, IslandState::Collapsed) {
+        // Guarantee non-activating style and live clock text whenever returning to Collapsed
+        // (prevents focus-out / transparent-click state lockup in Liquid & standard themes).
+        set_window_keyboard_focusable(island_hwnd.load(Ordering::Acquire), false);
+        if app.get_idle_clock_text().is_empty() {
+            apply_clock_snapshot_to_island(app);
+        }
     }
     match state {
         IslandState::Hidden => {}

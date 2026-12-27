@@ -15,7 +15,7 @@ use serde::Serialize;
 use serde_json::Value;
 use veil_core::{
     normalize_chat_completions_url, normalize_models_endpoint_urls, parse_assistant_response,
-    AssistantCommand, AssistantProfile, ASSISTANT_SYSTEM_PROMPT,
+    AssistantCommand, AssistantProfile, ASSISTANT_COMPACT_SYSTEM_PROMPT, ASSISTANT_SYSTEM_PROMPT,
 };
 
 const MAX_PROVIDER_ERROR_CHARS: usize = 140;
@@ -333,8 +333,7 @@ pub fn build_chat_request_body(
 }
 
 /// Builds the serialized JSON body for `/chat/completions` with an optional `max_tokens` cap
-/// (used by built-in `llama-server.exe` to cap responses to concise JSON commands while still
-/// keeping zero `null` fields).
+/// (for general providers using full [`ASSISTANT_SYSTEM_PROMPT`] while keeping zero `null` fields).
 pub fn build_chat_request_body_with_max_tokens(
     normalized_url: &str,
     model: &str,
@@ -358,6 +357,38 @@ pub fn build_chat_request_body_with_max_tokens(
         temperature: Some(0.2),
         max_tokens,
         response_format: include_rf.then_some(ResponseFormat {
+            kind: "json_object",
+        }),
+    };
+    serde_json::to_string(&request).map_err(|_| "İstek JSON gövdesi oluşturulamadı.".to_owned())
+}
+
+/// Builds the deterministic, hallucination-locked `/v1/chat/completions` request body strictly
+/// for `AssistantProviderPreset::VeilXBuiltin` (`VeilX-Assistant-9B-v4.1` via `llama-server.exe`):
+/// - Compact Turkish system prompt ([`ASSISTANT_COMPACT_SYSTEM_PROMPT`], ~212 tokens)
+/// - `temperature: 0.0` (greedy deterministic decoding)
+/// - `response_format: { "type": "json_object" }` (enforces valid JSON grammar)
+/// - `max_tokens` cap (typically `256`) and zero `null` fields.
+pub fn build_builtin_chat_request_body(
+    model: &str,
+    user_prompt: &str,
+    max_tokens: u32,
+) -> Result<String, String> {
+    let request = ChatCompletionsRequest {
+        model,
+        messages: [
+            ChatMessage {
+                role: "system",
+                content: ASSISTANT_COMPACT_SYSTEM_PROMPT,
+            },
+            ChatMessage {
+                role: "user",
+                content: user_prompt,
+            },
+        ],
+        temperature: Some(0.0),
+        max_tokens: Some(max_tokens),
+        response_format: Some(ResponseFormat {
             kind: "json_object",
         }),
     };

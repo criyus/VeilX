@@ -27,23 +27,23 @@ use tokio::sync::Notify;
 use veil_core::parse_assistant_response;
 
 use crate::assistant::{
-    build_chat_request_body_with_max_tokens, extract_openai_message_content, AssistantCallSuccess,
+    build_builtin_chat_request_body, extract_openai_message_content, AssistantCallSuccess,
     AssistantTestResult,
 };
 
-/// Verified default Bilge-9B GGUF filename stored under `%LOCALAPPDATA%\VeilX\models\llm\`.
-pub const DEFAULT_GGUF_FILE_NAME: &str = "VeilX-Assistant-9B-v3-Q4_K_M.gguf";
+/// Verified default Bilge-9B v4.1 GGUF filename stored under `%LOCALAPPDATA%\VeilX\models\llm\`.
+pub const DEFAULT_GGUF_FILE_NAME: &str = "VeilX-Assistant-9B-v4.1-Q4_K_M.gguf";
 
-/// Verified Hugging Face direct download URL for `VeilX-Assistant-9B-v3-Q4_K_M.gguf`.
+/// Verified Hugging Face direct download URL for `VeilX-Assistant-9B-v4.1-Q4_K_M.gguf`.
 pub const DEFAULT_GGUF_URL: &str =
-    "https://huggingface.co/criyus/VeilX-Assistant-9B-v3/resolve/main/VeilX-Assistant-9B-v3-Q4_K_M.gguf";
+    "https://huggingface.co/criyus/VeilX-Assistant-9B/resolve/main/VeilX-Assistant-9B-v4.1-Q4_K_M.gguf";
 
-/// Exact byte size of `VeilX-Assistant-9B-v3-Q4_K_M.gguf` (~5.5 GB).
-pub const DEFAULT_GGUF_BYTES: u64 = 5_531_046_464;
+/// Exact byte size of `VeilX-Assistant-9B-v4.1-Q4_K_M.gguf` (~5.5 GB).
+pub const DEFAULT_GGUF_BYTES: u64 = 5_531_046_688;
 
-/// Verified SHA-256 digest (lowercase hex) of `VeilX-Assistant-9B-v3-Q4_K_M.gguf`.
+/// Verified SHA-256 digest (lowercase hex) of `VeilX-Assistant-9B-v4.1-Q4_K_M.gguf`.
 pub const DEFAULT_GGUF_SHA256: &str =
-    "e36301462c642a184f0991595a20ab5ddce1e1386986ef5aefc827ff3b48a86c";
+    "9c35c90240f85df9016f6eeab3282e9c1d381b161320b3ad6166e5af690999eb";
 
 /// Official `ggml-org/llama.cpp` Windows x64 Vulkan release archive (`b13722`).
 pub const LLAMA_SERVER_ZIP_URL: &str =
@@ -255,7 +255,7 @@ pub fn remove_local_llm_files(llm_dir: &Path) -> Result<(), String> {
 }
 
 /// Downloads and verifies `llama-server.exe` (Vulkan x64) and—unless `custom_gguf_path` points to
-/// an existing valid `.gguf` file—the default `VeilX-Assistant-9B-v3-Q4_K_M.gguf` model atomically
+/// an existing valid `.gguf` file—the default `VeilX-Assistant-9B-v4.1-Q4_K_M.gguf` model atomically
 /// (`.part` -> rename), with upfront disk-space verification, SHA-256 verification, live progress,
 /// and instant cancellation support.
 pub async fn download_local_llm_assets<F>(
@@ -1031,13 +1031,7 @@ impl LocalLlmManager {
         let (port, _using_gpu) = self.ensure_running().await?;
         let req_timeout = Duration::from_secs(timeout_secs.clamp(10, 120));
 
-        let body = build_chat_request_body_with_max_tokens(
-            "http://127.0.0.1/v1/chat/completions",
-            "veilx-builtin",
-            prompt,
-            true,
-            Some(256),
-        )?;
+        let body = build_builtin_chat_request_body("veilx-builtin", prompt, 256)?;
 
         let response = match self.post_chat(port, &body, req_timeout).await {
             Ok(resp) => resp,
@@ -1251,9 +1245,16 @@ mod tests {
 
     #[test]
     fn constants_match_verified_bilge9b_and_llama_vulkan_releases() {
-        assert_eq!(DEFAULT_GGUF_FILE_NAME, "VeilX-Assistant-9B-v3-Q4_K_M.gguf");
-        assert_eq!(DEFAULT_GGUF_BYTES, 5_531_046_464);
-        assert_eq!(DEFAULT_GGUF_SHA256.len(), 64);
+        assert_eq!(DEFAULT_GGUF_FILE_NAME, "VeilX-Assistant-9B-v4.1-Q4_K_M.gguf");
+        assert_eq!(
+            DEFAULT_GGUF_URL,
+            "https://huggingface.co/criyus/VeilX-Assistant-9B/resolve/main/VeilX-Assistant-9B-v4.1-Q4_K_M.gguf"
+        );
+        assert_eq!(DEFAULT_GGUF_BYTES, 5_531_046_688);
+        assert_eq!(
+            DEFAULT_GGUF_SHA256,
+            "9c35c90240f85df9016f6eeab3282e9c1d381b161320b3ad6166e5af690999eb"
+        );
         assert_eq!(LLAMA_SERVER_ZIP_BYTES, 31_191_856);
         assert_eq!(LLAMA_SERVER_ZIP_SHA256.len(), 64);
     }
@@ -1318,22 +1319,21 @@ mod tests {
     }
 
     #[test]
-    fn builtin_chat_request_body_enforces_json_object_and_max_tokens_cap() {
-        let raw = build_chat_request_body_with_max_tokens(
-            "http://127.0.0.1/v1/chat/completions",
-            "veilx-builtin",
-            "sesi %50 yap",
-            true,
-            Some(256),
-        );
+    fn builtin_chat_request_body_enforces_compact_prompt_temp_zero_and_json_lock() {
+        let raw = build_builtin_chat_request_body("veilx-builtin", "sesi %50 yap", 256);
         assert!(raw.is_ok());
         if let Ok(json_str) = raw {
             let parsed: Result<serde_json::Value, _> = serde_json::from_str(&json_str);
             assert!(parsed.is_ok());
             if let Ok(val) = parsed {
                 assert_eq!(val["model"], "veilx-builtin");
+                assert_eq!(val["temperature"], 0.0);
                 assert_eq!(val["max_tokens"], 256);
                 assert_eq!(val["response_format"]["type"], "json_object");
+                assert_eq!(
+                    val["messages"][0]["content"],
+                    veil_core::ASSISTANT_COMPACT_SYSTEM_PROMPT
+                );
                 assert!(!json_str.contains(":null"));
             }
         }

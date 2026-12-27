@@ -86,6 +86,20 @@ Kurallar:
 - Desteklenmeyen özellikler için (e-posta gönderme, dosya silme, tarayıcı geçmişi vb.) asla sahte aksiyon uydurma; `"action": "chat"` ile bunun desteklenmediğini dürüstçe söyle.
 - `reply` daima kısa (1-2 cümle) ve doğal Türkçe olsun."#;
 
+/// Compact (~212 token) Turkish system prompt dedicated to the built-in `VeilX-Assistant-9B-v4.1`
+/// local model (`AssistantProviderPreset::VeilXBuiltin`) for fast local prefill while preserving
+/// all 37 actions, single/multi JSON rules, `[Durum:]` vs `weather_get` routing, and refusal.
+pub const ASSISTANT_COMPACT_SYSTEM_PROMPT: &str = concat!(
+    "VeilX Asistan (Rust+Win32 çentik; kimlik doğrulama değil). Sadece tek satır JSON: ",
+    r#"{"action":a,"params":{},"reply":"TR"} veya <=4 için {"actions":[{"action":a,"params":{}}],"reply":"TR"}. "#,
+    "Aksiyonlar: chat,volume_set,volume_adjust,volume_mute,mic_mute,media_control,timer_start,timer_control,",
+    "capture,launcher_add,launcher_remove,launcher_open,shelf_add,shelf_remove,shelf_clear,clipboard_clear,",
+    "todo_add,todo_toggle,todo_remove,todo_clear_done,widget_set,widget_toggle,theme_set,tab_open,",
+    "system_status,brightness_set,wifi_set,bluetooth_set,night_light_set,focus_mode_set,power_mode_set,",
+    "open_quick_link,add_quick_link,push_notification,clear_notifications,switch_audio_device,weather_get. ",
+    "[Durum:] bilgisi->chat; hava eksik/farklı şehir->weather_get; desteklenmeyen->chat."
+);
+
 /// Provider deployment category for an OpenAI-compatible assistant profile.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -232,10 +246,20 @@ impl AssistantProviderPreset {
         }
     }
 
+    /// Returns the system prompt tailored to this provider preset:
+    /// - `VeilXBuiltin` uses [`ASSISTANT_COMPACT_SYSTEM_PROMPT`] (~212 tokens) for fast local prefill.
+    /// - External Local (Ollama, LM Studio, llama.cpp, Custom) and Cloud providers use full [`ASSISTANT_SYSTEM_PROMPT`].
+    pub const fn system_prompt(self) -> &'static str {
+        match self {
+            Self::VeilXBuiltin => ASSISTANT_COMPACT_SYSTEM_PROMPT,
+            _ => ASSISTANT_SYSTEM_PROMPT,
+        }
+    }
+
     /// Example model placeholder matching the selected provider.
     pub const fn model_placeholder(self) -> &'static str {
         match self {
-            Self::VeilXBuiltin => "VeilX-Assistant-9B-v3",
+            Self::VeilXBuiltin => "VeilX-Assistant-9B-v4.1",
             Self::Ollama => "llama3.2",
             Self::LmStudio => "qwen2.5-7b-instruct",
             Self::LlamaCpp => "yerel-model",
@@ -3491,7 +3515,19 @@ mod tests {
             AssistantProviderPreset::VeilXBuiltin
         );
         assert!(cfg.profiles[0].base_url.is_empty());
-        assert_eq!(cfg.profiles[0].model, "VeilX-Assistant-9B-v3");
+        assert_eq!(cfg.profiles[0].model, "VeilX-Assistant-9B-v4.1");
+        assert_eq!(
+            AssistantProviderPreset::VeilXBuiltin.system_prompt(),
+            ASSISTANT_COMPACT_SYSTEM_PROMPT
+        );
+        assert_eq!(
+            AssistantProviderPreset::Ollama.system_prompt(),
+            ASSISTANT_SYSTEM_PROMPT
+        );
+        assert_eq!(
+            AssistantProviderPreset::OpenAi.system_prompt(),
+            ASSISTANT_SYSTEM_PROMPT
+        );
         assert_eq!(cfg.profiles[0].timeout_secs, 15);
         assert_eq!(cfg.profiles[0].api_key_ref, None);
         assert_eq!(

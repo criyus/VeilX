@@ -67,9 +67,10 @@ use windows::Win32::Graphics::Dxgi::{
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, RegisterClassW, SetWindowDisplayAffinity,
-    SetWindowPos, ShowWindow, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, WDA_EXCLUDEFROMCAPTURE,
-    WDA_NONE, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    SetWindowPos, ShowWindow, HTTRANSPARENT, MA_NOACTIVATE, SWP_NOACTIVATE, SWP_SHOWWINDOW,
+    SW_HIDE, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WINDOWPOS, WM_MOUSEACTIVATE, WM_NCACTIVATE,
+    WM_NCHITTEST, WM_WINDOWPOSCHANGING, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 const BACKDROP_CLASS_NAME: PCWSTR = w!("VeilXLiquidBackdropWindow");
@@ -658,15 +659,48 @@ fn find_adapter_and_output_for_point(
     fallback.ok_or_else(|| "No DXGI adapter with an attached display output found".to_owned())
 }
 
-// SAFETY: Minimal Win32 window procedure forwarding all messages to `DefWindowProcW`.
+/// Extended window styles required for the DirectComposition Liquid backdrop HWND so it is
+/// 100% cross-process click-through (`WS_EX_LAYERED | WS_EX_TRANSPARENT`), non-activating,
+/// hidden from taskbar/Alt-Tab, and never steals clicks or Z-order from the Slint overlay.
+const LIQUID_BACKDROP_EX_STYLE: windows::Win32::UI::WindowsAndMessaging::WINDOW_EX_STYLE =
+    windows::Win32::UI::WindowsAndMessaging::WINDOW_EX_STYLE(
+        WS_EX_NOREDIRECTIONBITMAP.0
+            | WS_EX_LAYERED.0
+            | WS_EX_TRANSPARENT.0
+            | WS_EX_NOACTIVATE.0
+            | WS_EX_TOOLWINDOW.0
+            | WS_EX_TOPMOST.0,
+    );
+
+// SAFETY: Minimal Win32 window procedure for the DirectComposition Liquid backdrop HWND.
+// Unconditionally returns `HTTRANSPARENT` for `WM_NCHITTEST` and `MA_NOACTIVATE` for
+// `WM_MOUSEACTIVATE`, and enforces `SWP_NOACTIVATE` on `WM_WINDOWPOSCHANGING` so the backdrop
+// can never capture clicks, steal focus, or promote above the Slint overlay window.
 unsafe extern "system" fn backdrop_wnd_proc(
     hwnd: HWND,
     msg: u32,
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    // SAFETY: Standard fallback window procedure for an empty DirectComposition host window.
-    unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+    match msg {
+        WM_NCHITTEST => LRESULT(HTTRANSPARENT as isize),
+        WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+        WM_NCACTIVATE => LRESULT(1),
+        WM_WINDOWPOSCHANGING => {
+            if lparam.0 != 0 {
+                let wp = lparam.0 as *mut WINDOWPOS;
+                // SAFETY: Windows passes a valid mutable `WINDOWPOS` pointer in `lparam` for
+                // `WM_WINDOWPOSCHANGING`.
+                unsafe {
+                    (*wp).flags |= SWP_NOACTIVATE;
+                }
+            }
+            // SAFETY: Forward `WM_WINDOWPOSCHANGING` to `DefWindowProcW` after enforcing flags.
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
+        // SAFETY: Standard fallback window procedure for an empty DirectComposition host window.
+        _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
 }
 
 fn ensure_backdrop_class_registered() -> Result<(), String> {
@@ -697,15 +731,11 @@ fn create_backdrop_hwnd() -> Result<HWND, String> {
     // SAFETY: `GetModuleHandleW(None)` retrieves the current module handle.
     let hinstance = unsafe { GetModuleHandleW(None) }
         .map_err(|e| format!("GetModuleHandleW failed (hr={:?}): {e}", e.code()))?;
-    let ex_style = WS_EX_NOREDIRECTIONBITMAP
-        | WS_EX_TRANSPARENT
-        | WS_EX_NOACTIVATE
-        | WS_EX_TOOLWINDOW
-        | WS_EX_TOPMOST;
-    // SAFETY: Class is registered above; window starts hidden at 1x1 without stealing focus.
+    // SAFETY: Class is registered above; window starts hidden at 1x1 without stealing focus
+    // and with `WS_EX_LAYERED | WS_EX_TRANSPARENT` for unconditional cross-process click-through.
     let hwnd = unsafe {
         CreateWindowExW(
-            ex_style,
+            LIQUID_BACKDROP_EX_STYLE,
             BACKDROP_CLASS_NAME,
             w!("VeilX Liquid Backdrop"),
             WS_POPUP,
@@ -2689,5 +2719,16 @@ mod tests {
             ),
             MetadataHit::NoIntersection
         );
+    }
+
+    #[test]
+    fn liquid_backdrop_ex_style_enforces_cross_process_click_through_and_no_activate() {
+        let bits = LIQUID_BACKDROP_EX_STYLE.0;
+        assert_ne!(bits & WS_EX_NOREDIRECTIONBITMAP.0, 0);
+        assert_ne!(bits & WS_EX_LAYERED.0, 0);
+        assert_ne!(bits & WS_EX_TRANSPARENT.0, 0);
+        assert_ne!(bits & WS_EX_NOACTIVATE.0, 0);
+        assert_ne!(bits & WS_EX_TOOLWINDOW.0, 0);
+        assert_ne!(bits & WS_EX_TOPMOST.0, 0);
     }
 }
