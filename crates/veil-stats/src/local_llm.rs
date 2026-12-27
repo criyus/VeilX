@@ -552,7 +552,10 @@ fn extract_llama_server_zip(zip_path: &Path, llm_dir: &Path) -> Result<(), Strin
         let mut entry = archive
             .by_index(i)
             .map_err(|e| format!("Arşiv girişi okunamadı: {e}"))?;
-        let Some(target_name) = safe_extract_llama_file_name(entry.name()) else {
+        let Ok(raw_name) = entry.name() else {
+            continue;
+        };
+        let Some(target_name) = safe_extract_llama_file_name(raw_name.as_ref()) else {
             continue;
         };
 

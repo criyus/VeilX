@@ -514,7 +514,10 @@ fn extract_whisper_server_zip(zip_path: &Path, stt_dir: &Path) -> Result<(), Voi
         let mut entry = archive
             .by_index(i)
             .map_err(|e| VoiceError::ProfileIo(format!("arşiv girişi okunamadı: {e}")))?;
-        let Some(target_name) = safe_extract_file_name(entry.name()) else {
+        let Ok(raw_name) = entry.name() else {
+            continue;
+        };
+        let Some(target_name) = safe_extract_file_name(raw_name.as_ref()) else {
             continue;
         };
 

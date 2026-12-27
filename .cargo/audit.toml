@@ -1,0 +1,3 @@
+[advisories]
+# Windows-only build; zbus is a transitive Linux D-Bus target dependency not compiled on Windows
+ignore = ["RUSTSEC-2026-0724"]
